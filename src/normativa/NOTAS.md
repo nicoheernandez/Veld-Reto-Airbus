@@ -1,10 +1,59 @@
 # Notas · src/normativa
 
 ## Hecho
-- Esqueleto con modo demo (fixtures/).
+- `cargar.py`: XML de las Easy Access Rules → `datos/normativa.json` (lista de `Clausula`).
+  `python -m src.normativa.cargar datos/<archivo>.xml`
+- Revisión de diciembre de 2025: **318 cláusulas** (61 norma · 91 AMC · 166 GM), 23 temas descartados.
+- Tests en `tests/test_normativa.py` sobre `fixtures/normativa_extracto.xml`, que son 10 temas reales
+  recortados del XML completo: Disclaimer, Article 5 + GM1 Article 5(1), IS.I.OR.205 + AMC1(a) + GM1,
+  IS.D.OR.215 + GM3, IS.D.OR.225 + AMC1.
+
+## Estructura del XML (lo aprendido)
+- No es un XML propio de la EASA: es un **Word en "flat OPC"** (`pkg:package`, 32 MB, con imágenes en base64).
+  Solo importan dos partes:
+  - `/customXml/item9.xml` → `er:document` (espacio de nombres `http://www.easa.europa.eu/erules-export`):
+    el índice, con 341 `er:topic`, cada uno con `source-title`, `TypeOfContent`, `RegulatorySource`,
+    `ParentIR` y `sdt-id`.
+  - `/word/document.xml` → el texto. Cada tema es un `w:sdt` (alias `topic`) cuyo `w:id` = `sdt-id`.
+    Casan 341/341 y ningún tema está dentro de otro.
+- **Jerarquía**: `er:toc` / `er:heading` / `er:topic`. Un `er:toc` va *justo detrás* del topic o heading
+  del que cuelga (es su hermano, no su hijo). Así se saca el padre de los AMC/GM y el reglamento o la Part
+  de cada bloque.
+- `ParentIR` guarda el **título** del padre, no su ID, y en la parte del Reglamento Delegado 2022/1645
+  viene vacío. No sirve: el padre sale del anidamiento (y se contrasta con el ID).
+- **Dos reglamentos en un solo XML**: Ejecución 2023/203 (artículos 1–16, Annex I Part-IS.AR, Annex II
+  Part-IS.I.OR; los anexos III–IX son enmiendas a otros reglamentos, sin texto propio) y Delegado
+  2022/1645 (artículos 1–8, Annex Part-IS.D.OR). IS.I.OR e IS.D.OR tienen textos casi iguales.
+- **Tipos** (`TypeOfContent`): `IR`/`DR` → norma, `AMC to IR/DR` → AMC, `GM to IR/DR` → GM; el resto
+  (portada, aviso legal, índice, acrónimos, considerandos, firma, memorando) → se descarta.
+- **Texto de cada tema**: el 1.er párrafo con estilo `Heading*` es "ID + título"; el párrafo con estilo
+  `Dxshortdesc` es la fuente reglamentaria (`Regulation (EU) 2023/203`, `ED Decision 2023/009/R`), a veces
+  dentro de un `w:sdt` "Regulatory source" y a veces no. Las letras de los apartados son texto literal
+  seguido de `w:tab` (sin pasar el tab a espacio sale `(a)The…`). Los bullets no llevan carácter.
+- Las tablas están sobre todo en las definiciones y los apéndices. Se guardan una fila por línea, con las
+  celdas separadas por ` | `.
+
+## Erratas del XML (el conversor las maneja y avisa)
+- Título del índice con basura delante: `5378459906000GM1 IS.AR.215(c) …` → se usa el encabezado del texto.
+- `GM3 IS.D.OR. 215(a)&(b)`: espacio de más en el ID → se normaliza a `GM3 IS.D.OR.215(a)&(b)`.
+- `AMC1 IS.D.OR.225` aparece como GM en el índice → manda el prefijo del ID (AMC), con aviso.
+- Espacios no separables (U+00A0) y rayas (– —) en los títulos → NFKC.
+- `Appendix VI` (ECSF) son 17 imágenes sin texto → se descarta con aviso (haría falta visión para usarlo).
+
+## IDs
+- IS.*: formato oficial tal cual (`IS.I.OR.205`, `AMC1 IS.I.OR.205(a)`, `GM1 IS.AR.215(b)&(c)`).
+- Artículos: con el reglamento detrás → `Article 3 (2023/203)`, `GM1 Article 5(1) (2023/203)`.
+- Apéndices: con la Part detrás → `Appendix I (Part-IS.I.OR)`. Con el reglamento no bastaba, porque el
+  2023/203 tiene dos juegos: tras Part-IS.AR (I–IV) y tras Part-IS.I.OR (I–VI).
+- El conversor avisa si algún ID sale repetido (ahora mismo, ninguno).
 
 ## Pendiente
-- Ver docstrings de cada archivo: plan de la versión real.
+- `indexar.py`: índice de Azure AI Search.
+- Si el gold cita los artículos sin reglamento (`Article 3`), habrá que mapearlo al evaluar.
+- La numeración automática de Word (`w:numPr`) no se reconstruye; en las normas las letras son literales,
+  pero en algún AMC/GM con listas numeradas se pierde el número.
+- El fixture se generó recortando el XML completo con un script de un solo uso. Si cambia la revisión,
+  hay que regenerarlo.
 
 ## Decisiones
--
+- 24/11 · IDs de artículos con reglamento y de apéndices con Part (ver arriba) · son únicos y se mantiene el formato oficial.
