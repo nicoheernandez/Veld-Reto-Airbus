@@ -7,7 +7,7 @@ from lxml import etree
 
 from src.config import FIXTURES
 from src.esquemas import TipoClausula
-from src.normativa.cargar import ER, W, cargar, guardar, parsear_id
+from src.normativa.cargar import ER, W, calcular_parte, cargar, guardar, parsear_id
 
 EXTRACTO = FIXTURES / "normativa_extracto.xml"
 
@@ -42,6 +42,26 @@ def test_tipos_y_padres(clausulas):
     for id_, (tipo, padre) in ESPERADO.items():
         assert clausulas[id_].tipo == tipo, id_
         assert clausulas[id_].padre == padre, id_
+
+
+def test_parte_para_filtrar(clausulas):
+    for id_, c in clausulas.items():
+        esperado = "2023/203" if "Article" in id_ else ("IS.I.OR" if "IS.I.OR" in id_ else "IS.D.OR")
+        assert c.parte == esperado, id_
+
+
+@pytest.mark.parametrize("titulo, reglamento, parte_anexo, parte, avisa", [
+    ("AMC1 IS.AR.205(a) Information security risk assessment", "2023/203", "IS.AR", "IS.AR", False),
+    ("Appendix I — Examples", "2023/203", "IS.I.OR", "IS.I.OR", False),
+    ("GM1 Article 3 — Definitions", "2022/1645", None, "2022/1645", False),
+    ("IS.I.OR.205 Information security risk assessment", "2023/203", "IS.AR", "IS.I.OR", True),  # anexo equivocado
+    ("Appendix I — Examples", "2023/203", "IS.X", "IS.X", True),  # parte fuera de la lista
+])
+def test_calcular_parte(titulo, reglamento, parte_anexo, parte, avisa):
+    oficial = parsear_id(titulo, reglamento, parte_anexo)
+    obtenida, aviso = calcular_parte(oficial, reglamento, parte_anexo)
+    assert obtenida == parte
+    assert (aviso is not None) == avisa
 
 
 def test_ningun_texto_vacio(clausulas):

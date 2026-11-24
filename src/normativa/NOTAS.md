@@ -47,6 +47,20 @@
   2023/203 tiene dos juegos: tras Part-IS.AR (I–IV) y tras Part-IS.I.OR (I–VI).
 - El conversor avisa si algún ID sale repetido (ahora mismo, ninguno).
 
+## Campo `parte` y regla de filtrado
+- `Clausula.parte` toma solo estos valores: `IS.AR`, `IS.I.OR`, `IS.D.OR`, `2023/203`, `2022/1645`.
+  `cargar.py` avisa si sale cualquier otro (por ejemplo `Part-IS.I.OR`), porque rompería los filtros.
+  - IS.* y sus AMC/GM: la Part del ID (`AMC1 IS.I.OR.205(a)` → `IS.I.OR`). Se contrasta con el anexo
+    en el que está; si no coinciden, avisa.
+  - Apéndices: la Part del anexo en el que están (`Appendix I (Part-IS.AR)` → `IS.AR`).
+  - Artículos y sus GM: el reglamento (`GM1 Article 3 (2023/203)` → `2023/203`).
+- Revisión de dic 2025: IS.AR 72 · IS.I.OR 107 · IS.D.OR 105 · 2023/203 21 · 2022/1645 13.
+- **Regla de filtrado al buscar** (para no perder los artículos, como las definiciones del Article 3):
+  - Documento sujeto a **IS.I.OR** → `parte` en (`IS.I.OR`, `2023/203`): 128 cláusulas.
+  - Documento sujeto a **IS.D.OR** → `parte` en (`IS.D.OR`, `2022/1645`): 118 cláusulas.
+  - `IS.AR` son requisitos para las autoridades competentes, no para las organizaciones: solo entra si
+    se audita a una autoridad.
+
 ## Pendiente
 - `indexar.py`: índice de Azure AI Search.
 - Si el gold cita los artículos sin reglamento (`Article 3`), habrá que mapearlo al evaluar.

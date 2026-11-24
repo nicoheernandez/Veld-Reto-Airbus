@@ -40,6 +40,10 @@ RE_REGLAMENTO = re.compile(r"(?:Implementing|Delegated) Regulation \(EU\) (\d{4}
 # Part del anexo (los apéndices se repiten por Part, incluso dentro del mismo reglamento).
 RE_PARTE = re.compile(r"\[PART-(IS\.[A-Z.]+?)\]")
 
+# Valores válidos de Clausula.parte: son los del filtro de búsqueda. Cualquier otro lo rompería.
+PARTES_VALIDAS = ("IS.AR", "IS.I.OR", "IS.D.OR", "2023/203", "2022/1645")
+RE_PARTE_DE_ID = re.compile(r"^(IS\.(?:AR|I\.OR|D\.OR))\.\d+$")
+
 # ID oficial al principio del título: prefijo AMCn/GMn opcional + base + apartados.
 _APARTADOS = r"(?:\([0-9a-zA-Z]+\))+"
 RE_ID = re.compile(
@@ -173,6 +177,21 @@ def parsear_id(titulo: str, reglamento: str | None, parte: str | None = None) ->
     return IdOficial(id=id_, base=base, prefijo=re.sub(r"\d+", "", prefijo), titulo=resto or id_)
 
 
+def calcular_parte(oficial: IdOficial, reglamento: str | None, parte_anexo: str | None) -> tuple[str | None, str | None]:
+    """(parte, aviso). IS.* → su Part según el ID; apéndices → Part del anexo; artículos → reglamento."""
+    if m := RE_PARTE_DE_ID.match(oficial.base):
+        parte = m.group(1)
+        if parte_anexo is not None and parte_anexo != parte:
+            return parte, f"{oficial.id}: el ID es de {parte} pero está en el anexo de {parte_anexo}"
+    elif oficial.base.startswith("Appendix"):
+        parte = parte_anexo
+    else:
+        parte = reglamento
+    if parte not in PARTES_VALIDAS:
+        return parte, f"{oficial.id}: parte {parte!r} no es ninguna de {', '.join(PARTES_VALIDAS)}"
+    return parte, None
+
+
 def tipo_contenido(tipo: str) -> TipoClausula | None:
     tipo = (tipo or "").strip()
     if tipo.startswith(("IR ", "DR ")):
@@ -294,12 +313,17 @@ def cargar(ruta: str | Path) -> Resultado:
             elif not oficial.base.startswith("Appendix"):
                 padre = oficial.base  # sin anidamiento: se deduce del ID
 
+        parte, aviso = calcular_parte(oficial, tema.reglamento, tema.parte)
+        if aviso:
+            res.avisos.append(aviso)
+
         fuente_reg = limpiar(t.get("RegulatorySource") or "").rstrip(";")
         fuente = f"{fuente_doc} · {fuente_reg}" if fuente_reg and fuente_reg != "n/a" else fuente_doc
         ids_por_topic[id(t)] = oficial
         tipos_por_topic[id(t)] = tipo
         res.clausulas.append(
-            Clausula(id=oficial.id, titulo=oficial.titulo, texto=texto, tipo=tipo, padre=padre, fuente=fuente)
+            Clausula(id=oficial.id, titulo=oficial.titulo, texto=texto, tipo=tipo, padre=padre,
+                     parte=parte, fuente=fuente)
         )
 
     repetidos = [i for i, n in Counter(c.id for c in res.clausulas).items() if n > 1]
@@ -326,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     tipos = Counter(c.tipo.value for c in res.clausulas)
     print(f"{len(res.clausulas)} cláusulas → {args.salida}")
     print("  " + " · ".join(f"{t}: {tipos.get(t, 0)}" for t in ("norma", "amc", "gm")))
+    partes = Counter(c.parte for c in res.clausulas)
+    print("  partes: " + " · ".join(f"{p}: {n}" for p, n in sorted(partes.items(), key=lambda x: str(x[0]))))
     print(f"  {len(res.descartados)} temas descartados (no son normativa)")
     for aviso in res.avisos:
         print(f"AVISO: {aviso}", file=sys.stderr)

@@ -29,6 +29,10 @@ class Clausula(BaseModel):
     texto: str
     tipo: TipoClausula
     padre: str | None = Field(default=None, description="ID de la norma a la que desarrolla un AMC/GM")
+    parte: str | None = Field(
+        default=None,
+        description="Part o reglamento para filtrar: 'IS.AR', 'IS.I.OR', 'IS.D.OR', o '2023/203' / '2022/1645' en los artículos",
+    )
     fuente: str = Field(description="Documento y revisión, p. ej. 'EAR Information Security · dic 2025'")
 
 

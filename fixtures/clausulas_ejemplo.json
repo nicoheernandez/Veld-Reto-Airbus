@@ -5,6 +5,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización identificará los elementos expuestos a riesgos de seguridad de la información y evaluará su severidad y probabilidad con criterios definidos.",
     "tipo": "norma",
     "padre": null,
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   },
   {
@@ -13,6 +14,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización notificará los incidentes de seguridad de la información a la autoridad competente en un plazo definido y por un canal establecido.",
     "tipo": "norma",
     "padre": null,
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   },
   {
@@ -21,6 +23,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización garantizará que el personal tiene la competencia y la formación necesarias en seguridad de la información.",
     "tipo": "norma",
     "padre": null,
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   },
   {
@@ -29,6 +32,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización conservará los registros de las actividades de gestión de la seguridad de la información durante un periodo de retención definido.",
     "tipo": "norma",
     "padre": null,
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   },
   {
@@ -37,6 +41,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. Los registros deberían protegerse frente a modificaciones no autorizadas.",
     "tipo": "amc",
     "padre": "IS.I.OR.245",
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   },
   {
@@ -45,6 +50,7 @@
     "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización establecerá un sistema de gestión de la seguridad de la información con políticas, procesos y responsabilidades definidos.",
     "tipo": "norma",
     "padre": null,
+    "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
   }
 ]
