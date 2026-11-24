@@ -50,10 +50,19 @@
 ## Pendiente
 - `indexar.py`: índice de Azure AI Search.
 - Si el gold cita los artículos sin reglamento (`Article 3`), habrá que mapearlo al evaluar.
-- La numeración automática de Word (`w:numPr`) no se reconstruye; en las normas las letras son literales,
-  pero en algún AMC/GM con listas numeradas se pierde el número.
-- El fixture se generó recortando el XML completo con un script de un solo uso. Si cambia la revisión,
-  hay que regenerarlo.
+- Viñetas automáticas (ver "Numeración automática"): de momento no se reconstruyen.
+- El fixture se regenera con `python -m src.normativa.extracto datos/<archivo>.xml` (los temas están en
+  `TEMAS`; si cambian, revisar `ESPERADO` en `tests/test_normativa.py`).
+
+## Numeración automática de Word (medido el 24/11, revisión dic 2025)
+- En el cuerpo solo hay 2 `w:numPr` directos, ambos con `numId=0` (= sin numeración). Toda la numeración
+  automática viene de los **estilos** `bullet0`, `bullet1` y `bullet2`, y son **viñetas**, nunca números.
+  Las letras y números de los apartados (`(a)`, `(1)`, `(i)`) son siempre texto literal: aparecen en
+  40 normas, 52 AMC y 48 GM.
+- Afecta a **61 de 318 cláusulas** (57 GM, 4 AMC, 0 normas): 907 párrafos fuera de tablas y 30 dentro.
+  25 cláusulas tienen viñetas de segundo nivel (`bullet1`).
+- Qué se pierde: el símbolo "•" y el nivel de sangría. El texto de cada viñeta queda entero y en su
+  propia línea, así que las citas literales no se ven afectadas.
 
 ## Decisiones
 - 24/11 · IDs de artículos con reglamento y de apéndices con Part (ver arriba) · son únicos y se mantiene el formato oficial.
