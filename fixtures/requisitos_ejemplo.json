@@ -1,0 +1,50 @@
+[
+  {
+    "id": "REQ-014",
+    "texto": "Todo el personal con acceso a sistemas de misión recibirá formación anual en seguridad de la información y se registrará su competencia.",
+    "tipo": "organizativo",
+    "seccion": "3.1",
+    "pagina": 4,
+    "figuras": []
+  },
+  {
+    "id": "REQ-021",
+    "texto": "El sistema registrará los eventos de auditoría de seguridad de todos los accesos administrativos.",
+    "tipo": "seguridad",
+    "seccion": "3.2",
+    "pagina": 5,
+    "figuras": []
+  },
+  {
+    "id": "REQ-032",
+    "texto": "Se realizará una evaluación de riesgos de seguridad de la información antes de cada cambio de configuración.",
+    "tipo": "proceso",
+    "seccion": "3.3",
+    "pagina": 6,
+    "figuras": []
+  },
+  {
+    "id": "REQ-047",
+    "texto": "Los incidentes de seguridad se notificarán a la autoridad competente en un plazo máximo de 72 horas a través del portal de notificación.",
+    "tipo": "proceso",
+    "seccion": "4.1",
+    "pagina": 8,
+    "figuras": []
+  },
+  {
+    "id": "REQ-052",
+    "texto": "Cualquier incidente de seguridad deberá comunicarse a la autoridad en menos de 24 horas.",
+    "tipo": "proceso",
+    "seccion": "4.3",
+    "pagina": 9,
+    "figuras": []
+  },
+  {
+    "id": "REQ-060",
+    "texto": "El sistema será adecuadamente seguro frente a amenazas.",
+    "tipo": "seguridad",
+    "seccion": "5.1",
+    "pagina": 11,
+    "figuras": []
+  }
+]

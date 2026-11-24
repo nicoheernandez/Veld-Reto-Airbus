@@ -1,0 +1,24 @@
+# Secretos
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Datos y salidas (los datos del reto no se suben si pesan)
+datos/*
+!datos/.gitkeep
+salidas/*
+!salidas/.gitkeep
+cache/
+
+# Claude Code: preferencias personales
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Sistema
+.DS_Store

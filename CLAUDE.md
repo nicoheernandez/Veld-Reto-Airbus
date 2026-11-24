@@ -1,0 +1,36 @@
+# Reto Airbus · IndesIAhack 2026
+
+Auditoría automática de cumplimiento normativo: un documento técnico (requisitos con ID) se audita frente a la Part-IS de la EASA (ciberseguridad en aviación). Para cada requisito: veredicto **Cumple / No cumple / Revisar**, justificación, cita literal a la cláusula y detección de inconsistencias. Grafo de agentes en LangGraph + panel en Streamlit.
+
+## Cómo se puntúa (decide las prioridades)
+- 30 % detección (precisión, recall, F1 frente al gold) · objetivo F1 ≥ 0,90
+- 20 % trazabilidad hallazgo → cláusula correcta + cobertura · objetivo ≥ 97 % bien enlazados
+- 15 % justificaciones citadas · 15 % diseño agéntico (LangGraph, reflexión, HITL) · 10 % panel · 10 % memoria
+- Cualquier cambio en prompts, búsqueda o agentes se mide con `python -m evaluacion.evaluar` antes de subirlo. Si baja el F1, no entra.
+
+## Comandos
+- Entorno: `python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`
+- Tests (rápidos, sin red): `python -m pytest -q`
+- Un test: `python -m pytest -q tests/test_contratos.py::test_nombre`
+- Grafo de principio a fin con datos de prueba: `python -m src.grafo --demo`
+- Evaluación: `python -m evaluacion.evaluar --pred salidas/hallazgos.json --gold datos/gold.json`
+- Panel: `streamlit run app.py`
+
+## Reglas del proyecto
+- `src/esquemas.py` es el contrato entre agentes. No se cambia sin avisar al equipo; si cambia, se actualizan `fixtures/` y los tests.
+- Los agentes se pasan objetos Pydantic, nunca texto libre. Toda salida del LLM se valida con su esquema.
+- Ningún veredicto Cumple/No cumple sin al menos una cita. Sin evidencia → Revisar.
+- La cita se verifica en código contra el texto real de la cláusula (`src/agentes/trazabilidad.py`), nunca se da por buena la del LLM.
+- Se cita la norma (IS.I.OR.xxx, IS.D.OR.xxx…) como fundamento; AMC y GM solo como apoyo, indicando el tipo.
+- Claves en `.env` (ver `.env.example`). Nunca en el código, en los logs ni en Teams.
+- Cada agente debe poder ejecutarse sin Azure usando `fixtures/` (modo demo). Los tests no llaman a servicios externos.
+
+## Git (GitLab del equipo)
+- Una rama por issue (`issue-12`), merge request a `main` cada 1–2 h. `main` siempre funciona.
+- Cada carpeta tiene un dueño (ver `docs/equipo.md`): si tocas una carpeta ajena, rama propia y revisa el dueño.
+- Al terminar una tarea, actualiza `NOTAS.md` de la carpeta y, si se tomó una decisión, añade una línea en `docs/decisiones.md`.
+
+## Gotchas
+- El README de la plantilla de GitLab apunta a otro remote: comprobar con `git remote -v`.
+- Datos del reto: en Databricks, `Catalog → <catálogo> → raw_sch → raw_vol → datos_reto`. Se descargan a `datos/` (ignorado por git si son pesados). No borrar nada en `datos_reto`.
+- Los nombres de los despliegues de Azure OpenAI (chat, embeddings, visión) se confirman el miércoles; van en `.env`.

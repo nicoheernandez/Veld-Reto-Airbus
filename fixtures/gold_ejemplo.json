@@ -1,0 +1,6 @@
+[
+  {"tipo": "cumplimiento", "requisito_ids": ["REQ-021"], "veredicto": "No cumple", "clausula_id": "IS.I.OR.245"},
+  {"tipo": "cumplimiento", "requisito_ids": ["REQ-032"], "veredicto": "No cumple", "clausula_id": "IS.I.OR.205"},
+  {"tipo": "contradiccion", "requisito_ids": ["REQ-047", "REQ-052"], "veredicto": "No cumple", "clausula_id": null},
+  {"tipo": "ambiguedad", "requisito_ids": ["REQ-060"], "veredicto": "No cumple", "clausula_id": null}
+]

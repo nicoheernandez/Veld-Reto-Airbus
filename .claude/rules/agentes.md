@@ -1,0 +1,11 @@
+---
+paths:
+  - "src/**/*.py"
+---
+- Cada agente expone `nodo(estado: dict) -> dict` y devuelve solo las claves del estado que cambia.
+- Toda llamada al LLM pide salida estructurada y la valida con el modelo de `src/esquemas.py`; si no valida, se reintenta una vez y si no, el hallazgo queda en Revisar.
+- Los prompts viven en constantes al principio del archivo del agente, en español, con 2–3 ejemplos.
+- Temperatura 0 salvo en la autoconsistencia del auditor.
+- Cada agente mantiene su modo demo (`estado["demo"]`) funcionando con `fixtures/`: los tests dependen de él.
+- Añade a `hallazgo.traza` una línea por decisión relevante: el panel la enseña como transparencia.
+- Clientes de Azure solo a través de `src/config.py`.
