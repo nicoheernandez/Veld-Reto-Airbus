@@ -22,3 +22,6 @@ CLAUDE.local.md
 
 # Sistema
 .DS_Store
+
+# Evaluación: registro local de cada ejecución
+evaluacion/registro.jsonl
