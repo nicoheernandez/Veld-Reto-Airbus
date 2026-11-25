@@ -395,3 +395,22 @@ def test_cruce_vul_cita_texto_real():
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
 
+
+def test_fecha_imposible_correccion_antes_de_deteccion():
+    """VUL-2026-028: Corrección (2026-01-11) es anterior a Detección (2026-01-26) — un registro
+
+    incoherente que se detecta sin ningún `Parametro`.
+    """
+    hs = reglas.fecha_imposible(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-028")
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.210"
+    assert h.citas[0].texto_literal in next(x for x in REGISTROS if x.id == "VUL-2026-028").texto
+
+
+def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
+    hs = reglas.fecha_imposible(REGISTROS)
+    ubs = {h.ubicacion for h in hs}
+    assert "Tabla 1, VUL-2026-001" not in ubs
+    assert "Tabla 1, VUL-2026-067" not in ubs
+

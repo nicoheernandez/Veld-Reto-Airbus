@@ -27,10 +27,12 @@ Hechas (con tests):
   columnas "Excepción"/"Cambio" (buscado en cualquier tabla del lote con columna "ID", nunca por
   nombre de documento): excepción inexistente, para otro sistema o vencida a fecha de corte;
   cambio inexistente o con otra fecha de implantación que la que declara la corrección.
+- `fecha_imposible`: fin anterior a inicio en la misma fila (corrección antes de detección, cierre
+  antes de apertura…), sin necesitar ningún `Parametro`.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR (acceso antes de formación,
-formación caducada con cuenta activa); resúmenes que no cuadran con la tabla de detalle; fechas
-imposibles (corrección antes de detección); versiones de referencias frente a LISTA-DOC.
+formación caducada con cuenta activa); resúmenes que no cuadran con la tabla de detalle; versiones
+de referencias frente a LISTA-DOC.
 """
 
 from __future__ import annotations
@@ -698,7 +700,44 @@ def cruce_vulnerabilidad_excepcion_cambio(
     return out
 
 
-REGLAS = [recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente]
+def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
+
+    detección, cierre antes de apertura…): un registro incoherente que se detecta sin ningún
+    `Parametro` de STD-SEC-001. Mismas palabras de cabecera que `plazo_registro` (nunca por nombre
+    de documento); si la fila está abierta ('Pendiente', '—'…) no hay dos fechas que comparar y no
+    es esta regla la que debe mirarla.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        items = list(r.columnas.items())
+        inicio_col = _col_e_indice(items, _INICIO_PALABRAS)
+        if inicio_col is None:
+            continue
+        idx_inicio, cab_inicio, val_inicio = inicio_col
+        fin_col = _col_e_indice(items, _FIN_PALABRAS, desde=idx_inicio + 1)
+        if fin_col is None:
+            continue
+        _, cab_fin, val_fin = fin_col
+        inicio, fin = _fecha(val_inicio), _fecha(val_fin)
+        if inicio is None or fin is None or fin >= inicio:
+            continue
+        dias = (inicio - fin).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+            f"{cab_fin} ({val_fin}) es anterior a {cab_inicio} ({val_inicio}): {dias} días antes, "
+            "registro incoherente.",
+            _cita_entre(r.texto, cab_inicio, val_inicio, cab_fin, val_fin), "fecha_imposible",
+        ))
+    return out
+
+
+REGLAS = [
+    recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente,
+    fecha_imposible,
+]
 
 
 def aplicar(
