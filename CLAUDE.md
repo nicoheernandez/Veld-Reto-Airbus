@@ -2,6 +2,13 @@
 
 Auditoría automática de cumplimiento normativo de la documentación de seguridad de **NIMBUS Aerospace** (ficticia): **75 documentos PDF** (unas 570 páginas, 11 familias) con defectos plantados. Para cada defecto: documento, ubicación exacta, tipo, cláusula de Part-IS (IS.I.OR) y justificación con evidencia. Grafo de agentes en LangGraph (LLM + reglas en código + visión) y panel en Streamlit.
 
+## Antes de tocar nada: tu rama y tus tareas (obligatorio)
+Somos 5 personas trabajando a la vez en el mismo repo. Para no romperlo, Claude Code comprueba esto al empezar cada sesión y antes de cada commit:
+1. **Puesto:** lee `CLAUDE.local.md`. Si no existe, pregunta qué puesto es (1–5) y no edites nada hasta saberlo.
+2. **Rama:** ejecuta `git branch --show-current`. Si es `main`, no edites: crea la rama de la tarea con `git checkout -b issue-<n>-<tarea>` (por ejemplo `issue-11-extractor`). Cada persona trabaja en su propia rama, con una rama por tarea.
+3. **Tareas:** trabaja solo en las tareas de tu puesto (`docs/puestos/puesto-N.md` y el plan del MVP) y solo en los archivos que lista tu ficha. Si hace falta tocar un archivo de otro puesto, para y pregunta.
+4. **Nunca** se hace commit, push ni merge directo a `main`, ni `push --force`. Lo tuyo llega a `main` solo por merge request, que acepta el puesto 5.
+
 ## El reto (dataset del 25/11 tarde, "Dataset-airbus-NUEVA")
 - Se audita contra, de mayor a menor rango: **Part-IS** (IS.I.OR, Reg. 2023/203) → **STD-SEC-001** (estándar corporativo: plazos y valores; no tiene defectos) → **LISTA-DOC** (qué versión está en vigor) → políticas, manual, procedimientos y especificaciones → registros, informes y declaraciones.
 - Salida: `salidas/respuestas.csv`, **una fila por defecto** con `documento, ubicacion, tipo, clausula, justificacion` (modelo `FilaSalida`). Tipos: No cumple, Inconsistencia, Cobertura faltante, Trazabilidad incorrecta, No verificable.
