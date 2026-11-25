@@ -2,6 +2,11 @@
 
 Cambiar este archivo afecta a todo el equipo: avisa en el canal, actualiza
 fixtures/ y ejecuta `python -m pytest -q` antes de subirlo.
+
+Dataset del reto (versión del 25/11 tarde): 75 documentos PDF de NIMBUS en 11 familias,
+auditados contra (de mayor a menor rango) Part-IS → STD-SEC-001 → LISTA-DOC → políticas,
+procedimientos y especificaciones → registros, informes y declaraciones.
+La entrega es un CSV con una fila por **defecto**: documento, ubicacion, tipo, clausula, justificacion.
 """
 
 from __future__ import annotations
@@ -19,24 +24,63 @@ class TipoClausula(str, Enum):
     NORMA = "norma"  # requisito obligatorio (p. ej. IS.I.OR.205)
     AMC = "amc"  # Acceptable Means of Compliance
     GM = "gm"  # Guidance Material
+    ESTANDAR = "estandar"  # STD-SEC-001: valores corporativos (plazos, longitudes, periodos)
+    DOCUMENTO = "documento"  # otro documento del corpus (p. ej. la política, un registro)
 
 
 class Clausula(BaseModel):
-    """Una cláusula de la normativa, tal y como se indexa en Azure AI Search."""
+    """Una cláusula de Part-IS (o un apartado de STD-SEC-001), tal y como se indexa."""
 
-    id: str = Field(description="Identificador oficial, p. ej. 'IS.I.OR.205' o 'AMC1 IS.I.OR.205'")
+    id: str = Field(description="Identificador oficial, p. ej. 'IS.I.OR.205', 'AMC1 IS.I.OR.205' o 'STD-SEC-001 §4.2'")
     titulo: str
     texto: str
     tipo: TipoClausula
     padre: str | None = Field(default=None, description="ID de la norma a la que desarrolla un AMC/GM")
     parte: str | None = Field(
         default=None,
-        description="Part o reglamento para filtrar: 'IS.AR', 'IS.I.OR', 'IS.D.OR', o '2023/203' / '2022/1645' en los artículos",
+        description="Part o reglamento para filtrar: 'IS.AR', 'IS.I.OR', 'IS.D.OR', '2023/203', '2022/1645'; 'STD' en el estándar",
     )
     fuente: str = Field(description="Documento y revisión, p. ej. 'EAR Information Security · dic 2025'")
 
 
-# ---------------------------------------------------------------- Documento
+class Parametro(BaseModel):
+    """Un valor corporativo de STD-SEC-001 (o de Part-IS) con el que se comparan los documentos y registros.
+
+    Lo extrae el puesto 1 del estándar; lo usan las reglas (puesto 3) y el auditor (puesto 2).
+    """
+
+    clave: str = Field(description="Nombre estable, p. ej. 'revocacion_accesos', 'parcheo_critica', 'retencion_registros_isms'")
+    valor: float
+    unidad: Literal["minutos", "horas", "dias", "meses", "anios", "caracteres", "porcentaje", "version", "otro"]
+    texto: str = Field(description="Frase literal del estándar")
+    fuente: str = Field(description="'STD-SEC-001 v3.0 §x' o 'IS.I.OR.245'")
+    clausula: str | None = Field(default=None, description="Punto de Part-IS al que se asocia, p. ej. 'IS.I.OR.210'")
+    comparacion: Literal["max", "min", "igual"] = Field(
+        default="max", description="'max': el documento no puede superar el valor (plazos); 'min': no puede quedarse por debajo (retención)"
+    )
+
+
+# ---------------------------------------------------------------- Corpus
+
+
+Nivel = Literal["norma", "estandar", "lista_maestra", "politica", "procedimiento", "especificacion", "registro", "otro"]
+
+
+class Documento(BaseModel):
+    """Un documento del corpus (cabecera y vigencia)."""
+
+    codigo: str = Field(description="Código del documento, p. ej. 'SRS-SEC-C2L'. Es la columna `documento` del CSV")
+    titulo: str = ""
+    version: str | None = None
+    fecha: str | None = Field(default=None, description="ISO 8601 si se conoce; las reglas de plazos la usan como fecha de corte")
+    familia: str | None = Field(default=None, description="Carpeta: '01_especificaciones', '05_registros_operativos'…")
+    nivel: Nivel = "otro"
+    ruta: str | None = None
+    vigente: bool | None = Field(default=None, description="Según LISTA-DOC; None si no aparece en ella")
+    escaneado: bool = Field(default=False, description="True si hace falta OCR")
+
+
+Canal = Literal["prosa", "tabla", "figura", "cruzado"]
 
 
 class TipoRequisito(str, Enum):
@@ -48,62 +92,63 @@ class TipoRequisito(str, Enum):
     OTRO = "otro"
 
 
-OrigenRequisito = Literal["texto", "tabla", "figura"]
-
-
 class Requisito(BaseModel):
-    """Un requisito (o fila, sección o respuesta) extraído de un documento a auditar.
+    """Una unidad auditable de un documento: requisito, apartado, fila de tabla o figura.
 
-    El dataset tiene 5 documentos de tipos distintos; no todos tienen IDs propios:
-    SRS → 'SEC-REQ-025' · proveedor → 'P-03' · registro → 'INC-2026-003' ·
-    política y procedimiento (sin IDs) → '<código doc> §<sección>[ <tabla/fila>]',
-    p. ej. 'ISMS-POL-NIMBUS §11 Tabla 4 Registros de incidentes'. Ver docs/decisiones.md.
+    `ubicacion` es lo que se escribe en el CSV y lo que empareja con la clave: debe contener el
+    identificador más preciso (ID de requisito o de fila) y, si aplica, la tabla, figura o apartado.
+    Ejemplos reales: 'C2L-SEC-025 (§6.4)', 'Tabla 1, cuenta u1005', 'Tabla 3 (§5), R-17', 'Figura 1 (§2.3)', '§13'.
     """
 
-    id: str = Field(description="ID literal del documento o el construido según la convención de arriba")
-    texto: str = Field(description="Texto literal del requisito (o la fila de la tabla como 'col: valor · …')")
+    id: str = Field(description="ID estable dentro del documento (ID de requisito/fila o, si no hay, el apartado)")
+    texto: str = Field(description="Texto literal (o la fila de la tabla como 'col: valor · …')")
     tipo: TipoRequisito = TipoRequisito.OTRO
     seccion: str | None = None
     pagina: int | None = None
     figuras: list[str] = Field(default_factory=list, description="Descripción de figuras asociadas (VLM)")
-    # Campos nuevos (dataset oficial, 25/11). Opcionales para no romper a nadie.
     documento: str | None = Field(default=None, description="Código del documento, p. ej. 'SRS-SEC-NIMBUS-GCS'")
-    origen: OrigenRequisito = Field(default="texto", description="De dónde sale: prosa, fila de tabla o figura")
-    tabla: str | None = Field(default=None, description="Tabla o figura de la que sale, p. ej. 'Tabla 3' o 'Figura 1'")
+    ubicacion: str | None = Field(default=None, description="Ubicación para el CSV; si falta se usa `id`")
+    canal: Canal = Field(default="prosa", description="De dónde sale: prosa, fila de tabla o figura")
+    tabla: str | None = Field(default=None, description="'Tabla 3' o 'Figura 1'")
+    columnas: dict[str, str] = Field(default_factory=dict, description="Fila de tabla como {cabecera: valor}, para las reglas")
     clausula_declarada: str | None = Field(
-        default=None, description="Cláusula que el propio documento dice aplicar (puede estar mal: es un defecto típico)"
+        default=None, description="Cláusula que el propio documento dice aplicar (puede estar mal: 'Trazabilidad incorrecta')"
     )
-    referencias: list[str] = Field(
-        default_factory=list, description="IDs u otros documentos a los que remite (p. ej. 'SEC-REQ-099', 'ISMS-POL-NIMBUS Tabla 3')"
-    )
+    referencias: list[str] = Field(default_factory=list, description="IDs o documentos a los que remite")
 
 
 # ---------------------------------------------------------------- Hallazgos
 
 
 class Veredicto(str, Enum):
+    """¿Hay defecto? Solo los NO_CUMPLE salen en el CSV; CUMPLE y REVISAR quedan para el panel y la revisión humana."""
+
     CUMPLE = "Cumple"
     NO_CUMPLE = "No cumple"
-    REVISAR = "Requiere revisión"  # texto exacto del formato oficial de salida
+    REVISAR = "Requiere revisión"
 
 
 class TipoHallazgo(str, Enum):
-    CUMPLIMIENTO = "cumplimiento"  # requisito frente a la norma
-    CONTRADICCION = "contradiccion"  # dos o más requisitos incompatibles
-    AMBIGUEDAD = "ambiguedad"  # requisito no verificable o vago
-    DETALLE_DESIGUAL = "detalle_desigual"  # nivel de detalle no homogéneo
-    FIGURA_VS_TEXTO = "figura_vs_texto"  # la figura omite o contradice lo que dice la prosa
-    REFERENCIA_ROTA = "referencia_rota"  # remite a un requisito, tabla o documento que no existe
+    """Los 5 tipos de defecto del enunciado: es la columna `tipo` del CSV (texto exacto)."""
+
+    NO_CUMPLE = "No cumple"  # incumple Part-IS o STD-SEC-001
+    INCONSISTENCIA = "Inconsistencia"  # texto vs tabla, figura u otro documento
+    COBERTURA = "Cobertura faltante"  # falta un paso u obligación que la norma exige
+    TRAZABILIDAD = "Trazabilidad incorrecta"  # cláusula mal asignada, ID duplicado, referencia rota
+    NO_VERIFICABLE = "No verificable"  # requisito vago, sin criterio medible
 
 
 class Cita(BaseModel):
-    clausula_id: str
-    texto_literal: str = Field(description="Fragmento literal de la cláusula que respalda el veredicto")
+    """Evidencia literal. Puede ser de Part-IS, de STD-SEC-001 o de otro documento del corpus."""
+
+    clausula_id: str = Field(description="'IS.I.OR.245', 'STD-SEC-001 §4.2' o '<código doc> <ubicación>'")
+    texto_literal: str = Field(description="Fragmento literal que respalda el hallazgo")
     tipo: TipoClausula = TipoClausula.NORMA
-    verificada: bool = Field(default=False, description="True si el código confirmó que el texto existe en la cláusula")
+    verificada: bool = Field(default=False, description="True si el código confirmó que el texto existe en la fuente")
 
 
 EstadoRevision = Literal["pendiente", "aprobado", "rechazado", "corregido"]
+Origen = Literal["regla", "auditor", "critico", "vlm", "humano"]
 
 
 class Hallazgo(BaseModel):
@@ -111,42 +156,47 @@ class Hallazgo(BaseModel):
     tipo: TipoHallazgo
     requisito_ids: list[str] = Field(min_length=1)
     veredicto: Veredicto
-    justificacion: str
+    justificacion: str = Field(description="Una frase con la evidencia («Revocación en 30 días; el estándar exige 24 horas»)")
     citas: list[Cita] = Field(default_factory=list)
     confianza: float = Field(ge=0.0, le=1.0)
+    documento: str | None = Field(default=None, description="Código del documento donde está el defecto (columna del CSV)")
+    ubicacion: str | None = Field(default=None, description="Ubicación exacta (columna del CSV); si falta se toma del requisito")
+    clausula: str | None = Field(
+        default=None, description="Punto de Part-IS para el CSV ('IS.I.OR.210', 'IS.I.OR.205/.210' o '—'); si falta se deduce de las citas"
+    )
+    canal: Canal | None = None
+    origen: Origen = "auditor"
+    documentos: list[str] = Field(default_factory=list, description="Otros documentos implicados (cruces)")
     recomendacion: str | None = Field(default=None, description="Cómo debería redactarse para cumplir")
-    texto_resaltado: str | None = Field(default=None, description="Fragmento del requisito que incumple")
+    texto_resaltado: str | None = Field(default=None, description="Fragmento que incumple")
     revision_humana: EstadoRevision = "pendiente"
     comentario_revisor: str | None = None
     rondas_reflexion: int = 0
     traza: list[str] = Field(default_factory=list, description="Pasos de los agentes, para transparencia")
-    documentos: list[str] = Field(
-        default_factory=list, description="Documentos implicados; más de uno = hallazgo entre documentos"
-    )
 
     @model_validator(mode="after")
-    def _sin_cita_no_hay_veredicto(self) -> "Hallazgo":
-        if self.tipo == TipoHallazgo.CUMPLIMIENTO and self.veredicto != Veredicto.REVISAR and not self.citas:
+    def _sin_evidencia_no_hay_veredicto(self) -> "Hallazgo":
+        if self.veredicto != Veredicto.REVISAR and not self.citas:
             raise ValueError("Un veredicto Cumple/No cumple necesita al menos una cita; si no hay evidencia, usa Requiere revisión")
         return self
 
 
 class FilaSalida(BaseModel):
-    """Una fila del formato de entrega oficial: requisito_id | veredicto | clausula | justificacion.
+    """Una fila del CSV de entrega: documento, ubicacion, tipo, clausula, justificacion.
 
-    Se genera desde los `Hallazgo` en `src/informe` (`salidas/entrega.json`). Es lo que puntúa el jurado:
-    un acierto solo cuenta si `clausula` es el punto IS.I.OR correcto.
+    Un acierto exige el mismo documento y el mismo identificador de ubicación que la clave (ver puntuar.py);
+    la cláusula se compara como texto exacto.
     """
 
-    requisito_id: str
-    veredicto: Veredicto
-    clausula: str | None = Field(default=None, description="Punto de la norma, p. ej. 'IS.I.OR.245'; nunca AMC/GM")
+    documento: str
+    ubicacion: str
+    tipo: TipoHallazgo
+    clausula: str = Field(description="'IS.I.OR.210', 'IS.I.OR.205/.210' o '—'")
     justificacion: str
-    documento: str | None = None
 
 
 class InformeAuditoria(BaseModel):
-    documento: str = Field(description="Documento o lista de documentos auditados (texto)")
+    documento: str = Field(description="Documentos auditados (texto)")
     sha256_documento: str
     normativa: str
     sha256_normativa: str | None = None

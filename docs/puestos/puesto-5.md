@@ -1,20 +1,21 @@
-# Puesto 5 · Orquestación, panel y pitch (coordina)
+# Puesto 5 · Orquestación, trazabilidad, crítico, panel y pitch (coordina)
 
-Eres el puesto 5. Lo tuyo es que todo encaje: el grafo, el contrato, el panel, `main` y el pitch.
+Eres el puesto 5. Lo tuyo es que todo encaje y que lo que sale en el CSV sea bueno: el grafo, el contrato, la verificación de citas, el filtro de precisión, el panel, `main` y el pitch.
 
 ## Tus archivos
-`src/grafo.py`, `src/informe/`, `app.py`, `src/esquemas.py`, `tests/test_contratos.py`, `tests/test_entrega.py`, `README.md`, `CLAUDE.md`, `docs/equipo.md`, `docs/puestos/`.
+`src/grafo.py`, `src/esquemas.py`, `src/agentes/trazabilidad.py`, `src/agentes/critico.py`, `src/informe/`, `app.py`, `tests/test_contratos.py`, `tests/test_entrega.py`, `tests/test_trazabilidad.py`, `README.md`, `CLAUDE.md`, `docs/equipo.md`, `docs/puestos/`.
 
 ## Entradas y salidas
-- El grafo une Extractor → Auditor → Trazabilidad → Crítico ⇄ Auditor → revisión humana (`interrupt`) → Informe, y recibe **los 5 documentos a la vez** (`documentos`) con `parte` = IS.I.OR por defecto.
-- Entregas `salidas/informe.json` (lo lee el panel), el HTML exportable y **`salidas/entrega.json`** en el formato oficial (`FilaSalida`: requisito_id | veredicto | clausula | justificacion). `informe.a_filas` ya lo genera.
-- Panel: añadir filtro por documento, vista de hallazgos entre documentos y figuras/tablas de origen.
-- Eres el único que edita `src/esquemas.py`: campos nuevos opcionales, avisa al equipo y actualiza `fixtures/` y tests en el mismo merge request.
-- Aceptas los merge requests con `/integrar` y pides al puesto 4 la medición de referencia después.
-- Pitch: enseñar la curva de F1 del `registro.jsonl` y un ejemplo de tabla, figura y cruce entre documentos.
+- Grafo: Extractor → Auditor → Reglas → Trazabilidad → Crítico ⇄ Auditor → revisión humana (`interrupt`) → Informe. Recibe una carpeta (`python -m src.grafo datos/corpus`).
+- Salida: `salidas/respuestas.csv` (`FilaSalida`), `informe.json` para el panel y HTML.
+- Trazabilidad: verifica en código las citas de Part-IS, de STD-SEC-001 y del propio documento.
+- Crítico: reflexión sobre lo dudoso y **filtro de precisión** antes del CSV (sin evidencia verificada o con confianza baja → no sale). Quita duplicados por documento + ubicación + tipo.
+- Panel: filtros por documento, familia, tipo y canal; texto resaltado; cita; revisión humana; exportar CSV y HTML.
+- Escalado: 75 documentos (unas 570 páginas) y otro corpus parecido en la nota final. Procesar por documento, en paralelo y con caché, sin mezclar unos con otros.
+- Eres el único que edita `src/esquemas.py`: campos nuevos opcionales; actualiza fixtures y tests en el mismo merge request.
 
 ## Cómo se comprueba
 - `python -m pytest -q`, `python -m src.grafo --demo`, `streamlit run app.py` (y `AppTest`).
 
 ## No es tuyo
-La lógica de cada agente: si algo falla, abre una issue para su dueño.
+La lógica de extracción, auditor, reglas y visión: si algo falla, abre una issue para su dueño.

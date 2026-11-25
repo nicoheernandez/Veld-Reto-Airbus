@@ -1,27 +1,24 @@
-# Puesto 1 · Documentos y extracción (texto, tablas y figuras)
+# Puesto 1 · Lectura de documentos (niveles 1 y 2)
 
-Eres el puesto 1. Lo tuyo es convertir la normativa y los **5 documentos del reto** en objetos del contrato, sin perder nada de lo que hay en tablas y figuras.
-
-## Por qué importa
-20 de los 41 defectos están en tablas (15) o figuras (5). Si el extractor solo lee prosa, el equipo pierde la mitad de la nota.
+Eres el puesto 1. Lo tuyo es convertir los 75 PDF en objetos del contrato **con la ubicación exacta**: sin ubicación exacta, un hallazgo no se puede emparejar con la clave y no puntúa.
 
 ## Tus archivos
-`src/normativa/cargar.py`, `src/normativa/extracto.py`, `src/agentes/extractor.py`, `src/agentes/figuras.py` (nuevo, VLM), `src/normativa/NOTAS.md`, `fixtures/requisitos_ejemplo.json`, `fixtures/normativa_extracto.xml`, `tests/test_normativa.py`, tests nuevos en `tests/test_extractor.py` y `tests/test_figuras.py`.
+`src/agentes/extractor.py`, `src/normativa/` (cargar, extracto y lo nuevo de STD-SEC-001 y LISTA-DOC), `src/normativa/NOTAS.md`, `fixtures/requisitos_ejemplo.json`, `fixtures/documentos_ejemplo.json`, `fixtures/parametros_ejemplo.json`, `fixtures/normativa_extracto.xml`, `tests/test_normativa.py`, tests nuevos en `tests/test_extractor.py`.
 
 ## Entradas y salidas
-- Normativa (hecho): XML de las Easy Access Rules → `datos/normativa.json` (lista de `Clausula`, con `parte`). Lo consume el puesto 2.
-- Documentos: `datos/documentos/Doc_1..5` (usa el **.md**; respaldo .docx) → lista de `Requisito` con `documento`, `origen` (texto/tabla/figura), `tabla`, `clausula_declarada` y `referencias`.
-  - Prosa: SRS por ID `SEC-REQ-nnn`; política y procedimiento (sin IDs) por sección: `ISMS-POL-NIMBUS §11`.
-  - Tablas: **una fila = un Requisito**, texto `cabecera: valor · …`. ID = 1.ª columna si es un ID (`SEC-REQ-051`, `P-03`, `INC-2026-003`, `RSK-03`); si no, `<código> §<sección> Tabla N <1.ª celda>`. Ignora control de versiones, definiciones y referencias.
-  - Figuras: `figuras.describir()` con el VLM → `Requisito` de origen `figura` con los pasos en orden (el crítico los compara con la prosa).
-- Plan detallado en los docstrings de `extractor.py` y `figuras.py`. Convención de IDs en `docs/decisiones.md`.
+- `datos/corpus/` (75 PDF, 11 familias; algunos escaneados) → `Documento` (código, versión, fecha, familia, vigente, escaneado) y `Requisito` (id, texto, `ubicacion`, `canal`, `tabla`, `columnas`, `clausula_declarada`, `referencias`).
+- **Tablas: una fila = un Requisito** con `columnas` {cabecera: valor}. De ahí comen las reglas del puesto 3.
+- **STD-SEC-001** → `Clausula` (tipo estandar) por apartado + `Parametro` por cada valor (revocación 24 h, parcheo 7/30/90 días, retención 5 años…). Lo usan el 2 y el 3.
+- **LISTA-DOC** → `Documento.vigente` y versión en vigor de cada código.
+- Normativa Part-IS (hecho): `datos/normativa.json`.
+- Plan detallado en el docstring de `extractor.py`. Los escaneados: texto con OCR aquí; las figuras, el puesto 4.
 
 ## Orden recomendado
-1. Prosa + tablas del .md (lo más rentable). 2. Figuras con VLM y cache. 3. Remisiones (`referencias`).
+1. Los 9 PDF del nivel 1 (STD-SEC-001, LISTA-DOC, SRS C2L y MPS, núcleo). 2. Tablas multipágina. 3. Resto del corpus y escaneados.
 
 ## Cómo se comprueba
 - `python -m pytest -q tests/test_normativa.py tests/test_extractor.py`.
-- Criterio: el 100 % de los `requisito_id` de `evaluacion/gold_practica.json` aparecen en tu salida (pídele al puesto 4 el script).
+- Criterio: todas las ubicaciones de `clave_desarrollo.csv` aparecen en tu extracción (script del puesto 4).
 
 ## No es tuyo
-`src/esquemas.py` (pide los cambios al puesto 5), el índice de búsqueda (puesto 2), comparar figura con prosa (puesto 3).
+`src/esquemas.py` (pide cambios al puesto 5), el índice (puesto 2), las reglas (puesto 3), las figuras (puesto 4).

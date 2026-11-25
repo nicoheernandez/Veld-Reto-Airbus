@@ -1,31 +1,29 @@
 """Agente Extractor · puesto 1.
 
-Lee los documentos a auditar (texto, tablas y figuras) y devuelve la lista de
-`Requisito` con su ID, texto, tipo, sección, página, documento y origen.
+Lee los PDF del corpus y devuelve `Documento` (cabecera) y `Requisito` (unidades auditables)
+con la **ubicación exacta** que pide el CSV. Sin ubicación exacta no hay acierto posible.
 
-Dataset oficial (25/11): 5 documentos de tipos distintos, cada uno en .md, .docx y .pdf,
-con las figuras sueltas en png. 20 de los 41 defectos están en tablas (15) o figuras (5):
-un extractor solo de prosa pierde la mitad de la nota.
+Corpus (25/11 tarde): 75 PDF (unas 570 páginas) en 11 familias (`00_nucleo` … `10_cumplimiento_normativo`),
+algunos escaneados. Solo hay PDF (ya no hay .md ni .docx).
 
 Plan de la versión real:
-1. Fuente: el **.md** (tablas ya en Markdown, figuras como png enlazados). Respaldo: .docx
-   (python-docx o Document Intelligence). El .pdf solo si falla lo anterior.
-2. Código del documento de su cabecera ('Documento | SRS-SEC-NIMBUS-GCS') → `Requisito.documento`.
-3. Prosa: requisitos por patrón de ID (`SEC-REQ-\\d{3}`) con su texto completo, y la
-   cláusula que declaran ('Tipo: … · IS.I.OR.210 · Verif.: …') → `clausula_declarada`.
-   Documentos sin IDs (política, procedimiento): una unidad por sección numerada con ID
-   '<código doc> §<n>' (convención en docs/decisiones.md).
-4. Tablas: **una fila = un Requisito** con `origen="tabla"`, `tabla="Tabla N"` y el texto
-   'cabecera: valor · …' (para que el auditor vea las celdas vacías o '—'). ID = la 1.ª
-   columna si es un ID (SEC-REQ-051, P-03, INC-2026-003, RSK-03, AMN-01); si no,
-   '<código doc> §<sección> Tabla N <1.ª celda>'. Las tablas de control de versiones,
-   definiciones y referencias se ignoran (relleno).
-5. Figuras: `figuras.describir()` (VLM) → `Requisito` con `origen="figura"` (pasos, flujos,
-   zonas) y también la descripción en `figuras` del requisito o sección que la cita.
-6. Remisiones ('ver SEC-REQ-025', 'Tabla 3 de la política ISMS-POL-NIMBUS') → `referencias`.
-7. LLM solo para clasificar el tipo y separar requisitos compuestos; salida validada con `Requisito`.
-Criterio de éxito: 100 % de los IDs y filas del gold de práctica extraídos (test contra el gold).
+1. Cabecera → `Documento`: código ('SRS-SEC-C2L'), versión, fecha, familia (carpeta) y si es escaneado
+   (sin capa de texto → OCR con Document Intelligence 'prebuilt-layout').
+2. LISTA-DOC → marcar `Documento.vigente` y la versión en vigor de cada código (las referencias a
+   versiones sustituidas son 'Trazabilidad incorrecta').
+3. STD-SEC-001 → `Clausula` (tipo estandar) por apartado y `Parametro` por cada valor numérico
+   (plazos, longitudes, periodos). Es la referencia de casi todos los defectos 'cruzado'.
+4. Prosa: un `Requisito` por ID (patrones tipo `XXX-SEC-nnn`, `SEC-REQ-nnn`, `REQ-SUP-nn`, `DIR-nn`) con
+   `ubicacion` = 'C2L-SEC-025 (§6.4)' y `clausula_declarada`; documentos sin IDs → uno por apartado ('§13').
+5. Tablas (PyMuPDF `find_tables` o Document Intelligence): **una fila = un Requisito**, `columnas`
+   = {cabecera: valor}, `ubicacion` = 'Tabla N (§x), <ID de fila>' (P-03, VUL-2026-071, cuenta u1005,
+   R-17, RSK-C2L-01, H-01-07…). Las tablas que continúan en otra página se unen.
+6. Figuras: `figuras.describir()` → `Requisito` con `canal="figura"`, ubicación 'Figura N (§x)'.
+7. Remisiones a otros IDs o documentos → `referencias`.
+Criterio de éxito: todas las ubicaciones de `clave_desarrollo.csv` aparecen en la extracción
+(script del puesto 4).
 """
+
 
 from __future__ import annotations
 

@@ -1,124 +1,134 @@
-"""Evaluación contra el gold · puesto 4.
+"""Evaluación con el puntuador oficial · puesto 4.
 
-Mide lo que puntúa el jurado (README del dataset oficial, 25/11):
-- Detección (30 %): precisión, recall y F1 de los defectos (filas "No cumple") frente al gold.
-  **Un acierto solo cuenta si además cita la cláusula IS.I.OR correcta** → `f1` (oficial).
-  También se da `f1_deteccion` (sin mirar la cláusula) para separar fallos de detección de
-  fallos de enlace.
-- Trazabilidad (20 %): de los defectos detectados, % con la cláusula correcta (`enlazado_correcto`).
-- Los requisitos sin defecto deben quedar Cumple: un "No cumple" que no está en el gold es falso positivo.
+La organización da el kit de desarrollo (`06_kit_desarrollo_equipos`): `puntuar.py` (el mismo
+programa de la nota final) y `clave_desarrollo.csv` (213 defectos en 19 de los 75 documentos).
+Ninguno de los dos se sube al repo: van en `datos/kit/` (ignorado).
 
-Formato (el de entrega oficial, `salidas/entrega.json`): lista de filas
-  {"requisito_id", "veredicto", "clausula", "justificacion", ...}
-También acepta, por compatibilidad, `salidas/hallazgos.json` (lista de Hallazgo) y el gold
-antiguo de `fixtures/gold_ejemplo.json` ({"tipo", "requisito_ids", "veredicto", "clausula_id"}).
+Este módulo:
+- ejecuta el `puntuar.py` oficial sobre `salidas/respuestas.csv` y lee P, R, F1 y cláusulas acertadas;
+- añade la lista de fallos (defectos no encontrados y hallazgos sobrantes) usando la misma función
+  de emparejamiento del puntuador (`claves`), para convertirlos en issues;
+- guarda la medición en `evaluacion/registro.jsonl`.
 
-Las cláusulas se comparan por punto de la norma: 'AMC1 IS.I.OR.245(a)' cuenta como 'IS.I.OR.245'.
-Los IDs, sin mayúsculas ni espacios de más.
+La nota final usa otro corpus y `--sin-nucleo` (sin los 5 documentos originales): medid con y sin.
 
 Uso:
-  python -m evaluacion.evaluar --pred salidas/entrega.json --gold evaluacion/gold_practica.json
+  python -m evaluacion.evaluar                        # datos/kit/clave_desarrollo.csv vs salidas/respuestas.csv
+  python -m evaluacion.evaluar --sin-nucleo --version auditor-v2
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import importlib.util
+import io
 import json
+import re
+from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
 
-from src.agentes.comun import normalizar_id, punto_norma
-
-POSITIVO = "No cumple"
-REVISAR = "Requiere revisión"
-
-
-def _filas(datos: list[dict]) -> list[dict]:
-    """Convierte cualquier formato admitido a filas {requisito_id, veredicto, clausula}."""
-    filas = []
-    for d in datos:
-        veredicto = REVISAR if d["veredicto"] == "Revisar" else d["veredicto"]
-        if "requisito_id" in d:
-            ids, clausulas = [d["requisito_id"]], [d.get("clausula")]
-        else:  # Hallazgo o gold antiguo
-            ids = d["requisito_ids"]
-            clausulas = [c["clausula_id"] for c in d.get("citas", [])] or [d.get("clausula_id")]
-        clausula = next((p for p in map(punto_norma, clausulas) if p), None)
-        filas += [{"requisito_id": normalizar_id(i), "veredicto": veredicto, "clausula": clausula} for i in ids]
-    return filas
+RAIZ = Path(__file__).resolve().parent.parent
+KIT = RAIZ / "datos" / "kit"
+RE_TOTAL = re.compile(r"Hallazgos presentados: (\d+) \| aciertos: (\d+) \| defectos en la clave: (\d+)")
+RE_MET = re.compile(r"Precisi[oó]n ([\d.]+) \| Recall ([\d.]+) \| F1 ([\d.]+) \| cl[aá]usula correcta en aciertos: (\d+)/(\d+)")
 
 
-def cargar(ruta: str | Path) -> list[dict]:
-    return json.loads(Path(ruta).read_text(encoding="utf-8"))
+def cargar_puntuador(ruta: str | Path = KIT / "puntuar.py"):
+    ruta = Path(ruta)
+    if not ruta.exists():
+        raise FileNotFoundError(f"No está {ruta}. Copia ahí puntuar.py y clave_desarrollo.csv del kit de desarrollo.")
+    spec = importlib.util.spec_from_file_location("puntuar_oficial", ruta)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-cargar_gold = cargar_pred = cargar
-
-
-def evaluar(pred: list[dict], gold: list[dict]) -> dict:
-    gold_f, pred_f = _filas(gold), _filas(pred)
-    # Por requisito: conjunto de cláusulas aceptadas en el gold y citadas en la predicción
-    gold_pos: dict[str, set] = {}
-    for g in gold_f:
-        if g["veredicto"] == POSITIVO:
-            gold_pos.setdefault(g["requisito_id"], set()).add(g["clausula"])
-    pred_pos: dict[str, set] = {}
-    for p in pred_f:
-        if p["veredicto"] == POSITIVO:
-            pred_pos.setdefault(p["requisito_id"], set()).add(p["clausula"])
-
-    detectados = gold_pos.keys() & pred_pos.keys()
-    bien = {k for k in detectados if (gold_pos[k] - {None}) & pred_pos[k] or gold_pos[k] == {None}}
-    fp = pred_pos.keys() - gold_pos.keys()
-    fn = gold_pos.keys() - pred_pos.keys()
-
-    def prf(vp: int) -> tuple[float, float, float]:
-        p = vp / len(pred_pos) if pred_pos else 0.0
-        r = vp / len(gold_pos) if gold_pos else 0.0
-        return p, r, (2 * p * r / (p + r) if p + r else 0.0)
-
-    precision, recall, f1 = prf(len(bien))
-    _, recall_det, f1_det = prf(len(detectados))
-    con_clausula = {k for k in detectados if gold_pos[k] - {None}}
-    enlazado = len(bien & con_clausula) / len(con_clausula) if con_clausula else 0.0
-
+def leer_salida(texto: str) -> dict:
+    """Saca las métricas del texto que imprime puntuar.py."""
+    t, m = RE_TOTAL.search(texto), RE_MET.search(texto)
+    if not (t and m):
+        raise ValueError(f"No entiendo la salida de puntuar.py:\n{texto}")
+    aciertos = int(t.group(2))
     return {
-        "precision": round(precision, 3),
-        "recall": round(recall, 3),
-        "f1": round(f1, 3),
-        "f1_deteccion": round(f1_det, 3),
-        "recall_deteccion": round(recall_det, 3),
-        "enlazado_correcto": round(enlazado, 3),
-        "verdaderos_positivos": len(bien),
-        "falsos_positivos": sorted(fp),
-        "no_detectados": sorted(fn),
-        "mal_enlazados": sorted(
-            f"{k}: dice {sorted(map(str, pred_pos[k]))}, gold {sorted(map(str, gold_pos[k]))}" for k in detectados - bien
-        ),
-        "en_revisar": sorted({p["requisito_id"] for p in pred_f if p["veredicto"] == REVISAR}),
+        "presentados": int(t.group(1)), "aciertos": aciertos, "defectos_clave": int(t.group(3)),
+        "precision": float(m.group(1)), "recall": float(m.group(2)), "f1": float(m.group(3)),
+        "clausula_correcta": round(int(m.group(4)) / aciertos, 3) if aciertos else 0.0,
+        "detalle": [l.strip() for l in texto.splitlines() if l.strip().startswith("Recall por")],
     }
 
 
-def registrar(resultado: dict, etiqueta: str) -> None:
+def _csv(ruta) -> list[dict]:
+    return list(csv.DictReader(open(ruta, encoding="utf-8-sig")))
+
+
+def fallos(mod, clave: list[dict], resp: list[dict]) -> dict:
+    """Empareja como puntuar.py (mismo documento + identificador más específico) y lista lo que falla."""
+    docs = {g["doc"] for g in clave}
+    resp = [r for r in resp if r.get("documento", "").strip() in docs]
+    libres = {g["id"]: g for g in clave}
+    sobrantes, mal_clausula = [], []
+    for r in resp:
+        e, gen = mod.claves(r.get("ubicacion", ""))
+        mejor = None
+        for g in libres.values():
+            if g["doc"] != r.get("documento", "").strip():
+                continue
+            ge, gg = mod.claves(g["ubicacion"])
+            if e & ge:
+                mejor = g
+                break
+            if not (e and ge) and len(gen & gg) > (len(mod.claves(mejor["ubicacion"])[1] & gen) if mejor else 0):
+                mejor = g
+        if mejor:
+            del libres[mejor["id"]]
+            if r.get("clausula", "").strip() != mejor["clausula"]:
+                mal_clausula.append(f"{r['documento']} · {r['ubicacion']}: dice {r.get('clausula')}, clave {mejor['clausula']}")
+        else:
+            sobrantes.append(f"{r['documento']} · {r['ubicacion']} ({r.get('tipo', '')})")
+    no_encontrados = [f"{g['doc']} · {g['ubicacion']} ({g['tipo']}, {g['canal']}, {g['dificultad']})" for g in libres.values()]
+    return {"falsos_positivos": sobrantes, "no_detectados": no_encontrados, "clausula_incorrecta": mal_clausula}
+
+
+def evaluar(clave: str | Path, respuestas: str | Path, puntuar: str | Path = KIT / "puntuar.py",
+            sin_nucleo: bool = False) -> dict:
+    mod = cargar_puntuador(puntuar)
+    salida = io.StringIO()
+    with redirect_stdout(salida):
+        mod.main(str(clave), str(respuestas), sin_nucleo=sin_nucleo)
+    r = leer_salida(salida.getvalue())
+    gold = _csv(clave)
+    if sin_nucleo:
+        gold = [g for g in gold if g.get("familia") != "00_nucleo"]
+    r.update(fallos(mod, gold, _csv(respuestas)))
+    return r
+
+
+def registrar(resultado: dict, etiqueta: str, sin_nucleo: bool) -> None:
     """Añade la medición a evaluacion/registro.jsonl para ver la evolución (y enseñarla en el pitch)."""
-    linea = {"fecha": datetime.now().isoformat(timespec="minutes"), "version": etiqueta,
-             **{k: resultado[k] for k in ("precision", "recall", "f1", "f1_deteccion", "enlazado_correcto")}}
+    linea = {"fecha": datetime.now().isoformat(timespec="minutes"), "version": etiqueta, "sin_nucleo": sin_nucleo,
+             **{k: resultado[k] for k in ("precision", "recall", "f1", "clausula_correcta", "presentados", "aciertos")}}
     with open(Path(__file__).parent / "registro.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(linea, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--pred", default="salidas/entrega.json")
-    p.add_argument("--gold", default="evaluacion/gold_practica.json")
+    p.add_argument("--pred", default="salidas/respuestas.csv")
+    p.add_argument("--clave", default=str(KIT / "clave_desarrollo.csv"))
+    p.add_argument("--puntuar", default=str(KIT / "puntuar.py"))
+    p.add_argument("--sin-nucleo", action="store_true", help="Como la nota final: sin los 5 documentos originales")
     p.add_argument("--version", default="sin-etiqueta", help="Etiqueta para el registro (p. ej. 'auditor-v2')")
     args = p.parse_args()
-    r = evaluar(cargar_pred(args.pred), cargar_gold(args.gold))
-    registrar(r, args.version)
-    print(f"F1 {r['f1']:.3f} (oficial, con cláusula) · precisión {r['precision']:.3f} · recall {r['recall']:.3f} · "
-          f"F1 detección {r['f1_deteccion']:.3f} · enlazado correcto {r['enlazado_correcto']:.0%}")
-    for nombre in ("falsos_positivos", "no_detectados", "mal_enlazados", "en_revisar"):
+    r = evaluar(args.clave, args.pred, args.puntuar, args.sin_nucleo)
+    registrar(r, args.version, args.sin_nucleo)
+    print(f"F1 {r['f1']:.3f} · precisión {r['precision']:.3f} · recall {r['recall']:.3f} · "
+          f"cláusula correcta {r['clausula_correcta']:.0%} · {r['aciertos']}/{r['defectos_clave']} defectos")
+    for linea in r["detalle"]:
+        print("  " + linea)
+    for nombre in ("falsos_positivos", "no_detectados", "clausula_incorrecta"):
         if r[nombre]:
-            print(f"\n{nombre.replace('_', ' ').capitalize()}:")
-            for x in r[nombre]:
+            print(f"\n{nombre.replace('_', ' ').capitalize()} ({len(r[nombre])}):")
+            for x in r[nombre][:60]:
                 print(f"  - {x}")

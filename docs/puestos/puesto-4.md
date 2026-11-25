@@ -1,23 +1,19 @@
-# Puesto 4 · Evaluación, gold de práctica y documentación
+# Puesto 4 · Evaluación y multimodal (nivel 4)
 
-Eres el puesto 4. Lo tuyo es medir: cada cambio de los demás se acepta o no según tus números.
-
-## Regla de juego limpio
-El `GOLD_SET` del jurado llegó por error a los equipos. **No se abre, no se copia y no se sube** (el `.gitignore` lo bloquea). Nuestro gold es el de práctica, hecho leyendo los documentos.
+Eres el puesto 4. Lo tuyo es medir (cada cambio se acepta o no según tus números) y la visión: figuras y escaneados.
 
 ## Tus archivos
-`evaluacion/` (incluido `gold_practica.json`), `docs/memoria.md`, `fixtures/gold_*`, `tests/test_grafo_y_evaluacion.py`.
+`evaluacion/`, `src/agentes/figuras.py`, `docs/memoria.md`, `fixtures/clave_ejemplo.json`, `tests/test_grafo_y_evaluacion.py`, tests nuevos en `tests/test_figuras.py`.
 
-## Entradas y salidas
-- Recibes `salidas/entrega.json` (formato oficial, del grafo).
-- `evaluar.py` ya puntúa como el jurado: por `requisito_id`, acierto solo con veredicto No cumple **y** el punto IS.I.OR correcto; F1 oficial + F1 de detección (sin cláusula) para separar fallos de detección de fallos de enlace.
-- **Gold de práctica** (`evaluacion/gold_practica.json`): hay una semilla de 23 defectos + 9 Cumple. Tu tarea: revisarla y completarla hasta cubrir los 5 documentos (el README dice 17 / 13 / 4 / 4 / 3 defectos), sobre todo **tablas y figuras** (abre los png) y casos **entre documentos**. Cada fila: `requisito_id`, `documento`, `veredicto`, `clausula`, `justificacion`, `origen`, `entre_documentos`. Añade también filas Cumple para medir falsos positivos.
-- Script para el puesto 1: % de `requisito_id` del gold que aparecen en la extracción.
-- Tras cada integración en `main`, anota la medición de referencia en `evaluacion/NOTAS.md` (fecha, versión, F1, F1 detección, enlazado).
-- Mantienes `docs/memoria.md` al día con `docs/decisiones.md`.
+## Evaluación
+- Copia el kit a `datos/kit/` (`puntuar.py`, `clave_desarrollo.csv`). `python -m evaluacion.evaluar --sin-nucleo` da P, R, F1, % de cláusula correcta, recall por canal/dificultad/familia y la lista de fallos.
+- Script para el puesto 1: % de ubicaciones de la clave que aparecen en la extracción.
+- Tras cada integración en `main`, anota la referencia en `evaluacion/NOTAS.md` (fecha, versión, F1, cláusula correcta) con y sin núcleo. Convierte los fallos en issues para su dueño.
+- Vigila el sobreajuste: mide también sobre familias sin clave (los 56 documentos restantes) mirando cuántos hallazgos salen y si tienen sentido.
 
-## Cómo se comprueba
-- `python -m pytest -q tests/test_grafo_y_evaluacion.py` y `/evaluar`.
+## Multimodal
+- `figuras.py` (plan en el docstring): diagramas → pasos y conexiones → comparación con la prosa o el requisito. Patrones de la clave: conexión directa sin DMZ/cortafuegos, paso omitido (aprobación, recuperación, autenticación mutua), flujo sin protección.
+- Escaneados (declaraciones, auditorías, actas): coordina con el puesto 1 el OCR.
 
 ## No es tuyo
-Los agentes y prompts (puestos 1–3): si ves un fallo, abre una issue para su dueño.
+Los agentes y reglas (1–3): si ves un fallo, abre una issue para su dueño.

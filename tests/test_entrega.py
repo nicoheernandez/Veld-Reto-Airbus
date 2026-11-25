@@ -1,33 +1,41 @@
-"""Formato de entrega oficial (requisito_id | veredicto | clausula | justificacion) · puesto 5."""
+"""CSV de entrega (documento, ubicacion, tipo, clausula, justificacion) · puesto 5."""
 
-from src.agentes.comun import cargar_fixture
-from src.esquemas import Hallazgo, Requisito
-from src.informe import a_filas
+import csv
+
+from src.esquemas import Cita, Hallazgo, Requisito
+from src.informe import a_filas, escribir_csv
 
 
 def _h(**kw):
-    base = dict(id="H", tipo="cumplimiento", requisito_ids=["R-1"], justificacion="j", confianza=0.9)
+    base = dict(id="H", tipo="No cumple", requisito_ids=["C2L-SEC-025"], veredicto="No cumple", justificacion="j",
+                confianza=0.9, citas=[Cita(clausula_id="IS.I.OR.210", texto_literal="x")])
     return Hallazgo(**{**base, **kw})
 
 
-def test_contradiccion_da_una_fila_por_requisito_y_manda_el_peor():
-    reqs = [Requisito(id="R-1", texto="a"), Requisito(id="R-2", texto="b")]
-    hs = [
-        _h(id="H-1", veredicto="Cumple", citas=[{"clausula_id": "IS.I.OR.210", "texto_literal": "x"}]),
-        _h(id="H-2", tipo="contradiccion", requisito_ids=["R-1", "R-2"], veredicto="No cumple",
-           citas=[{"clausula_id": "AMC1 IS.I.OR.245", "texto_literal": "x", "tipo": "amc"}]),
-    ]
-    filas = {f.requisito_id: f for f in a_filas(hs, reqs)}
-    assert filas["R-1"].veredicto == "No cumple" and filas["R-1"].clausula == "IS.I.OR.245"
-    assert filas["R-2"].veredicto == "No cumple"
+REQ = [Requisito(id="C2L-SEC-025", texto="t", documento="SRS-SEC-C2L", ubicacion="C2L-SEC-025 (§6.4)")]
 
 
-def test_requisito_sin_auditar_sale_como_requiere_revision():
-    filas = a_filas([], [Requisito(id="R-9", texto="z", documento="DOC")])
-    assert filas[0].veredicto == "Requiere revisión" and filas[0].documento == "DOC"
+def test_solo_salen_defectos_y_con_ubicacion_del_requisito():
+    filas = a_filas([_h(id="H-1"), _h(id="H-2", veredicto="Cumple"), _h(id="H-3", veredicto="Requiere revisión")], REQ)
+    assert len(filas) == 1
+    assert (filas[0].documento, filas[0].ubicacion, filas[0].clausula) == ("SRS-SEC-C2L", "C2L-SEC-025 (§6.4)", "IS.I.OR.210")
 
 
-def test_fixture_cubre_todos_los_requisitos():
-    reqs = cargar_fixture("requisitos_ejemplo", Requisito)
-    ids = {f.requisito_id for f in a_filas(cargar_fixture("hallazgos_ejemplo", Hallazgo), reqs)}
-    assert {r.id for r in reqs} <= ids
+def test_duplicados_se_quedan_con_el_de_mas_confianza():
+    filas = a_filas([_h(id="H-1", confianza=0.6, justificacion="a"), _h(id="H-2", confianza=0.95, justificacion="b")], REQ)
+    assert [f.justificacion for f in filas] == ["b"]
+
+
+def test_clausula_explicita_y_guion_sin_norma():
+    h = _h(id="H-1", tipo="Trazabilidad incorrecta", clausula=None,
+           citas=[Cita(clausula_id="SRS-SEC-C2L C2L-SEC-025", texto_literal="t", tipo="documento")])
+    assert a_filas([h], REQ)[0].clausula == "—"
+    assert a_filas([_h(clausula="IS.I.OR.205/.210")], REQ)[0].clausula == "IS.I.OR.205/.210"
+
+
+def test_csv_con_cabecera_oficial(tmp_path):
+    ruta = tmp_path / "respuestas.csv"
+    escribir_csv(a_filas([_h()], REQ), ruta)
+    filas = list(csv.DictReader(open(ruta, encoding="utf-8")))
+    assert list(filas[0]) == ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
+    assert filas[0]["tipo"] == "No cumple"

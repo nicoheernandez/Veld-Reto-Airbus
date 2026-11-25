@@ -1,12 +1,12 @@
 [
   {
     "id": "H-001",
-    "tipo": "cumplimiento",
+    "tipo": "No cumple",
     "requisito_ids": [
-      "REQ-014"
+      "DEM-SEC-001"
     ],
     "veredicto": "Cumple",
-    "justificacion": "Define formación anual y registro de la competencia del personal.",
+    "justificacion": "Define formación anual y registro de la competencia.",
     "citas": [
       {
         "clausula_id": "IS.I.OR.240",
@@ -15,18 +15,17 @@
       }
     ],
     "confianza": 0.92,
-    "documentos": [
-      "SRS-EJEMPLO"
-    ]
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   },
   {
     "id": "H-002",
-    "tipo": "cumplimiento",
+    "tipo": "Cobertura faltante",
     "requisito_ids": [
-      "REQ-021"
+      "DEM-SEC-002"
     ],
     "veredicto": "No cumple",
-    "justificacion": "Registra los eventos pero no define el periodo de retención de los registros.",
+    "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
     "citas": [
       {
         "clausula_id": "IS.I.OR.245",
@@ -35,17 +34,15 @@
       }
     ],
     "confianza": 0.88,
-    "recomendacion": "Añadir: 'Los registros de auditoría se conservarán durante al menos N años y se protegerán frente a modificaciones no autorizadas.'",
-    "texto_resaltado": "registrará los eventos de auditoría",
-    "documentos": [
-      "SRS-EJEMPLO"
-    ]
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor",
+    "texto_resaltado": "registrar los eventos de auditoría"
   },
   {
     "id": "H-003",
-    "tipo": "cumplimiento",
+    "tipo": "No cumple",
     "requisito_ids": [
-      "REQ-032"
+      "DEM-SEC-003"
     ],
     "veredicto": "No cumple",
     "justificacion": "Prevé la evaluación de riesgos pero no fija criterios de severidad ni probabilidad.",
@@ -57,16 +54,14 @@
       }
     ],
     "confianza": 0.55,
-    "texto_resaltado": "Se realizará una evaluación de riesgos",
-    "documentos": [
-      "SRS-EJEMPLO"
-    ]
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   },
   {
     "id": "H-004",
-    "tipo": "cumplimiento",
+    "tipo": "No cumple",
     "requisito_ids": [
-      "REQ-047"
+      "DEM-SEC-004"
     ],
     "veredicto": "Cumple",
     "justificacion": "Define plazo (72 h) y canal (portal de notificación).",
@@ -78,8 +73,7 @@
       }
     ],
     "confianza": 0.9,
-    "documentos": [
-      "SRS-EJEMPLO"
-    ]
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   }
 ]

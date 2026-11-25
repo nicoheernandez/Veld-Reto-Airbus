@@ -49,3 +49,7 @@ evaluacion/registro.jsonl
 **/dataset_NIMBUS/
 **/*NIMBUS_SINTETICO*
 **/*SINTETICO*.docx
+# Dataset nuevo (25/11 tarde): corpus y kit en datos/ (ya ignorado); por si alguien los copia fuera
+**/03_corpus_trabajo_NIMBUS/
+**/06_kit_desarrollo_equipos/
+**/clave_desarrollo*

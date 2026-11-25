@@ -52,7 +52,8 @@ visibles = [
 
 st.dataframe(
     pd.DataFrame([{
-        "ID": h.id, "Requisitos": ", ".join(h.requisito_ids), "Tipo": h.tipo.value,
+        "ID": h.id, "Documento": h.documento or "", "Ubicación": h.ubicacion or ", ".join(h.requisito_ids),
+        "Tipo": h.tipo.value, "Origen": h.origen,
         "Veredicto": h.veredicto.value, "Regla": ", ".join(c.clausula_id for c in h.citas) or "—",
         "Justificación": h.justificacion, "Confianza": round(h.confianza, 2), "Revisión": h.revision_humana,
     } for h in visibles]),

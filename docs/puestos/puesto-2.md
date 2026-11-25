@@ -1,20 +1,19 @@
 # Puesto 2 · Auditor y RAG
 
-Eres el puesto 2. Lo tuyo es encontrar la cláusula **IS.I.OR** aplicable a cada requisito y emitir el veredicto.
+Eres el puesto 2. Lo tuyo es el juicio que necesita lenguaje: si un requisito o apartado incumple Part-IS o STD-SEC-001, si le falta cobertura, si su cláusula declarada no le corresponde o si es no verificable.
 
 ## Tus archivos
-`src/normativa/indexar.py`, `src/agentes/auditor.py`, `fixtures/clausulas_ejemplo.json`, tests nuevos en `tests/test_auditor.py` y `tests/test_indexar.py`.
+`src/normativa/indexar.py`, `src/agentes/auditor.py`, `fixtures/clausulas_ejemplo.json`, `fixtures/hallazgos_ejemplo.json`, tests nuevos en `tests/test_auditor.py` y `tests/test_indexar.py`.
 
 ## Entradas y salidas
-- Recibes `datos/normativa.json` (lista de `Clausula`, del puesto 1) y los `Requisito` del extractor (de los 5 documentos, también filas de tabla y figuras).
-- `indexar.py`: índice de Azure AI Search con campos id, titulo, texto, tipo, padre y `parte` (filtrable) + vector + configuración semántica.
-- **Filtro por defecto IS.I.OR**: `config.filtro_busqueda()` → `parte` en (IS.I.OR, 2023/203). IS.D.OR no aplica a estos documentos.
-- `clausula_declarada` es una pista, no la verdad: que el documento cite la cláusula equivocada (p. ej. concienciación con IS.I.OR.255) es un defecto que debes marcar.
-- Entregas un `Hallazgo` por requisito (veredicto Cumple / No cumple / Requiere revisión, justificación, citas literales, confianza). Lo consumen trazabilidad y crítico (puesto 3).
-- Lo sano debe salir **Cumple**: los falsos positivos penalizan.
+- Recibes `datos/normativa.json` y lo de STD-SEC-001 (`Clausula` estandar + `Parametro`, del puesto 1) y los `Requisito`.
+- `indexar.py`: índice con Part-IS (filtro IS.I.OR por defecto, `config.filtro_busqueda()`) y STD-SEC-001.
+- Entregas `Hallazgo` con veredicto, `tipo` (los 5 del enunciado), `ubicacion`, `clausula` (punto IS.I.OR; '—' si no aplica), justificación en una frase con la evidencia y citas literales.
+- Tipos que más te tocan en la clave: No cumple (prosa), Cobertura faltante (falta recuperación, notificación externa, tratamiento…), Trazabilidad incorrecta (cláusula declarada que no corresponde) y No verificable.
+- Un documento más exigente que el estándar **no** incumple. Lo numérico (plazos, fechas) no lo decides tú: lo calcula el puesto 3.
 
 ## Cómo se comprueba
-- Tests en modo demo (sin Azure) y `/evaluar` con `evaluacion/gold_practica.json` tras cada cambio de prompt o búsqueda: si baja el F1, no entra.
+- Tests en modo demo y `/evaluar --sin-nucleo` tras cada cambio de prompt o búsqueda: si baja el F1, no entra. Nada ajustado a un documento concreto: la nota es sobre otro corpus.
 
 ## No es tuyo
-La verificación de citas y las inconsistencias (puesto 3), la extracción (puesto 1), `src/esquemas.py` (puesto 5).
+Extracción (1), reglas en código (3), figuras (4), verificación de citas y crítico (5), `src/esquemas.py` (5).

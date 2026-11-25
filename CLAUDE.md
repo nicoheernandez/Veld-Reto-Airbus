@@ -1,16 +1,17 @@
 # Reto Airbus · IndesIAhack 2026
 
-Auditoría automática de cumplimiento normativo: **5 documentos** de una organización ficticia (SRS, política ISMS, procedimiento de incidentes, declaración de proveedor, registro de incidentes) se auditan frente a la **Part-IS.I.OR** de la EASA (Reg. 2023/203). Para cada requisito, fila de tabla o sección: veredicto **Cumple / No cumple / Requiere revisión**, justificación, cláusula IS.I.OR y detección de inconsistencias dentro de cada documento y entre documentos. Grafo de agentes en LangGraph + panel en Streamlit.
+Auditoría automática de cumplimiento normativo de la documentación de seguridad de **NIMBUS Aerospace** (ficticia): **75 documentos PDF** (unas 570 páginas, 11 familias) con defectos plantados. Para cada defecto: documento, ubicación exacta, tipo, cláusula de Part-IS (IS.I.OR) y justificación con evidencia. Grafo de agentes en LangGraph (LLM + reglas en código + visión) y panel en Streamlit.
 
-## El dataset oficial (25/11)
-- Documentos en `.md`, `.docx` y `.pdf` + figuras `png`. Se usan desde `datos/documentos/` (ignorado por git): **nunca se suben al repo**.
-- Salida: una fila por requisito `requisito_id | veredicto | clausula | justificacion` (`salidas/entrega.json`, modelo `FilaSalida`).
-- Se puntúa P/R/F1 sobre 41 defectos plantados y **solo cuenta si la cláusula IS.I.OR es la correcta**; los falsos positivos penalizan (lo sano debe salir Cumple).
-- 20 de los 41 defectos están en tablas (15) o figuras (5): hace falta una fila de tabla = un requisito, y VLM para las figuras. Varios exigen cruzar documentos.
-- El `GOLD_SET` del jurado **no se usa ni se sube** (llegó por error). Medimos con nuestro gold de práctica: `evaluacion/gold_practica.json`.
+## El reto (dataset del 25/11 tarde, "Dataset-airbus-NUEVA")
+- Se audita contra, de mayor a menor rango: **Part-IS** (IS.I.OR, Reg. 2023/203) → **STD-SEC-001** (estándar corporativo: plazos y valores; no tiene defectos) → **LISTA-DOC** (qué versión está en vigor) → políticas, manual, procedimientos y especificaciones → registros, informes y declaraciones.
+- Salida: `salidas/respuestas.csv`, **una fila por defecto** con `documento, ubicacion, tipo, clausula, justificacion` (modelo `FilaSalida`). Tipos: No cumple, Inconsistencia, Cobertura faltante, Trazabilidad incorrecta, No verificable.
+- Acierto = mismo documento + mismo identificador en la ubicación (requisito, fila, tabla, figura, apartado). La cláusula se compara como texto exacto.
+- La nota final se calcula sobre **otro corpus** con la misma estructura y otros defectos, sin tocar el código, y sin los 5 documentos del núcleo (`--sin-nucleo`). **Hay que generalizar**: nada de listas a mano ni reglas atadas a un documento concreto.
+- Cuatro niveles: 1 arranque (9 PDF), 2 volumen y normativa, 3 registros (calcular plazos con código y cruzar registros), 4 multimodal (escaneados y diagramas).
+- Kit oficial: `puntuar.py` + `clave_desarrollo.csv` (213 defectos en 19 documentos). Van en `datos/kit/`; el corpus en `datos/corpus/`. **Nada de esto se sube al repo.**
 
 ## Cómo se puntúa (decide las prioridades)
-- 30 % detección (precisión, recall, F1 frente al gold; un acierto solo cuenta con la cláusula IS.I.OR correcta) · objetivo F1 ≥ 0,90
+- 30 % detección (precisión, recall, F1 con el `puntuar.py` oficial; también cuenta acertar la cláusula) · objetivo F1 ≥ 0,90 en `--sin-nucleo`
 - 20 % trazabilidad hallazgo → cláusula correcta + cobertura · objetivo ≥ 97 % bien enlazados
 - 15 % justificaciones citadas · 15 % diseño agéntico (LangGraph, reflexión, HITL) · 10 % panel · 10 % memoria
 - Cualquier cambio en prompts, búsqueda o agentes se mide con `python -m evaluacion.evaluar` antes de subirlo. Si baja el F1, no entra.
@@ -20,15 +21,17 @@ Auditoría automática de cumplimiento normativo: **5 documentos** de una organi
 - Tests (rápidos, sin red): `python -m pytest -q`
 - Un test: `python -m pytest -q tests/test_contratos.py::test_nombre`
 - Grafo de principio a fin con datos de prueba: `python -m src.grafo --demo`
-- Grafo con los documentos reales: `python -m src.grafo datos/documentos/Doc_*.md`
-- Evaluación: `python -m evaluacion.evaluar --pred salidas/entrega.json --gold evaluacion/gold_practica.json`
+- Grafo con el corpus: `python -m src.grafo datos/corpus` (una carpeta = todos sus PDF)
+- Evaluación (puntuador oficial): `python -m evaluacion.evaluar --sin-nucleo` (lee `salidas/respuestas.csv` y `datos/kit/`)
 - Panel: `streamlit run app.py`
 
 ## Reglas del proyecto
 - `src/esquemas.py` es el contrato entre agentes (ver "Trabajo en paralelo"); si cambia, se actualizan `fixtures/` y los tests en el mismo merge request.
 - Los agentes se pasan objetos Pydantic, nunca texto libre. Toda salida del LLM se valida con su esquema.
-- Ningún veredicto Cumple/No cumple sin al menos una cita. Sin evidencia → Requiere revisión.
-- Normativa por defecto: IS.I.OR (`config.PARTE_POR_DEFECTO`, filtro `parte` en IS.I.OR / 2023/203). IS.D.OR no aplica a estos documentos.
+- Ningún veredicto Cumple/No cumple sin al menos una cita (de Part-IS, de STD-SEC-001 o del propio documento). Sin evidencia → Requiere revisión. Solo los No cumple salen en el CSV.
+- Normativa por defecto: IS.I.OR (`config.PARTE_POR_DEFECTO`, filtro `parte` en IS.I.OR / 2023/203). IS.D.OR no aplica.
+- Plazos, fechas, recuentos y P × I se calculan con código (`src/agentes/reglas.py`), nunca los «lee» el LLM.
+- Mejor pocos hallazgos bien fundamentados que muchos dudosos: un documento más exigente que el estándar no incumple.
 - La cita se verifica en código contra el texto real de la cláusula (`src/agentes/trazabilidad.py`), nunca se da por buena la del LLM.
 - Se cita la norma (IS.I.OR.xxx, IS.D.OR.xxx…) como fundamento; AMC y GM solo como apoyo, indicando el tipo.
 - Claves en `.env` (ver `.env.example`). Nunca en el código, en los logs ni en Teams.

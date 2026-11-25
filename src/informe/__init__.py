@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections import Counter
@@ -10,8 +11,6 @@ from html import escape
 from src.agentes.comun import punto_norma
 from src.config import FIXTURES, SALIDAS
 from src.esquemas import FilaSalida, Hallazgo, InformeAuditoria, Requisito, TipoClausula, Veredicto
-
-_GRAVEDAD = {Veredicto.NO_CUMPLE: 0, Veredicto.REVISAR: 1, Veredicto.CUMPLE: 2}
 
 
 def sha256(ruta) -> str:
@@ -22,47 +21,50 @@ def sha256(ruta) -> str:
     return h.hexdigest()
 
 
-def clausula_principal(h: Hallazgo) -> str | None:
-    """Punto IS.I.OR que fundamenta el hallazgo: la 1.ª cita de norma verificada; si no, la 1.ª de norma; si no, el padre del AMC/GM."""
-    normas = [c for c in h.citas if c.tipo == TipoClausula.NORMA]
-    for grupo in ([c for c in normas if c.verificada], normas, h.citas):
+COLUMNAS = ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
+
+
+def clausula_principal(h: Hallazgo) -> str:
+    """Cláusula del CSV: la que fija el hallazgo; si no, el punto IS.I.OR de la 1.ª cita de norma verificada; si no, '—'."""
+    if h.clausula:
+        return h.clausula
+    normas = [c for c in h.citas if c.tipo in (TipoClausula.NORMA, TipoClausula.AMC, TipoClausula.GM)]
+    for grupo in ([c for c in normas if c.verificada], normas):
         for c in grupo:
             if punto := punto_norma(c.clausula_id):
                 return punto
-    return None
+    return "—"
 
 
 def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[FilaSalida]:
-    """Formato de entrega oficial: una fila por requisito (y por cláusula incumplida si hay varias).
+    """CSV de entrega: una fila por defecto (solo veredicto No cumple).
 
-    - Un hallazgo con varios requisitos (contradicción) da una fila a cada uno.
-    - Por requisito manda el veredicto más grave (No cumple > Requiere revisión > Cumple).
-    - Un requisito que nadie auditó sale como Requiere revisión (nunca se omite).
+    - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito.
+    - Se quita lo repetido (mismo documento, ubicación y tipo), quedándose con el de más confianza:
+      puntuar.py empareja cada defecto una sola vez y lo que sobra cuenta como falso positivo.
     """
-    doc = {r.id: r.documento for r in requisitos}
-    por_req: dict[str, list[Hallazgo]] = {}
+    req = {r.id: r for r in requisitos}
+    mejores: dict[tuple, tuple[float, FilaSalida]] = {}
     for h in hallazgos:
-        for rid in h.requisito_ids:
-            por_req.setdefault(rid, []).append(h)
-    filas = []
-    for rid in list(dict.fromkeys([r.id for r in requisitos] + list(por_req))):
-        hs = sorted(por_req.get(rid, []), key=lambda h: (_GRAVEDAD[h.veredicto], -h.confianza))
-        if not hs:
-            filas.append(FilaSalida(requisito_id=rid, veredicto=Veredicto.REVISAR, clausula=None,
-                                    justificacion="Sin auditar", documento=doc.get(rid)))
+        if h.veredicto != Veredicto.NO_CUMPLE:
             continue
-        peor = hs[0].veredicto
-        vistos = set()
-        for h in (x for x in hs if x.veredicto == peor):
-            clausula = clausula_principal(h)
-            if clausula in vistos:
-                continue
-            vistos.add(clausula)
-            filas.append(FilaSalida(requisito_id=rid, veredicto=peor, clausula=clausula,
-                                    justificacion=h.justificacion, documento=doc.get(rid)))
-            if peor != Veredicto.NO_CUMPLE:
-                break
-    return filas
+        r = req.get(h.requisito_ids[0])
+        documento = h.documento or (r.documento if r else None) or ""
+        ubicacion = h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])
+        fila = FilaSalida(documento=documento, ubicacion=ubicacion, tipo=h.tipo,
+                          clausula=clausula_principal(h), justificacion=h.justificacion)
+        k = (documento, ubicacion, h.tipo)
+        if k not in mejores or h.confianza > mejores[k][0]:
+            mejores[k] = (h.confianza, fila)
+    return [f for _, f in mejores.values()]
+
+
+def escribir_csv(filas: list[FilaSalida], ruta) -> None:
+    with open(ruta, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNAS)
+        w.writeheader()
+        for fila in filas:
+            w.writerow(fila.model_dump(mode="json"))
 
 
 def generar(estado: dict) -> dict:
@@ -85,13 +87,11 @@ def generar(estado: dict) -> dict:
         json.dumps([h.model_dump(mode="json") for h in inf.hallazgos], indent=2, ensure_ascii=False), encoding="utf-8"
     )
     filas = a_filas(inf.hallazgos, inf.requisitos)
-    (SALIDAS / "entrega.json").write_text(
-        json.dumps([f.model_dump(mode="json") for f in filas], indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    escribir_csv(filas, SALIDAS / "respuestas.csv")
     ruta_html = SALIDAS / "informe.html"
     ruta_html.write_text(a_html(inf), encoding="utf-8")
     resumen = dict(Counter(h.veredicto.value for h in inf.hallazgos))
-    return {"json": str(SALIDAS / "informe.json"), "html": str(ruta_html), "entrega": str(SALIDAS / "entrega.json"),
+    return {"json": str(SALIDAS / "informe.json"), "html": str(ruta_html), "entrega": str(SALIDAS / "respuestas.csv"),
             "resumen": resumen}
 
 

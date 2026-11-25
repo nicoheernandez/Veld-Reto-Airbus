@@ -1,10 +1,13 @@
-"""Figuras con modelo de visión (VLM) · puesto 1.
+"""Figuras y escaneados con modelo de visión (VLM) · puesto 4 (nivel 4 · multimodal).
 
-Dataset oficial: 5 de los 41 defectos están en figuras, y varios son incoherencias
-figura-vs-prosa (p. ej. el diagrama de flujo omite un paso que el texto describe).
+En la clave de desarrollo los defectos de figura se repiten: el diagrama conecta sistemas
+externos directamente a la zona operativa sin DMZ ni cortafuegos; omite un paso que el texto
+exige (aprobación del propietario, recuperación, autenticación mutua, «Actuar» del PDCA); o
+dibuja un protocolo sin protección. Siempre se contrastan con la prosa o un requisito.
 
 Plan de la versión real:
-1. Entrada: los png de `documentos/` (los enlaza el .md) o las imágenes del .docx.
+1. Entrada: imágenes extraídas del PDF (PyMuPDF `get_images`) con su página y el pie
+   'Figura N. …' más cercano (para la ubicación 'Figura N (§x)').
 2. VLM (despliegue 'vision' de `config.despliegue`) con salida estructurada `FiguraDescrita`:
    tipo (flujo, arquitectura, ciclo, topología), elementos y, en los flujos, la lista
    ordenada de pasos con sus etiquetas literales.

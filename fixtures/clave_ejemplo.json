@@ -1,0 +1,68 @@
+[
+  {
+    "id": "X01",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-002 (§6.5)",
+    "canal": "prosa",
+    "tipo": "Cobertura faltante",
+    "clausula": "IS.I.OR.245",
+    "dificultad": "M",
+    "motivo": "No fija retención."
+  },
+  {
+    "id": "X02",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-005 (§6.3)",
+    "canal": "prosa",
+    "tipo": "No cumple",
+    "clausula": "IS.I.OR.210",
+    "dificultad": "D",
+    "motivo": "Control formulado como recomendación."
+  },
+  {
+    "id": "X03",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-006 (§6.13)",
+    "canal": "prosa",
+    "tipo": "No verificable",
+    "clausula": "IS.I.OR.210",
+    "dificultad": "F",
+    "motivo": "Genérico."
+  },
+  {
+    "id": "X04",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-007 (§6.4)",
+    "canal": "prosa",
+    "tipo": "Trazabilidad incorrecta",
+    "clausula": "—",
+    "dificultad": "F",
+    "motivo": "Referencia rota a DEM-SEC-099."
+  },
+  {
+    "id": "X05",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "Tabla 8 (§9), RSK-DEM-01",
+    "canal": "tabla",
+    "tipo": "Inconsistencia",
+    "clausula": "IS.I.OR.205",
+    "dificultad": "D",
+    "motivo": "P×I=16 es Alto, figura Bajo."
+  },
+  {
+    "id": "X06",
+    "doc": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-003 (§6.2)",
+    "canal": "prosa",
+    "tipo": "No cumple",
+    "clausula": "IS.I.OR.205",
+    "dificultad": "D",
+    "motivo": "Sin criterios."
+  }
+]

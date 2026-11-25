@@ -16,3 +16,10 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 · IDs sin ID propio: '<código doc> §<sección>' y, en tablas, '<código doc> §<sección> Tabla N <1.ª celda>' (p. ej. 'ISMS-POL-NIMBUS §11 Tabla 4 Registros de incidentes') · política y procedimiento no tienen IDs; pendiente confirmar con el mentor.
 - 25/11 · Los 5 documentos se auditan juntos en una ejecución; el crítico (puesto 3) cruza documentos · el README pide auditoría entre documentos.
 - 25/11 · El GOLD_SET del jurado que llegó por error no se usa ni se sube (.gitignore lo bloquea); gold de práctica propio en evaluacion/gold_practica.json, mantenido por el puesto 4 · juego limpio.
+- 25/11 tarde · Dataset nuevo (75 PDF, STD-SEC-001, LISTA-DOC, kit con puntuar.py y clave de desarrollo): sustituye a los 5 documentos de la mañana. Anula las decisiones de hoy sobre entrega.json, evaluación por requisito_id, convención de IDs y gold de práctica.
+- 25/11 tarde · Entrega = salidas/respuestas.csv con documento, ubicacion, tipo, clausula, justificacion (FilaSalida); una fila por defecto, solo veredicto No cumple · formato del enunciado.
+- 25/11 tarde · TipoHallazgo = los 5 tipos del enunciado; Veredicto sigue siendo Cumple / No cumple / Requiere revisión (decide si sale en el CSV) · separa "¿hay defecto?" de "¿de qué tipo?".
+- 25/11 tarde · Se mide solo con el puntuar.py oficial y clave_desarrollo.csv (datos/kit, sin subir); referencia en --sin-nucleo · es lo que puntúa la nota final.
+- 25/11 tarde · Plazos, fechas, recuentos y P × I con reglas en código (src/agentes/reglas.py), nodo propio en el grafo · lo pide el enunciado y generaliza al corpus oculto.
+- 25/11 tarde · Las citas pueden ser de Part-IS, de STD-SEC-001 o del propio documento (TipoClausula estandar / documento) y se verifican en código · muchos defectos se prueban con el estándar o con otro registro.
+- 25/11 tarde · Puestos por niveles: 1 lectura de PDF y catálogo, 2 auditor y RAG, 3 reglas y registros, 4 evaluación y multimodal, 5 orquestación, trazabilidad, crítico, panel y pitch.

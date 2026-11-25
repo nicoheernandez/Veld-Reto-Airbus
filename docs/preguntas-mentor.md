@@ -11,9 +11,8 @@ Apuntar la respuesta debajo de cada pregunta y pasar lo que cambie algo a decisi
 7. Entregables: ¿cuánto dura la exposición? ¿La documentación va en el repo (Markdown) o en otro formato?
 8. Prioridades: si tuvieran que elegir, ¿valoran más la auditoría de cumplimiento o la consistencia del documento?
 
-## Tras recibir el dataset (25/11)
-9. ¿Qué `requisito_id` espera el gold para lo que no tiene ID (secciones de la política y del procedimiento, filas de tablas sin ID como la Tabla 3 de datos del SRS)? Proponemos `ISMS-POL-NIMBUS §11 Tabla 4 Registros de incidentes`.
-10. Un defecto entre documentos (p. ej. SEC-REQ-025 contra la política §11): ¿se espera en la fila de un solo requisito o en las de los dos?
-11. ¿"Requiere revisión" cuenta como acierto, fallo o neutro?
-12. ¿La cláusula vale a nivel de punto (IS.I.OR.245) o hay que dar el apartado (IS.I.OR.245(a))?
-13. Avisamos: nos llegó el GOLD_SET del jurado por error. No lo hemos usado ni subido.
+## Tras el dataset nuevo (25/11 tarde)
+9. ¿El corpus de la nota final tiene los mismos códigos de documento y patrones de ID (C2L-SEC-nnn, VUL-…), o cambian los sistemas?
+10. ¿Cómo se ejecuta nuestra solución sobre el corpus oculto: en nuestra plataforma, con qué tiempo máximo y con qué cuota de Azure OpenAI?
+11. La cláusula se compara como texto exacto: ¿para un defecto sin cláusula hay que poner «—» (guion largo)? ¿Y las compuestas como «IS.I.OR.205/.210»?
+12. ¿Cuenta algo la columna `tipo` en la nota, o solo documento + ubicación + cláusula?
