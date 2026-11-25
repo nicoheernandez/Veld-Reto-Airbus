@@ -5,10 +5,12 @@
 - 25/11 noche · El CSV se escribe lo primero y no depende del JSON ni del HTML. Si `respuestas.csv` está abierto en Excel, va a `respuestas_<hora>.csv` y se avisa.
 - 25/11 noche · `a_filas`: una fila por defecto. Manda el requisito si la ubicación habla de él y su ID es único en el documento; si no, los identificadores de la ubicación (patrón genérico); si no hay, la figura o la ubicación entera. Comprobado con las 213 ubicaciones de la clave: no funde ningún defecto de los documentos puntuables.
 - 25/11 noche · Requisitos siempre por `(documento, id)` (`indexar`, `requisitos_de`) en el CSV, el HTML y el panel.
+- 25/11 noche · Panel (paso 11): decisiones en `salidas/revision.json` (`revision.py`), clave documento + ubicación + tipo, porque los H-xxx cambian entre ejecuciones. El CSV se regenera con todo o solo con lo aprobado y se valida. Las cabeceras de los documentos van aparte, en `documentos_info.json`.
+- 25/11 noche · Informe HTML (paso 12, `html.py`): familias × tipos, cláusulas, documentos y detalle con el texto resaltado, en un solo archivo sin JavaScript. Sus cifras son las del CSV: un defecto = una fila (`elegir`).
+- 25/11 noche · Lo que no se ha podido leer se ve (`lote`): con los 75 PDF y sin OCR, 13 escaneados no tienen requisitos. El informe y el panel los marcan «sin auditar» en vez de no nombrarlos.
 
 ## Pendiente
-- Informe visual (paso 12 del plan): resumen por documento y familia. Con 75 PDF, `informe.documento` es una lista larguísima de rutas.
 - CSV progresivo por documento (paso 10).
 
 ## Decisiones
-- Lo que el revisor rechaza no sale en el CSV. Un hallazgo sin documento tampoco: se apunta en `errores`.
+- Lo que el revisor rechaza no sale en el CSV. Un «Requiere revisión» solo sale si el revisor lo corrige a «No cumple» y tiene citas. Un hallazgo sin documento tampoco: se apunta en `errores`.

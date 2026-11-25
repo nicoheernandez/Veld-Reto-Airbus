@@ -29,3 +29,6 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 noche · Los duplicados del CSV se quitan por documento y por lo que señalan (requisito o identificadores de la ubicación, con un patrón propio), sin mirar el tipo · lo que sobra cuenta como error y puntuar.py no tiene por qué estar en la ejecución final.
 - 25/11 noche · Lo que el extractor devuelve sin código de documento no se audita (aviso en el log) · puede haber un enunciado u otro PDF ajeno en la carpeta del corpus oculto.
 - 25/11 noche · Una cita con apartado (IS.I.OR.210(a)) se verifica contra su punto, y la de varias celdas contra una misma fila · la normativa se indexa por punto y la evidencia de una tabla no siempre es contigua.
+- 25/11 noche · Las decisiones del revisor van en `salidas/revision.json` con clave documento + ubicación + tipo, quién y cuándo · los H-xxx cambian entre ejecuciones y la revisión no se puede perder al volver a ejecutar.
+- 25/11 noche · El panel lee también `documentos_info.json` y `revision.json` (no solo `informe.json`) · la familia sale de las cabeceras y no se toca el contrato `InformeAuditoria`.
+- 25/11 noche · Un documento sin requisitos extraídos sale «sin auditar» en el informe y en el panel · con 13 escaneados sin OCR, no nombrarlos parecería que cumplen.

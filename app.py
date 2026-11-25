@@ -18,9 +18,9 @@ import pandas as pd
 import streamlit as st
 
 from src.config import SALIDAS
-from src.esquemas import Canal, EstadoRevision, InformeAuditoria, TipoClausula, TipoHallazgo, Veredicto
+from src.esquemas import Canal, Documento, EstadoRevision, InformeAuditoria, TipoClausula, TipoHallazgo, Veredicto
 from src.informe import (SIN_FAMILIA, a_filas, a_html, clausula_principal, donde, escribir_csv, familias, indexar,
-                         leer_documentos, requisitos_de, validar_csv)
+                         leer_documentos, lote, requisitos_de, validar_csv)
 from src.informe.html import fragmentos, resaltar
 from src.informe.revision import aplicar, clave, decidir, guardar, leer, valores
 
@@ -38,6 +38,7 @@ class Datos(NamedTuple):
     indice: dict  # requisitos por (documento, id): los IDs se repiten entre documentos
     claves: list[str]  # una por hallazgo, estable entre ejecuciones
     familias: dict[str, str]
+    documentos: list[Documento]
 
 
 @st.cache_resource(max_entries=4, show_spinner="Cargando el informe…")
@@ -49,7 +50,7 @@ def cargar(carpeta: str, sellos: tuple[int, ...]) -> Datos:
         documentos = leer_documentos(carpeta)
     except ValueError:  # sin familias se puede revisar igual
         documentos = []
-    return Datos(informe, indice, [clave(h, indice) for h in informe.hallazgos], familias(documentos))
+    return Datos(informe, indice, [clave(h, indice) for h in informe.hallazgos], familias(documentos), documentos)
 
 
 def md(texto: str) -> str:
@@ -123,8 +124,12 @@ visibles = [f for f in filas if all(not elegido or f[campo] in elegido for campo
 # Totales
 cuenta = Counter(h.veredicto.value for h in hallazgos)
 por_revisar = [h for h, original in zip(hallazgos, informe.hallazgos) if original.veredicto != Veredicto.CUMPLE]
-st.caption(f"{len(informe.documentos)} documentos · {len(informe.requisitos)} requisitos · Normativa: {md(informe.normativa)}"
+codigos, sin_auditar = lote(informe, datos.documentos)
+st.caption(f"{len(codigos)} documentos · {len(informe.requisitos)} requisitos · Normativa: {md(informe.normativa)}"
            f" · SHA-256 {informe.sha256_documento[:16]}…")
+if sin_auditar:
+    st.warning(f"Sin auditar, porque no se ha extraído ningún requisito ({len(sin_auditar)}): {md(', '.join(sin_auditar))}",
+               icon=":material/scan_delete:")
 with st.container(horizontal=True):
     for veredicto in VEREDICTOS:
         st.metric(veredicto, cuenta[veredicto], border=True)
@@ -291,7 +296,7 @@ if tab_entrega.open:
             if ruta_csv.exists():
                 st.download_button("Descargar respuestas.csv", ruta_csv.read_bytes(), "respuestas.csv", "text/csv",
                                    icon=":material/download:", key="descargar_csv")
-            st.download_button("Informe (HTML)", lambda: a_html(informe.model_copy(update={"hallazgos": hallazgos})),
+            st.download_button("Informe (HTML)", lambda: a_html(informe.model_copy(update={"hallazgos": hallazgos}), datos.documentos),
                                "informe_auditoria.html", "text/html", icon=":material/description:", key="descargar_html")
         if ruta_csv.exists():
             with open(ruta_csv, encoding="utf-8-sig", newline="") as f:

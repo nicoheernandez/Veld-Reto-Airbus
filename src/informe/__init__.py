@@ -1,4 +1,4 @@
-"""Informe de auditoría · puesto 5: JSON para el panel y la evaluación, HTML para exportar."""
+"""Entrega e informe · puesto 5: CSV oficial, JSON para el panel y HTML para exportar (html.py)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
-from html import escape
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -109,7 +109,13 @@ def identidad(documento: str, ubicacion: str, r: Requisito | None, codigos: set[
 
 def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list[str] | None = None,
             solo_aprobado: bool = False) -> list[FilaSalida]:
-    """CSV de entrega: una fila por defecto (solo veredicto No cumple y no rechazado por el revisor).
+    """CSV de entrega: una fila por defecto (ver `elegir`)."""
+    return list(elegir(hallazgos, requisitos, errores, solo_aprobado).values())
+
+
+def elegir(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list[str] | None = None,
+           solo_aprobado: bool = False) -> dict[int, FilaSalida]:
+    """Hallazgos que salen en el CSV (su posición en la lista) y su fila: solo No cumple y no rechazados por el revisor.
 
     - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito. Sin documento no sale: se
       apunta en `errores`.
@@ -122,7 +128,7 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: lis
     veces = Counter((r.documento, r.id) for r in requisitos)
     codigos = {normalizar(d) for d in {r.documento for r in requisitos} | {h.documento for h in hallazgos} if d}
     candidatas = []
-    for h in hallazgos:
+    for n, h in enumerate(hallazgos):
         if h.veredicto != Veredicto.NO_CUMPLE or h.revision_humana == "rechazado":
             continue
         aprobado = h.revision_humana in APROBADOS
@@ -138,14 +144,14 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: lis
                           confianza=round(h.confianza, 2), pagina=r.pagina if r else None,
                           evidencia=h.citas[0].texto_literal if h.citas else None)
         unico = r if r and veces[r.documento, r.id] == 1 else None
-        candidatas.append(((aprobado, h.confianza), fila, identidad(documento, ubicacion, unico, codigos)))
-    elegidas, ocupado = [], {}  # ocupado: lo que ya tiene fila en cada documento
-    for n, (_, fila, senala) in sorted(enumerate(candidatas), key=lambda x: x[1][0], reverse=True):
+        candidatas.append(((aprobado, h.confianza), n, fila, identidad(documento, ubicacion, unico, codigos)))
+    elegidas, ocupado = {}, {}  # ocupado: lo que ya tiene fila en cada documento
+    for _, n, fila, senala in sorted(candidatas, key=lambda c: c[0], reverse=True):
         vistos = ocupado.setdefault(fila.documento, set())
         if vistos.isdisjoint(senala):
             vistos |= senala
-            elegidas.append((n, fila))
-    return [fila for _, fila in sorted(elegidas, key=lambda x: x[0])]
+            elegidas[n] = fila
+    return dict(sorted(elegidas.items()))
 
 
 def escribir_csv(filas: list[FilaSalida], ruta) -> Path:
@@ -241,7 +247,7 @@ def generar(estado: dict) -> dict:
         json.dumps([h.model_dump(mode="json") for h in inf.hallazgos], indent=2, ensure_ascii=False), encoding="utf-8"
     )
     (carpeta / DOCUMENTOS).write_bytes(_LISTA_DOCUMENTOS.dump_json(estado.get("documentos_info") or [], indent=2))
-    ruta_html.write_text(a_html(inf), encoding="utf-8")
+    ruta_html.write_text(a_html(inf, estado.get("documentos_info") or []), encoding="utf-8", errors="replace")
     return {**salida, "json": str(ruta_json), "html": str(ruta_html)}
 
 
@@ -261,33 +267,14 @@ def familias(documentos: list[Documento]) -> dict[str, str]:
             for d in reversed(documentos)}  # código repetido: vale el primero
 
 
-def a_html(inf: InformeAuditoria) -> str:
-    """Informe exportable. Versión mínima: el puesto 5 la mejora en el hackathon."""
-    indice = indexar(inf.requisitos)
-    filas = []
-    for h in inf.hallazgos:
-        req = " · ".join([h.documento] * bool(h.documento) + h.requisito_ids)
-        texto = escape(" / ".join(r.texto for r in requisitos_de(h, indice)))
-        if h.texto_resaltado:
-            marca = escape(h.texto_resaltado)
-            texto = texto.replace(marca, f"<mark>{marca}</mark>")
-        citas = "<br>".join(
-            f"<b>{escape(c.clausula_id)}</b> ({c.tipo.value}{', verificada' if c.verificada else ''}): «{escape(c.texto_literal)}»"
-            for c in h.citas
-        ) or "—"
-        filas.append(
-            f"<tr><td>{escape(h.id)}</td><td>{escape(req)}</td><td>{escape(h.tipo.value)}</td>"
-            f"<td class='v {h.veredicto.name}'>{escape(h.veredicto.value)}</td><td>{texto}</td>"
-            f"<td>{escape(h.justificacion)}</td><td>{citas}</td><td>{h.confianza:.2f}</td>"
-            f"<td>{escape(h.revision_humana)}</td></tr>"
-        )
-    cuenta = Counter(h.veredicto.value for h in inf.hallazgos)
-    return f"""<!doctype html><html lang="es"><meta charset="utf-8"><title>Informe de auditoría</title>
-<style>body{{font-family:system-ui;margin:2rem}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ccc;padding:.4rem;vertical-align:top}}
-.CUMPLE{{background:#e6f4ea}}.NO_CUMPLE{{background:#fde8e8}}.REVISAR{{background:#fff4e0}}mark{{background:#ffe08a}}</style>
-<h1>Informe de auditoría de cumplimiento</h1>
-<p>Documento: {escape(inf.documento)} (SHA-256 {inf.sha256_documento[:16]}…) · Normativa: {escape(inf.normativa)}</p>
-<p>Cumple: {cuenta.get('Cumple', 0)} · No cumple: {cuenta.get('No cumple', 0)} · Requiere revisión: {cuenta.get('Requiere revisión', 0)}</p>
-<p>Cláusulas sin cubrir: {escape(', '.join(inf.clausulas_sin_cubrir) or 'ninguna')}</p>
-<table><tr><th>ID</th><th>Documento y requisitos</th><th>Tipo</th><th>Veredicto</th><th>Texto</th><th>Justificación</th><th>Citas</th><th>Confianza</th><th>Revisión</th></tr>
-{''.join(filas)}</table></html>"""
+def lote(inf: InformeAuditoria, documentos: Sequence[Documento]) -> tuple[list[str], list[str]]:
+    """Códigos de todos los documentos y, de ellos, los que no se han podido auditar.
+
+    Un documento sin requisitos (un escaneado sin OCR) no tiene hallazgos, pero eso no quiere decir que cumpla.
+    """
+    con_algo = {x.documento for x in (*inf.requisitos, *inf.hallazgos) if x.documento}
+    codigos = {d.codigo for d in documentos} | set(inf.documentos) | con_algo
+    return sorted(codigos), sorted(codigos - con_algo)
+
+
+from src.informe.html import a_html  # noqa: E402 - al final: html.py usa lo de arriba

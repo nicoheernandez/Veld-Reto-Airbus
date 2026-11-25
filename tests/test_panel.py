@@ -394,6 +394,15 @@ def test_decisiones_rotas_o_de_otra_ejecucion(panel, salidas):
     assert (salidas / "revision.json").read_text(encoding="utf-8") == "{"
 
 
+def test_avisa_de_los_documentos_que_no_se_han_podido_leer(panel, salidas):
+    assert not panel.warning
+    generar({"salida": str(salidas), "requisitos": REQUISITOS, "hallazgos": HALLAZGOS,
+             "documentos_info": [*FAMILIAS, Documento(codigo="ESCANEADO", familia="09_auditorias")]})
+    at = abrir()
+    assert "Sin auditar" in at.warning[0].value and "ESCANEADO" in at.warning[0].value
+    assert any(c.value.startswith("3 documentos") for c in at.caption)
+
+
 def test_dos_hallazgos_con_la_misma_clave_comparten_decision(salidas):
     escribir(salidas, [HALLAZGOS[0], HALLAZGOS[0].model_copy(update={"id": "H-2", "confianza": 0.5})])
     at = abrir()
