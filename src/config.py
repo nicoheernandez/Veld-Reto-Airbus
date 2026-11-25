@@ -66,3 +66,19 @@ PARTES_FILTRO = {
 def filtro_busqueda(parte: str = PARTE_POR_DEFECTO) -> str:
     """Filtro OData de Azure AI Search para la Part del documento, p. ej. "parte eq 'IS.I.OR' or parte eq '2023/203'"."""
     return " or ".join(f"parte eq '{p}'" for p in PARTES_FILTRO[parte])
+
+
+# ---------------------------------------------------------------- OCR (puesto 1: escaneados con Document Intelligence)
+CACHE = RAIZ / "cache"
+
+
+@lru_cache
+def cliente_ocr():
+    """Cliente de Azure AI Document Intelligence (modelo 'prebuilt-layout' para los PDF escaneados)."""
+    from azure.ai.documentintelligence import DocumentIntelligenceClient
+    from azure.core.credentials import AzureKeyCredential
+
+    return DocumentIntelligenceClient(
+        endpoint=var("AZURE_DOCINTEL_ENDPOINT"),
+        credential=AzureKeyCredential(var("AZURE_DOCINTEL_KEY")),
+    )

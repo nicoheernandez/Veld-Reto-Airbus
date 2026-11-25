@@ -128,6 +128,7 @@ class Pdf:
     lineas: list[Linea] = field(default_factory=list)  # cuerpo del documento en orden de lectura
     alto: float = 842.0
     margenes: set[str] = field(default_factory=set)  # cabeceras y pies de página quitados (texto literal)
+    ocr: bool = False  # el texto viene de Document Intelligence (sin estilos de letra fiables)
 
 
 def limpiar(texto: str | None) -> str:
@@ -400,9 +401,11 @@ def espacio_al_final(textos: list[str]) -> bool:
 
 
 @lru_cache(maxsize=128)
-def _leer_cache(ruta: str, mtime: float) -> Pdf:
+def _leer_cache(ruta: str, mtime: float, con_ocr: bool = True) -> Pdf:
     import pymupdf
 
+    if con_ocr and es_escaneado(ruta) and (resultado := ocr(ruta)) is not None:
+        return pdf_desde_ocr(resultado, Path(ruta))
     doc = pymupdf.open(ruta)
     indices: list[IndicePagina | None] = [IndicePagina(page) for page in doc]
     textos = [i.texto() for i in indices]
@@ -429,9 +432,211 @@ def _leer_cache(ruta: str, mtime: float) -> Pdf:
 
 
 def leer(ruta: str | Path) -> Pdf:
-    """Lee un PDF (texto por página y tablas). Se cachea en memoria por ruta y fecha de modificación."""
+    """Lee un PDF (texto por página y tablas); los escaneados, con OCR. Se cachea en memoria por ruta y fecha."""
     p = Path(ruta).resolve()
-    return _leer_cache(str(p), p.stat().st_mtime)
+    return _leer_cache(str(p), p.stat().st_mtime, OCR_ACTIVO)
+
+
+# ---------------------------------------------------------------- 5. OCR de escaneados (Document Intelligence)
+
+OCR_ACTIVO = True  # False: no se llama al servicio (los tests lo apagan); la caché en disco se sigue usando
+MODELO_OCR = "prebuilt-layout"
+ROLES_MARGEN = {"pageHeader", "pageFooter", "pageNumber"}
+ROLES_TITULO = {"title", "sectionHeading"}
+_log = __import__("logging").getLogger(__name__)
+
+
+def sha256_archivo(ruta: str | Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(Path(ruta).read_bytes()).hexdigest()
+
+
+def es_escaneado(ruta: str | Path) -> bool:
+    """Sin capa de texto en al menos la mitad de las páginas (y con imágenes): necesita OCR."""
+    import pymupdf
+
+    with pymupdf.open(ruta) as doc:
+        vacias = sum(1 for p in doc if len(p.get_text("text").strip()) < MIN_CARACTERES_TEXTO and p.get_images())
+        return doc.page_count > 0 and vacias * 2 >= doc.page_count
+
+
+def _analizar(datos: bytes) -> dict:
+    """Llamada real a Document Intelligence ('prebuilt-layout', contenido en markdown con tablas HTML)."""
+    from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+
+    from src.config import cliente_ocr
+
+    poller = cliente_ocr().begin_analyze_document(MODELO_OCR, AnalyzeDocumentRequest(bytes_source=datos),
+                                                  output_content_format="markdown")
+    return poller.result().as_dict()
+
+
+def _cache_ocr(sha: str) -> Path:
+    from src.config import RAIZ
+
+    return RAIZ / "cache" / "ocr" / f"{sha}.json"
+
+
+def ocr(ruta: str | Path) -> dict | None:
+    """Resultado de Document Intelligence para un PDF, cacheado en `cache/ocr/<sha256 del PDF>.json`.
+
+    Si no hay caché y el OCR está apagado, faltan las credenciales o el servicio falla, devuelve None y el documento
+    sigue como escaneado sin texto (la ejecución no se para)."""
+    import json
+
+    sha = sha256_archivo(ruta)
+    f = _cache_ocr(sha)
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))["resultado"]
+    if not OCR_ACTIVO:
+        return None
+    try:
+        resultado = _analizar(Path(ruta).read_bytes())
+    except Exception as e:  # sin credenciales, sin red o error del servicio: se sigue sin OCR
+        _log.warning("OCR no disponible para %s: %s", Path(ruta).name, e)
+        return None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": Path(ruta).name, "resultado": resultado},
+                            ensure_ascii=False), encoding="utf-8")
+    return resultado
+
+
+def precargar_ocr(rutas: list[Path], hilos: int = 4) -> None:
+    """Lanza en paralelo el OCR de los escaneados que no estén en caché (el servicio es asíncrono y lento)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not OCR_ACTIVO:
+        return
+    pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(sha256_archivo(r)).exists()]
+    if pendientes:
+        with ThreadPoolExecutor(max_workers=hilos) as ex_:
+            list(ex_.map(ocr, pendientes))
+
+
+class _ParserTablas(__import__("html.parser").parser.HTMLParser):
+    """Tablas HTML del markdown de Document Intelligence → celdas (texto, filas que ocupa, columnas que ocupa)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tablas: list[list[list[tuple[str, int, int]]]] = []
+        self._celda: list[str] | None = None
+        self._span = (1, 1)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "table":
+            self.tablas.append([])
+        elif tag == "tr" and self.tablas:
+            self.tablas[-1].append([])
+        elif tag in ("td", "th"):
+            self._celda = []
+            self._span = (int(a.get("rowspan") or 1), int(a.get("colspan") or 1))
+        elif tag == "br" and self._celda is not None:
+            self._celda.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._celda is not None and self.tablas and self.tablas[-1]:
+            self.tablas[-1][-1].append(("".join(self._celda), *self._span))
+            self._celda = None
+
+    def handle_data(self, data):
+        if self._celda is not None:
+            self._celda.append(data)
+
+
+def tablas_html(html: str) -> list[list[list[str]]]:
+    """Limpia las tablas HTML a filas de celdas de texto, como las del paso 3. Las celdas unidas (rowspan/colspan)
+    repiten su valor en cada posición que ocupan; las marcas de casilla (':selected:') se quitan."""
+    p = _ParserTablas()
+    p.feed(html)
+    out = []
+    for filas in p.tablas:
+        rejilla: dict[tuple[int, int], str] = {}
+        for i, fila in enumerate(filas):
+            j = 0
+            for texto, rs, cs in fila:
+                while (i, j) in rejilla:
+                    j += 1
+                limpio = limpiar(re.sub(r":(un)?selected:", "", texto))
+                for di in range(rs):
+                    for dj in range(cs):
+                        rejilla[(i + di, j + dj)] = limpio
+                j += cs
+        if not rejilla:
+            continue
+        n_filas = max(i for i, _ in rejilla) + 1
+        n_cols = max(j for _, j in rejilla) + 1
+        out.append([[rejilla.get((i, j), "") for j in range(n_cols)] for i in range(n_filas)])
+    return out
+
+
+def _caja(poligono: list[float], factor: float) -> tuple[float, float, float, float]:
+    xs, ys = poligono[0::2], poligono[1::2]
+    return (min(xs) * factor, min(ys) * factor, max(xs) * factor, max(ys) * factor)
+
+
+def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
+    """Convierte el resultado de Document Intelligence en la misma estructura `Pdf` que sale de PyMuPDF, para que
+    cabecera, prosa, tablas y figuras de los escaneados pasen por el mismo código.
+
+    - Renglones (`pages[].lines`) → `Linea`; los de rol pageHeader/pageFooter/pageNumber se quitan y los que caen
+      dentro de una tabla, también. Títulos: rol title/sectionHeading, o renglón corto numerado sin punto final.
+    - Tablas: el HTML de cada tabla (por su `span` en el contenido) se limpia con `tablas_html`; la caja y la página
+      salen de `boundingRegions` (en pulgadas en los PDF → × 72).
+    """
+    contenido = res.get("content", "")
+    paginas = res.get("pages", [])
+    factor = {p["pageNumber"]: (72.0 if p.get("unit", "inch") == "inch" else 1.0) for p in paginas}
+    alto = paginas[0]["height"] * factor[paginas[0]["pageNumber"]] if paginas else 842.0
+    roles = sorted((s["offset"], s["offset"] + s["length"], p.get("role"))
+                   for p in res.get("paragraphs", []) if p.get("role") for s in p.get("spans", []))
+
+    def rol(offset: int) -> str | None:
+        return next((r for a, b, r in roles if a <= offset < b), None)
+
+    tablas: list[Tabla] = []
+    exclusiones: dict[int, list[tuple]] = {}
+    for t in res.get("tables", []):
+        regiones = t.get("boundingRegions") or []
+        if not regiones:
+            continue
+        for reg in regiones:
+            n = reg["pageNumber"]
+            exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
+        html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
+        filas = next(iter(tablas_html(html)), None)
+        if filas is None:  # sin HTML: rejilla desde las celdas
+            n_f, n_c = t.get("rowCount", 0), t.get("columnCount", 0)
+            filas = [["" for _ in range(n_c)] for _ in range(n_f)]
+            for c in t.get("cells", []):
+                filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
+        filas = [f for f in filas if any(f)]
+        if filas:
+            n = regiones[0]["pageNumber"]
+            tablas.append(Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas))
+    textos, lineas, de_margen = [], [], set()
+    for p in paginas:
+        n, f = p["pageNumber"], factor[p["pageNumber"]]
+        textos.append("\n".join(l["content"] for l in p.get("lines", [])))
+        for l in p.get("lines", []):
+            off = l["spans"][0]["offset"] if l.get("spans") else -1
+            r = rol(off)
+            caja = _caja(l["polygon"], f)
+            if r in ROLES_MARGEN:
+                de_margen.add(l["content"].strip())
+                continue
+            if _dentro(caja, exclusiones.get(n, [])):
+                continue
+            texto = l["content"].strip()
+            titulo = r in ROLES_TITULO or bool(RE_APARTADO.match(texto) and len(texto) < 90 and not texto.endswith("."))
+            lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
+                                tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
+    lineas.sort(key=lambda l: (l.pagina, round(l.y0), l.x0))
+    cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas))
+    return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
+               escaneado=True, lineas=cuerpo, alto=alto,
+               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True)
 
 
 def rutas_pdf(rutas: list[str] | str | Path | None) -> list[Path]:
@@ -592,7 +797,9 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     """Un `Documento` por PDF (carpetas incluidas), con `vigente` según LISTA-DOC si está entre las rutas."""
     if demo:
         return cargar_fixture("documentos_ejemplo", Documento)
-    docs = [documento(r) for r in rutas_pdf(rutas)]
+    pdfs = rutas_pdf(rutas)
+    precargar_ocr(pdfs)
+    docs = [documento(r) for r in pdfs]
     marcar_vigentes(docs, lista_maestra(docs))
     return docs
 
@@ -807,7 +1014,7 @@ def _cerrar_parrafo(lineas: list[str]) -> str:
     return "\n".join(limpiar("\n".join(t)) for t in trozos)
 
 
-def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], list[_Bloque], list[Pie]]:
+def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Apartado], list[_Bloque], list[Pie]]:
     """Recorre las líneas del cuerpo en orden y las reparte en apartados, requisitos con ID y pies de tabla/figura.
 
     - Apartado: `es_apartado` (numeración + negrita + tamaño ≥ cuerpo) con numeración creciente en el primer nivel.
@@ -815,7 +1022,10 @@ def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], li
       hasta un salto de párrafo (separación > FACTOR_PARRAFO × interlineado) que no sea un elemento de lista.
       Entre páginas continúa si la línea anterior no terminaba en punto.
     - El texto que no es requisito queda como párrafos del apartado.
+    Con OCR no hay negrita fiable: el «ID —» basta para abrir un requisito.
     """
+    if exigir_negrita is None:
+        exigir_negrita = not pdf.ocr
     lineas = pdf.lineas
     cuerpo = _tam_cuerpo(lineas)
     salto = _interlineado(lineas, cuerpo) * FACTOR_PARRAFO

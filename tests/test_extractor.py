@@ -10,6 +10,15 @@ import pytest
 from src.agentes import extractor as ex
 from src.esquemas import Documento, Parametro, Requisito
 
+@pytest.fixture(autouse=True)
+def _sin_servicios(monkeypatch, tmp_path):
+    """Ningún test llama a Document Intelligence ni escribe en la caché real."""
+    monkeypatch.setattr(ex, "OCR_ACTIVO", False)
+    monkeypatch.setattr(ex, "_cache_ocr", lambda sha: tmp_path / "cache_ocr" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_analizar", lambda datos: pytest.fail("un test intentó llamar al servicio de OCR"))
+    ex._leer_cache.cache_clear()
+
+
 # ---------------------------------------------------------------- Utilidades para fabricar PDF
 
 
@@ -649,6 +658,92 @@ def test_exportar_figuras_png_y_json(tmp_path):
     assert (round(x0), round(x1), round(y1 - y0)) == (80, 480, 100)  # la imagen, no la página
     _, fy0, _, fy1 = f4["bbox"]  # vectorial: franja entre el texto anterior y el pie
     assert fy0 < f4["bbox"][3] and 30 < fy1 - fy0 < 80
+
+
+# ---------------------------------------------------------------- Paso 5 · OCR (respuesta simulada, sin red)
+
+
+def test_tablas_html_celdas_unidas_y_saltos():
+    html = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
+            "<tr><td rowspan=\"2\">G-1</td><td>¿Cifra?</td><td>Sí,<br>TLS 1.3</td></tr>"
+            "<tr><td>¿MFA?</td><td>:selected: No</td></tr>"
+            "<tr><td colspan=\"3\">Nota común</td></tr></table>")
+    assert ex.tablas_html(html) == [[["#", "Pregunta", "Respuesta"], ["G-1", "¿Cifra?", "Sí, TLS 1.3"],
+                                     ["G-1", "¿MFA?", "No"], ["Nota común", "Nota común", "Nota común"]]]
+
+
+def respuesta_ocr() -> dict:
+    """Respuesta de 'prebuilt-layout' (as_dict) para un escaneado de 2 páginas, con coordenadas en pulgadas."""
+    contenido, lineas, parrafos = [], {1: [], 2: []}, []
+
+    def renglon(pag: int, texto: str, y: float, rol: str | None = None, x: float = 1.0):
+        off = sum(len(c) for c in contenido)
+        contenido.append(texto + "\n")
+        lineas[pag].append({"content": texto, "polygon": [x, y, x + 5, y, x + 5, y + 0.15, x, y + 0.15],
+                            "spans": [{"offset": off, "length": len(texto)}]})
+        parrafos.append({"content": texto, "spans": [{"offset": off, "length": len(texto)}], **({"role": rol} if rol else {})})
+
+    for pag in (1, 2):
+        renglon(pag, "GZZ-SEC-QQ v2.0 — copia escaneada", 0.3, "pageHeader")
+    for i, t in enumerate(["Declaración de seguridad del proveedor", "Documento", "GZZ-SEC-QQ", "Versión", "2.0",
+                           "Documento de ejemplo."]):
+        renglon(1, t, 1.0 + 0.25 * i, "title" if i == 0 else None)
+    renglon(1, "3. Respuestas al cuestionario", 3.0, "sectionHeading")
+    renglon(1, "Las respuestas del proveedor se recogen en la tabla siguiente.", 3.3)
+    renglon(1, "Tabla 5. Respuestas del proveedor.", 3.6)
+    html = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
+            "<tr><td>P-01</td><td>¿Cifra en tránsito?</td><td>No</td></tr>"
+            "<tr><td>P-02</td><td>¿Notifica incidentes?</td><td>Solo a petición</td></tr></table>")
+    off = sum(len(c) for c in contenido)
+    contenido.append(html + "\n")
+    for k, celda in enumerate(["P-01", "¿Cifra en tránsito?"]):  # renglones de las celdas: dentro de la tabla
+        lineas[1].append({"content": celda, "polygon": [1 + 2 * k, 4.2, 2.5 + 2 * k, 4.2, 2.5 + 2 * k, 4.35, 1 + 2 * k, 4.35],
+                          "spans": [{"offset": off + 10, "length": 4}]})
+    tabla = {"rowCount": 3, "columnCount": 3, "spans": [{"offset": off, "length": len(html)}], "cells": [],
+             "boundingRegions": [{"pageNumber": 1, "polygon": [1, 3.9, 7, 3.9, 7, 4.8, 1, 4.8]}]}
+    renglon(2, "4. Declaración", 1.0, "sectionHeading")
+    renglon(2, "El proveedor declara que la información es veraz.", 1.3)
+    return {"content": "".join(contenido), "tables": [tabla], "paragraphs": parrafos,
+            "pages": [{"pageNumber": n, "unit": "inch", "width": 8.5, "height": 11, "lines": lineas[n]} for n in (1, 2)]}
+
+
+def test_ocr_escaneado_pasa_por_el_mismo_codigo(tmp_path, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: llamadas.append(len(datos)) or respuesta_ocr())
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_904_GZZ-SEC-QQ_declaracion.pdf")
+    d = ex.documentos([ruta])[0]
+    assert (d.codigo, d.version, d.escaneado, d.familia) == ("GZZ-SEC-QQ", "2.0", True, "04_proveedores")
+    assert d.titulo == "Declaración de seguridad del proveedor"
+    reqs = {r.ubicacion: r for r in ex.extraer([ruta])}
+    assert reqs["Tabla 5 (§3), P-02"].columnas == {"#": "P-02", "Pregunta": "¿Notifica incidentes?", "Respuesta": "Solo a petición"}
+    assert reqs["§3"].texto == "Las respuestas del proveedor se recogen en la tabla siguiente."  # sin celdas ni pie
+    assert reqs["§4"].texto == "El proveedor declara que la información es veraz."
+    assert all("copia escaneada" not in r.texto for r in reqs.values())  # cabecera de página (rol pageHeader)
+    assert len(llamadas) == 1  # una sola llamada: lo demás sale de la caché
+
+
+def test_ocr_cache_por_hash_no_repite_la_llamada(tmp_path, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: llamadas.append(1) or respuesta_ocr())
+    ruta = pdf_escaneado(tmp_path / "Doc_905_GZZ-SEC-QQ_x.pdf")
+    assert ex.ocr(ruta) == respuesta_ocr() and ex.ocr(ruta) == respuesta_ocr()
+    assert len(llamadas) == 1
+    assert ex._cache_ocr(ex.sha256_archivo(ruta)).exists()
+    monkeypatch.setattr(ex, "OCR_ACTIVO", False)  # con la caché ya no hace falta el servicio
+    assert ex.ocr(ruta) == respuesta_ocr()
+
+
+def test_ocr_si_falla_el_servicio_sigue_sin_texto(tmp_path, monkeypatch):
+    def falla(datos):
+        raise RuntimeError("Falta la variable AZURE_DOCINTEL_ENDPOINT en .env")
+
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", falla)
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_906_GZZ-SEC-RR_x.pdf")
+    d = ex.documentos([ruta])[0]
+    assert d.escaneado and d.codigo == "GZZ-SEC-RR" and ex.extraer([ruta]) == []
 
 
 def test_quitar_cabeceras_y_pies():
