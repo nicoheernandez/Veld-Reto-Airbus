@@ -47,6 +47,8 @@ Hechas (con tests):
   sigue diciendo activa/activo.
 - `cuenta_privilegiada_insegura` (REG-ACC): cuenta de Tipo "Privilegiada" sin MFA, o compartida
   sin titular individual.
+- `revision_accesos_incoherente` (REG-ACC): más accesos "revocados" que "revisados" en la misma
+  revisión, o firmada por alguien distinto del propietario del sistema.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
@@ -1196,6 +1198,45 @@ def cuenta_privilegiada_insegura(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_PROPIETARIO_PALABRAS = {"propietario"}
+_FIRMADA_PALABRAS = {"firmada"}
+_REVISADOS_PALABRAS = {"revisado"}
+_REVOCADOS_PALABRAS = {"revocado"}
+
+
+def revision_accesos_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de revisión de accesos (con columnas de "revisados" y "revocados", y "Propietario" /
+
+    "Firmada por"): dos defectos categóricos, sin ningún `Parametro`:
+    - más accesos "revocados" que "revisados" en la misma revisión (registro incoherente);
+    - la firma no es del propio "Propietario" del sistema sino de otra persona.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        revisados = _col_por_palabras(r, _REVISADOS_PALABRAS)
+        revocados = _col_por_palabras(r, _REVOCADOS_PALABRAS)
+        if revisados and revocados and revisados[1].strip().isdigit() and revocados[1].strip().isdigit():
+            n_revisados, n_revocados = int(revisados[1]), int(revocados[1])
+            if n_revocados > n_revisados:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+                    f"{revocados[0]} ({n_revocados}) supera a {revisados[0]} ({n_revisados}): registro incoherente.",
+                    f"{revocados[0]}: {revocados[1]}", "revision_accesos",
+                ))
+        propietario = _col_por_palabras(r, _PROPIETARIO_PALABRAS)
+        firmada = _col_por_palabras(r, _FIRMADA_PALABRAS)
+        if propietario and firmada and propietario[1] and firmada[1] and propietario[1].strip().lower() != firmada[1].strip().lower():
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"La revisión la firma {firmada[1].strip()} ({firmada[0]}), no el propietario del sistema "
+                f"({propietario[0]}: {propietario[1].strip()}).",
+                f"{firmada[0]}: {firmada[1]}", "revision_accesos",
+            ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1329,6 +1370,7 @@ def aplicar(
     out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
     out += limite_vencido_con_estado_activo(requisitos, documentos)
     out += cuenta_privilegiada_insegura(requisitos)
+    out += revision_accesos_incoherente(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)

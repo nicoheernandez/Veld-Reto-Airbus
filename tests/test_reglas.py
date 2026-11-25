@@ -920,3 +920,52 @@ def test_cuenta_privilegiada_insegura_cita_texto_real():
     for h in reglas.cuenta_privilegiada_insegura(filas):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# REG-ACC Tabla 2 (revisiones de acceso): incoherencias.
+FILA_REV_REVOCADOS_MAYOR = Requisito(
+    id="REV-01", texto="Sistema: XIG · Propietario: C. Izquierdo · Revisión anterior: 2025-02-01 · "
+                        "Revisión: 2025-07-10 · Accesos revisados: 51 · Accesos revocados: 65 · Firmada por: C. Izquierdo",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, XIG (2025-07-10)", tabla="Tabla 2",
+    columnas={"Sistema": "XIG", "Propietario": "C. Izquierdo", "Revisión anterior": "2025-02-01",
+              "Revisión": "2025-07-10", "Accesos revisados": "51", "Accesos revocados": "65", "Firmada por": "C. Izquierdo"},
+)
+FILA_REV_FIRMA_DISTINTA = Requisito(
+    id="REV-02", texto="Sistema: OPC · Propietario: R. Cano · Revisión anterior: 2026-01-09 · "
+                        "Revisión: 2026-07-02 · Accesos revisados: 70 · Accesos revocados: 0 · Firmada por: Administrador IAM",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, OPC (2026-07-02)", tabla="Tabla 2",
+    columnas={"Sistema": "OPC", "Propietario": "R. Cano", "Revisión anterior": "2026-01-09",
+              "Revisión": "2026-07-02", "Accesos revisados": "70", "Accesos revocados": "0", "Firmada por": "Administrador IAM"},
+)
+FILA_REV_OK = Requisito(
+    id="REV-03", texto="Sistema: TLM · Propietario: A. Urbano · Revisión anterior: 2025-07-04 · "
+                        "Revisión: 2025-12-25 · Accesos revisados: 35 · Accesos revocados: 1 · Firmada por: A. Urbano",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, TLM (2025-12-25)", tabla="Tabla 2",
+    columnas={"Sistema": "TLM", "Propietario": "A. Urbano", "Revisión anterior": "2025-07-04",
+              "Revisión": "2025-12-25", "Accesos revisados": "35", "Accesos revocados": "1", "Firmada por": "A. Urbano"},
+)
+
+
+def test_revision_accesos_incoherente_revocados_mayor_que_revisados():
+    hs = reglas.revision_accesos_incoherente([FILA_REV_REVOCADOS_MAYOR])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert "65" in hs[0].justificacion and "51" in hs[0].justificacion
+
+
+def test_revision_accesos_incoherente_firma_distinta_del_propietario():
+    hs = reglas.revision_accesos_incoherente([FILA_REV_FIRMA_DISTINTA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "Administrador IAM" in hs[0].justificacion and "R. Cano" in hs[0].justificacion
+
+
+def test_revision_accesos_incoherente_fila_coherente_no_es_defecto():
+    assert reglas.revision_accesos_incoherente([FILA_REV_OK]) == []
+
+
+def test_revision_accesos_incoherente_cita_texto_real():
+    filas = [FILA_REV_REVOCADOS_MAYOR, FILA_REV_FIRMA_DISTINTA]
+    for h in reglas.revision_accesos_incoherente(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
