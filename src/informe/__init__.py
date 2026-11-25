@@ -12,9 +12,11 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from src.agentes.comun import punto_norma
 from src.config import FIXTURES, SALIDAS
-from src.esquemas import FilaSalida, Hallazgo, InformeAuditoria, Requisito, TipoClausula, Veredicto
+from src.esquemas import Documento, FilaSalida, Hallazgo, InformeAuditoria, Requisito, TipoClausula, Veredicto
 
 
 def sha256(ruta) -> str:
@@ -27,6 +29,8 @@ def sha256(ruta) -> str:
 
 COLUMNAS = ["documento", "ubicacion", "tipo", "clausula", "justificacion"]  # obligatorias y en este orden
 EXTRA = ["confianza", "pagina", "evidencia"]  # opcionales, al final (la guía lo permite)
+APROBADOS = ("aprobado", "corregido")  # lo que un humano ha dado por bueno
+SIN_FAMILIA = "Sin familia"
 
 
 def indexar(requisitos: list[Requisito]) -> dict[tuple[str | None, str], Requisito]:
@@ -49,6 +53,14 @@ def requisitos_de(h: Hallazgo, indice: dict[tuple[str | None, str], Requisito]) 
     documentos = (h.documento, *h.documentos)
     encontrados = (next((indice[d, i] for d in documentos if (d, i) in indice), None) for i in h.requisito_ids)
     return [r for r in encontrados if r]
+
+
+def donde(h: Hallazgo, indice: dict[tuple[str | None, str], Requisito]) -> tuple[str, str, Requisito | None]:
+    """Documento y ubicación del CSV, y el primer requisito: de él sale lo que el hallazgo no dice."""
+    r = indice.get((h.documento, h.requisito_ids[0]))
+    documento = h.documento or (r.documento if r else None) or ""
+    ubicacion = h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])
+    return documento.strip(), ubicacion.strip(), r
 
 
 def clausula_principal(h: Hallazgo) -> str:
@@ -95,13 +107,16 @@ def identidad(documento: str, ubicacion: str, r: Requisito | None, codigos: set[
     return set(re.findall(r"\bFIGURA \d+", ub)) or {ub}
 
 
-def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list[str] | None = None) -> list[FilaSalida]:
+def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list[str] | None = None,
+            solo_aprobado: bool = False) -> list[FilaSalida]:
     """CSV de entrega: una fila por defecto (solo veredicto No cumple y no rechazado por el revisor).
 
     - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito. Sin documento no sale: se
       apunta en `errores`.
-    - De los que señalan lo mismo (ver `identidad`), aunque el tipo sea distinto, se queda el de más confianza:
-      el puntuador empareja cada defecto una sola vez y lo que sobra cuenta como falso positivo.
+    - De los que señalan lo mismo (ver `identidad`), aunque el tipo sea distinto, se queda el que ha aprobado el
+      revisor y, si no, el de más confianza: el puntuador empareja cada defecto una sola vez y lo que sobra cuenta
+      como falso positivo.
+    - `solo_aprobado`: solo lo que un humano ha aprobado o corregido.
     """
     indice = indexar(requisitos)
     veces = Counter((r.documento, r.id) for r in requisitos)
@@ -110,9 +125,10 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: lis
     for h in hallazgos:
         if h.veredicto != Veredicto.NO_CUMPLE or h.revision_humana == "rechazado":
             continue
-        r = indice.get((h.documento, h.requisito_ids[0]))
-        documento = (h.documento or (r.documento if r else None) or "").strip()
-        ubicacion = (h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])).strip()
+        aprobado = h.revision_humana in APROBADOS
+        if solo_aprobado and not aprobado:
+            continue
+        documento, ubicacion, r = donde(h, indice)
         if not documento or not ubicacion:
             if errores is not None:
                 errores.append(f"{h.id} no sale en el CSV: le falta {'la ubicación' if documento else 'el documento'}")
@@ -122,9 +138,9 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: lis
                           confianza=round(h.confianza, 2), pagina=r.pagina if r else None,
                           evidencia=h.citas[0].texto_literal if h.citas else None)
         unico = r if r and veces[r.documento, r.id] == 1 else None
-        candidatas.append((h.confianza, fila, identidad(documento, ubicacion, unico, codigos)))
+        candidatas.append(((aprobado, h.confianza), fila, identidad(documento, ubicacion, unico, codigos)))
     elegidas, ocupado = [], {}  # ocupado: lo que ya tiene fila en cada documento
-    for n, (_, fila, senala) in sorted(enumerate(candidatas), key=lambda x: -x[1][0]):
+    for n, (_, fila, senala) in sorted(enumerate(candidatas), key=lambda x: x[1][0], reverse=True):
         vistos = ocupado.setdefault(fila.documento, set())
         if vistos.isdisjoint(senala):
             vistos |= senala
@@ -224,8 +240,25 @@ def generar(estado: dict) -> dict:
     (carpeta / "hallazgos.json").write_text(
         json.dumps([h.model_dump(mode="json") for h in inf.hallazgos], indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    (carpeta / DOCUMENTOS).write_bytes(_LISTA_DOCUMENTOS.dump_json(estado.get("documentos_info") or [], indent=2))
     ruta_html.write_text(a_html(inf), encoding="utf-8")
     return {**salida, "json": str(ruta_json), "html": str(ruta_html)}
+
+
+DOCUMENTOS = "documentos_info.json"  # cabeceras de los documentos: aparte, para no tocar el contrato del informe
+_LISTA_DOCUMENTOS = TypeAdapter(list[Documento])
+
+
+def leer_documentos(carpeta) -> list[Documento]:
+    """Cabeceras que dejó la ejecución (código, familia, versión…); vacío si no las hay."""
+    ruta = Path(carpeta) / DOCUMENTOS
+    return _LISTA_DOCUMENTOS.validate_json(ruta.read_bytes()) if ruta.exists() else []
+
+
+def familias(documentos: list[Documento]) -> dict[str, str]:
+    """Familia de cada código: la que dice el extractor o, si no la dice, la carpeta de su PDF."""
+    return {d.codigo: d.familia or (Path(d.ruta).parent.name if d.ruta else "") or SIN_FAMILIA
+            for d in reversed(documentos)}  # código repetido: vale el primero
 
 
 def a_html(inf: InformeAuditoria) -> str:

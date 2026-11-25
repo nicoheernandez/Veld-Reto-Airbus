@@ -398,7 +398,7 @@ def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativ
     assert grafo.main([str(corpus), "--salida", str(destino)]) == 0
     assert ubicaciones(destino) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
     assert {f.name for f in destino.iterdir()} == {"respuestas.csv", "informe.json", "informe.html", "hallazgos.json",
-                                                   "ejecucion.log"}
+                                                   "documentos_info.json", "ejecucion.log"}
     texto = capsys.readouterr().out
     for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
                      "Formato del CSV: OK"):
