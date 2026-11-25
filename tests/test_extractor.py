@@ -1005,10 +1005,13 @@ def test_un_pdf_danado_entre_dos_buenos_documentos_sigue(corpus_con_danado):
 def test_un_pdf_danado_da_un_aviso_sin_rutas(corpus_con_danado, tmp_path):
     carpeta, _, _ = corpus_con_danado
     salida = ex.nodo({"documentos": [str(carpeta)]})
-    rotos = [a for a in salida["avisos"] if a.startswith("Doc_902_ROTO-SEC-1_danado.pdf: no se puede leer (")]
-    assert len(rotos) == 1 and rotos[0].endswith("), no se audita")
+    rotos = [a for a in salida["avisos"] if a.startswith("Doc_902_ROTO-SEC-1_danado.pdf: no se puede leer, no se audita (")]
+    assert len(rotos) == 1 and "no es un PDF válido o está dañado" in rotos[0]
     assert str(tmp_path) not in rotos[0] and "corpus" not in rotos[0]  # sin rutas internas
     assert {r.documento for r in salida["requisitos"]} == {"QRX-DOC-77", "SRS-SEC-ABC"}
+    # Como espera el Estado del grafo: el dañado sale de `documentos` y va a `ilegibles` (el informe lo enseña).
+    assert [Path(r).name for r in salida["ilegibles"]] == ["Doc_902_ROTO-SEC-1_danado.pdf"]
+    assert [Path(r).name for r in salida["documentos"]] == ["Doc_901_QRX-DOC-77_sintetico.pdf", "Doc_903_SRS-SEC-ABC_otro.pdf"]
 
 
 @pytest.mark.parametrize("caso, motivo", [
@@ -1024,7 +1027,7 @@ def test_casos_de_pdf_danado(tmp_path, caso, motivo):
     roto = _danado(tmp_path / "rotos" / "Doc_905_ROTO-SEC-2_x.pdf", caso, bueno)
     reqs = ex.extraer([bueno, roto])  # nunca lanza
     assert "QRX-REQ-101 (§3.1)" in {r.ubicacion for r in reqs if r.documento == "QRX-DOC-77"}
-    avs = [a for a in ex.avisos([bueno, roto]) if a.startswith("Doc_905_ROTO-SEC-2_x.pdf: no se puede leer")]
+    avs = [a for a in ex.avisos([bueno, roto]) if a.startswith("Doc_905_ROTO-SEC-2_x.pdf: no se puede leer, no se audita (")]
     if motivo is None:
         assert len(avs) <= 1
     else:
@@ -1120,6 +1123,8 @@ def test_motivo_error_sin_rutas_ni_secretos(tmp_path, monkeypatch):
     m = ex.motivo_error(e, ruta)
     assert m.startswith("RuntimeError: cannot open") and "***" in m
     assert str(tmp_path) not in m and "Users" not in m and "/home" not in m and "secreta" not in m
+    vacio = ex.motivo_error(RuntimeError(f"Failed to open file '{ruta}' as type pdf"), ruta)
+    assert vacio == "RuntimeError: Failed to open file as type pdf"  # sin comillas vacías donde estaba la ruta
 
 # ---------------------------------------------------------------- Cláusula de los Parametro del estándar
 

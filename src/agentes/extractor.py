@@ -181,6 +181,7 @@ def motivo_error(e: BaseException, ruta: str | Path | None = None) -> str:
             if x and x != ".":
                 t = t.replace(x, "")
     t = re.sub(r"(?:[A-Za-z]:[\\/]|(?<![\w.])/)[^\s'\"]*", "", t)  # cualquier otra ruta absoluta
+    t = re.sub(r"\s*(?:''|\"\"|\(\))", "", t)  # comillas o paréntesis que han quedado vacíos al quitar la ruta
     t = _sin_secretos(t).strip(" :;,.'\"()")
     return f"{type(e).__name__}: {t}" if t else type(e).__name__
 
@@ -2356,11 +2357,12 @@ def extraer_pdf(ruta: str | Path) -> Extraccion:
 
 
 def extraer_o_aviso(ruta: Path) -> tuple[Extraccion | None, str | None]:
-    """(extracción, None) o (None, aviso «<archivo>: no se puede leer (<motivo>), no se audita»). Nunca lanza."""
+    """(extracción, None) o (None, aviso «<archivo>: no se puede leer, no se audita (<motivo>)»). Nunca lanza. El
+    principio del aviso es el mismo que da el grafo (`src/grafo.py`) cuando él mismo aparta un PDF."""
     try:
         return extraer_pdf(ruta), None
     except Exception as e:  # noqa: BLE001
-        return None, f"{Path(ruta).name}: no se puede leer ({motivo_error(e, ruta)}), no se audita"
+        return None, f"{Path(ruta).name}: no se puede leer, no se audita ({motivo_error(e, ruta)})"
 
 
 def _trabajador(ruta: str) -> str:
@@ -2468,13 +2470,21 @@ def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito
 
 def nodo(estado: dict) -> dict:
     """Devuelve `requisitos` (vía `extraer`, que es la interfaz que simulan los tests del grafo) y `avisos`
-    (list[str]: lo que el panel debe enseñar sobre la extracción; solo los nuevos, ver `avisos_nuevos`). `documentos_info` y `parametros` los pide el grafo
-    a `documentos()` y `parametros()`, que leen la misma caché."""
+    (list[str]: lo que el panel debe enseñar sobre la extracción; solo los nuevos, ver `avisos_nuevos`).
+    Si algún PDF no se puede leer (y alguno sí), además `documentos` (los legibles) e `ilegibles` (sus rutas), como
+    espera el `Estado` del grafo: el informe los enseña «sin auditar». `documentos_info` y `parametros` los pide el grafo a
+    `documentos()` y `parametros()`, que leen la misma caché."""
     if estado.get("demo", False):
         return {"requisitos": extraer(None, demo=True), "avisos": []}
     rutas = estado.get("documentos") or estado.get("documento")
     requisitos = extraer(rutas)
-    return {"requisitos": requisitos, "avisos": avisos_nuevos(avisos(rutas), estado.get("avisos") or [])}
+    salida = {"requisitos": requisitos, "avisos": avisos_nuevos(avisos(rutas), estado.get("avisos") or [])}
+    pdfs = rutas_pdf(rutas)
+    ilegibles = [str(r) for r in pdfs if extraer_o_aviso(r)[0] is None]
+    if ilegibles and len(ilegibles) < len(pdfs):  # si no se lee ninguno, `documentos` no se toca: decide el grafo
+        salida["documentos"] = [str(r) for r in pdfs if str(r) not in ilegibles]
+        salida["ilegibles"] = ilegibles
+    return salida
 
 
 def avisos_nuevos(propios: list[str], previos: list[str]) -> list[str]:

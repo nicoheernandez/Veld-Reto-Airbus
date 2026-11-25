@@ -20,7 +20,9 @@
 - `nodo` devuelve `requisitos` y solo los `avisos` nuevos (el `Estado` los acumula con operator.add).
 - **Robustez por PDF**: un PDF ilegible (dañado, truncado, cifrado, sin páginas, no es un PDF) no tumba `extraer`,
   `documentos`, `parametros` ni `clausulas_estandar`: se salta y `avisos()` da «<archivo>: no se puede leer (<motivo>), no
-  se audita» (motivo sin rutas ni secretos, `motivo_error`). Una página que falla en `find_tables`, en el texto o en el
+  se audita (<motivo>)» (motivo sin rutas ni secretos, `motivo_error`; el principio es el mismo que usa el grafo). Si
+  alguno se lee, `nodo` devuelve además `documentos` (los legibles) e `ilegibles` (como espera el `Estado`): el grafo no
+  vuelve a avisar y el informe los enseña «sin auditar». Una página que falla en `find_tables`, en el texto o en el
   OCR se pierde sola; una etapa (prosa, tablas, figuras) que falla, también. Si entre los ilegibles puede estar el
   estándar o la lista maestra: aviso «ESTÁNDAR CORPORATIVO NO LEGIBLE» / «LISTA MAESTRA NO LEGIBLE».
 - **Cláusula de los `Parametro`**: `clausula_parametro` → la que cite la fila (valor, «Origen»), luego el título del
