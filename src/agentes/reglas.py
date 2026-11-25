@@ -38,10 +38,18 @@ Hechas (con tests):
 - `cruce_version_lista_doc` (fase B): una fila con columna "Código" que cita "versión X.Y" de otro
   documento del lote, frente a `Documento.vigente`/`.version` (ya resueltos contra LISTA-DOC por
   el extractor): versión no vigente, o código que no corresponde a ningún documento del lote.
+- `plazo_evento_recurrente_por_sistema` (fase B, REG-BKP): un evento con fecha que se repite por
+  sistema (p. ej. pruebas de restauración, o una copia fuera de línea por sistema) agrupado por
+  (documento, tabla, sistema): plazo entre dos eventos consecutivos, antigüedad del último evento
+  frente a la fecha de corte, o ningún evento interpretable registrado.
+- `limite_vencido_con_estado_activo` (fase B, REG-KEY): una fila con un límite ya calculado por el
+  propio documento (p. ej. "Límite de rotación") anterior a la fecha de corte, con "Estado" que
+  sigue diciendo activa/activo.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
-patrón de Hallazgo distinto); REG-KEY/REG-NOT/REG-BKP.
+patrón de Hallazgo distinto); REG-NOT (su plazo real es contra la fecha de detección del incidente
+en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un cruce distinto).
 """
 
 from __future__ import annotations
@@ -929,6 +937,169 @@ def cruce_version_lista_doc(requisitos: list[Requisito], documentos: list[Docume
     return out
 
 
+_FECHA_RECURRENTE_PALABRAS = {"fecha", "generacion", "copia"}
+
+
+def _parametro_evento_recurrente(cab_fecha: str, parametros: list[Parametro]) -> Parametro | None:
+    """El `Parametro` cuyo concepto (palabra de la clave) coincide con la cabecera de la fecha del
+
+    evento ("Fecha de la prueba" → "prueba", "Última copia fuera de línea" → "copia"): no se usa
+    `_mejor_parametro` porque su umbral de palabras compartidas (pensado para plazos inicio/fin con
+    más columnas de contexto) no llega a cumplirse aquí con solo la cabecera de una fecha. Se
+    excluyen los parámetros de corrección de un fallo puntual ("fallida" en la clave, p. ej. "toda
+    prueba o copia fallida tiene..."): comparten la misma palabra de evento pero son un plazo de
+    reacción a un incidente, no la periodicidad del propio evento recurrente.
+    """
+    objetivo = _tokens(cab_fecha)
+    mejor, mejor_puntos = None, 0
+    for p in parametros:
+        if "fallida" in _tokens(p.clave):
+            continue
+        puntos = len(objetivo & _tokens(p.clave))
+        if puntos > mejor_puntos:
+            mejor, mejor_puntos = p, puntos
+    return mejor
+
+
+def plazo_evento_recurrente_por_sistema(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Filas de tabla con columnas "Sistema" y una fecha de evento que se repite varias veces por
+
+    sistema a lo largo del tiempo (p. ej. REG-BKP "Fecha de la prueba" de restauración, o una sola
+    vez por sistema como REG-BKP "Última copia fuera de línea"): se agrupan por (documento, tabla,
+    sistema) y se ordenan por fecha, nunca por nombre de documento. Tres casos, todos con el
+    `Parametro` de periodicidad que comparte concepto con la cabecera de la fecha (sin él no se
+    calcula nada):
+    - entre dos eventos consecutivos del mismo sistema transcurre más que el máximo permitido;
+    - desde el último evento del sistema hasta la fecha de corte del documento transcurre más que
+      el máximo permitido (hace falta además `documentos`, para la fecha de corte);
+    - la fecha del evento no es interpretable (p. ej. "—", "No se realiza"): no hay ningún evento
+      registrado para ese sistema.
+    """
+    if not parametros:
+        return []
+    docs = {d.codigo: d for d in (documentos or [])}
+
+    grupos: dict[tuple[str | None, str | None, str], list[tuple[date | None, Requisito, str, str]]] = {}
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        sistema = _col_por_palabras(r, _SISTEMA_PALABRAS)
+        fecha_col = _col_por_palabras(r, _FECHA_RECURRENTE_PALABRAS)
+        if not (sistema and fecha_col and fecha_col[1]):
+            continue
+        grupos.setdefault((r.documento, r.tabla, sistema[1].strip()), []).append(
+            (_fecha(fecha_col[1]), r, fecha_col[0], fecha_col[1]),
+        )
+
+    out: list[Hallazgo] = []
+    parametro_cache: dict[str, Parametro | None] = {}
+
+    def parametro_de(cab: str) -> Parametro | None:
+        if cab not in parametro_cache:
+            parametro_cache[cab] = _parametro_evento_recurrente(cab, parametros)
+        return parametro_cache[cab]
+
+    for (documento, _tabla, sistema_val), filas in grupos.items():
+        filas.sort(key=lambda t: t[0] or date.min)
+
+        for (f1, _r1, _c1, _v1), (f2, r2, c2, v2) in zip(filas, filas[1:]):
+            if f1 is None or f2 is None:
+                continue
+            parametro = parametro_de(c2)
+            if parametro is None:
+                continue
+            dias = (f2 - f1).days
+            try:
+                cumple = comparar_parametro(dias, "dias", parametro)
+            except ValueError:
+                continue
+            if cumple:
+                continue
+            out.append(_hallazgo(
+                len(out) + 1, r2, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r2),
+                f"Transcurrieron {dias} días entre dos valores consecutivos de «{c2}» del sistema "
+                f"{sistema_val}; supera el máximo de {parametro.valor} {parametro.unidad} de {parametro.fuente}.",
+                f"{c2}: {v2}", "plazo_evento_recurrente",
+            ))
+
+        f_ult, r_ult, c_ult, v_ult = filas[-1]
+        doc = docs.get(documento)
+        corte = _fecha(doc.fecha) if doc else None
+        parametro = parametro_de(c_ult)
+        if corte is None or parametro is None:
+            continue
+        ubicacion_sistema = f"{r_ult.tabla}, {sistema_val}" if r_ult.tabla else r_ult.ubicacion
+        r_sintetico = r_ult.model_copy(update={"ubicacion": ubicacion_sistema})
+        if f_ult is None:
+            out.append(_hallazgo(
+                len(out) + 1, r_sintetico, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r_ult),
+                f"El sistema {sistema_val} no tiene ningún valor interpretable de «{c_ult}» ({v_ult}).",
+                f"{c_ult}: {v_ult}", "plazo_evento_recurrente",
+            ))
+            continue
+        dias = (corte - f_ult).days
+        if dias < 0:
+            continue
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r_ult),
+            f"Último valor de «{c_ult}» del sistema {sistema_val} el {v_ult}: han transcurrido {dias} días "
+            f"hasta la fecha de corte del registro ({doc.fecha}); supera el máximo de {parametro.valor} "
+            f"{parametro.unidad} de {parametro.fuente}.",
+            f"{c_ult}: {v_ult}", "plazo_evento_recurrente",
+        ))
+    return out
+
+
+_LIMITE_PALABRAS = {"limite"}
+_ESTADO_PALABRAS = {"estado"}
+_ESTADO_ACTIVOS = {"activa", "activo"}
+
+
+def limite_vencido_con_estado_activo(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Fila con una columna "Límite" — un plazo que el propio documento ya calcula, p. ej. REG-KEY
+
+    "Límite de rotación" (generación + periodicidad) — anterior a la fecha de corte, con una
+    columna "Estado" que sigue diciendo "Activa"/"Activo": no hace falta ningún `Parametro` de
+    STD-SEC-001 (el límite ya viene calculado), solo la fecha de corte del propio documento.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        if not (limite and limite[1] and estado and estado[1]):
+            continue
+        if _sin_acentos(estado[1].strip().lower()) not in _ESTADO_ACTIVOS:
+            continue
+        fecha_limite = _fecha(limite[1])
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if fecha_limite is None or corte is None or corte <= fecha_limite:
+            continue
+        dias = (corte - fecha_limite).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"{limite[0]}: {limite[1]}, {dias} días antes de la fecha de corte del registro "
+            f"({doc.fecha}), con «{estado[0]}: {estado[1]}».",
+            f"{limite[0]}: {limite[1]}", "limite_vencido_activo",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1059,6 +1230,8 @@ def aplicar(
     out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
     out += cruce_acceso_formacion(requisitos, parametros, documentos)
     out += cruce_version_lista_doc(requisitos, documentos)
+    out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
+    out += limite_vencido_con_estado_activo(requisitos, documentos)
     # valor_prosa_vs_estandar: desactivada, ver su docstring (mide 11 aciertos / 16 FP en el
     # corpus real). Se deja fuera de aplicar() pero se puede llamar directamente.
     if parametros:

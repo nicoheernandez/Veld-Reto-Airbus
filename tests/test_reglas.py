@@ -610,3 +610,157 @@ def test_cruce_version_lista_doc_cita_texto_real():
     for h in reglas.cruce_version_lista_doc([REF_STD_V2, REF_NO_LISTADO], [DOC_STD_V3_VIGENTE]):
         r = next(x for x in [REF_STD_V2, REF_NO_LISTADO] if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# Fixture ad hoc para REG-BKP/REG-KEY (fase B): filas reales de ejemplo, valores de prueba
+# distintos de los de STD-SEC-001 real (igual que el resto de PARAM_* de este archivo).
+PARAM_PRUEBA_RESTAURACION = Parametro(
+    clave="prueba_de_restauracion", valor=5, unidad="meses",
+    texto="Prueba de restauración: periodicidad máxima de prueba de 5 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_COPIA_OFFLINE = Parametro(
+    clave="cada_sistema_dispone_de_una_copia", valor=10, unidad="dias",
+    texto="Cada sistema dispone de una copia fuera de línea con una antigüedad máxima de prueba de 10 días.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.210", comparacion="max",
+)
+
+
+def _fila_bkp(id_, sistema, fecha):
+    return Requisito(
+        id=id_, texto=f"Sistema: {sistema} · Fecha de la prueba: {fecha} · Resultado: Satisfactoria · Acción correctiva: —",
+        canal="tabla", documento="REG-BKP-DEMO", ubicacion=f"Tabla 1, {sistema} ({fecha})", tabla="Tabla 1",
+        columnas={"Sistema": sistema, "Fecha de la prueba": fecha, "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+    )
+
+
+FILA_BKP_A1 = _fila_bkp("BKP-A1", "A", "2026-01-01")
+FILA_BKP_A2 = _fila_bkp("BKP-A2", "A", "2026-08-01")  # 212 días desde A1: supera el máximo de prueba (5 meses)
+FILA_BKP_B1 = _fila_bkp("BKP-B1", "B", "2026-01-01")  # única prueba de B: 272 días hasta el corte
+FILA_BKP_C1 = _fila_bkp("BKP-C1", "C", "2026-07-01")  # única prueba de C, reciente: sin defecto
+FILA_BKP_D1 = _fila_bkp("BKP-D1", "D", "—")  # D no tiene ninguna prueba interpretable
+DOC_BKP_DEMO = Documento(codigo="REG-BKP-DEMO", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro")
+FILAS_BKP_DEMO = [FILA_BKP_A1, FILA_BKP_A2, FILA_BKP_B1, FILA_BKP_C1, FILA_BKP_D1]
+
+
+def test_plazo_evento_recurrente_entre_consecutivos():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, A (2026-08-01)")
+    assert h.documento == "REG-BKP-DEMO"
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.220"
+    assert "212 días" in h.justificacion
+
+
+def test_plazo_evento_recurrente_antiguedad_frente_a_corte():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, B")
+    assert h.documento == "REG-BKP-DEMO"
+    assert h.tipo == "No cumple"
+    assert "272 días" in h.justificacion
+
+
+def test_plazo_evento_recurrente_sin_valor_interpretable():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, D")
+    assert h.tipo == "No cumple"
+    assert "interpretable" in h.justificacion
+
+
+def test_plazo_evento_recurrente_reciente_no_es_defecto():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    ubs = {h.ubicacion for h in hs}
+    assert "Tabla 1, C" not in ubs
+
+
+def test_plazo_evento_recurrente_sin_parametros_no_hace_nada():
+    assert reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [], [DOC_BKP_DEMO]) == []
+    assert reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO) == []
+
+
+def test_plazo_evento_recurrente_elige_el_parametro_por_concepto_no_por_coincidencia_de_hora():
+    """Falso positivo evitado: "Fecha de la prueba" comparte la palabra "prueba" con un parámetro
+
+    de reacción a un fallo puntual ("toda prueba o copia fallida tiene..., 24 horas"), no con el
+    de periodicidad. Se excluye explícitamente por tener "fallida" en la clave.
+    """
+    param_reaccion = Parametro(
+        clave="toda_prueba_o_copia_fallida_tiene", valor=24, unidad="horas",
+        texto="Toda prueba o copia fallida se corrige en un máximo de prueba de 24 horas.",
+        fuente="STD-SEC-001 (ficticio, test) §10", clausula="IS.I.OR.210", comparacion="max",
+    )
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [param_reaccion], [DOC_BKP_DEMO])
+    assert hs == []  # sin un parametro de periodicidad real, no se calcula nada (no el de 24h)
+
+
+def test_plazo_evento_recurrente_cita_texto_real():
+    for h in reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO]):
+        r = next(x for x in FILAS_BKP_DEMO if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# REG-BKP Tabla 3 (una copia fuera de línea por sistema, no una serie): mismo motor, cabecera "copia".
+FILA_BKP_COPIA_VIEJA = Requisito(
+    id="BKP-COPIA-MPS", texto="Sistema: MPS · Última copia fuera de línea: 2026-04-01 · Soporte: Cinta en caja fuerte",
+    canal="tabla", documento="REG-BKP-DEMO", ubicacion="Tabla 3, MPS", tabla="Tabla 3",
+    columnas={"Sistema": "MPS", "Última copia fuera de línea": "2026-04-01", "Soporte": "Cinta en caja fuerte"},
+)
+
+
+def test_plazo_evento_recurrente_una_sola_fecha_por_sistema_antiguedad():
+    """REG-BKP Tabla 3: un único valor de "Última copia fuera de línea" por sistema, sin serie que
+
+    comparar entre sí — solo la antigüedad frente al corte, con el parámetro de copias (no el de
+    pruebas de restauración: comparten "copia" en la clave, no "prueba").
+    """
+    hs = reglas.plazo_evento_recurrente_por_sistema([FILA_BKP_COPIA_VIEJA], [PARAM_COPIA_OFFLINE], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 3, MPS")
+    assert h.clausula == "IS.I.OR.210"
+    assert "182 días" in h.justificacion
+
+
+# REG-KEY (fase B): límite de rotación ya calculado por el propio documento.
+FILA_KEY_VENCIDA = Requisito(
+    id="KEY-001", texto="ID: KEY-001 · Sistema: OPC · Generación: 2024-05-02 · Límite de rotación: 2025-05-02 · Estado: Activa",
+    canal="tabla", documento="REG-KEY-DEMO", ubicacion="Tabla 1, KEY-001", tabla="Tabla 1",
+    columnas={"ID": "KEY-001", "Sistema": "OPC", "Generación": "2024-05-02", "Límite de rotación": "2025-05-02", "Estado": "Activa"},
+)
+FILA_KEY_RETIRADA = FILA_KEY_VENCIDA.model_copy(update={
+    "id": "KEY-002", "ubicacion": "Tabla 1, KEY-002",
+    "texto": "ID: KEY-002 · Sistema: OPC · Generación: 2022-05-02 · Límite de rotación: 2023-05-02 · Estado: Retirada",
+    "columnas": {"ID": "KEY-002", "Sistema": "OPC", "Generación": "2022-05-02", "Límite de rotación": "2023-05-02", "Estado": "Retirada"},
+})
+FILA_KEY_VIGENTE = FILA_KEY_VENCIDA.model_copy(update={
+    "id": "KEY-003", "ubicacion": "Tabla 1, KEY-003",
+    "texto": "ID: KEY-003 · Sistema: SLM · Generación: 2026-01-01 · Límite de rotación: 2027-01-01 · Estado: Activa",
+    "columnas": {"ID": "KEY-003", "Sistema": "SLM", "Generación": "2026-01-01", "Límite de rotación": "2027-01-01", "Estado": "Activa"},
+})
+DOC_KEY_DEMO = Documento(codigo="REG-KEY-DEMO", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro")
+
+
+def test_limite_vencido_con_estado_activo_detecta_clave_vencida_activa():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, KEY-001")
+    assert h.documento == "REG-KEY-DEMO"
+    assert h.tipo == "No cumple"
+    assert "2025-05-02" in h.justificacion and "Activa" in h.justificacion
+
+
+def test_limite_vencido_con_estado_activo_retirada_no_es_defecto():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_RETIRADA], [DOC_KEY_DEMO])
+    assert hs == []
+
+
+def test_limite_vencido_con_estado_activo_aun_vigente_no_es_defecto():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_VIGENTE], [DOC_KEY_DEMO])
+    assert hs == []
+
+
+def test_limite_vencido_con_estado_activo_sin_documentos_no_hace_nada():
+    assert reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA]) == []
+
+
+def test_limite_vencido_con_estado_activo_cita_texto_real():
+    for h in reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO]):
+        r = next(x for x in [FILA_KEY_VENCIDA] if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
