@@ -5,10 +5,17 @@ un `Hallazgo` con veredicto, justificación, cita literal y confianza. Si la
 recuperación es pobre, reformula la consulta y vuelve a buscar.
 
 Plan de la versión real:
+0. Filtro por defecto IS.I.OR: `config.filtro_busqueda()` → parte en (IS.I.OR, 2023/203).
+   Los 5 documentos del reto declaran Reg. 2023/203 / Part-IS.I.OR; IS.D.OR no se usa.
 1. Búsqueda híbrida + reordenación semántica en Azure AI Search (top-k cláusulas).
+   Consulta = texto del requisito + `clausula_declarada` como pista (no como verdad:
+   que el documento declare la cláusula equivocada es un defecto que hay que detectar).
 2. Si la mejor puntuación es baja → el LLM reformula la consulta (máx. 2 intentos).
 3. LLM con salida estructurada (`Hallazgo`): veredicto, justificación, citas literales,
-   confianza. Regla: sin evidencia → Revisar.
+   confianza. Regla: sin evidencia → Requiere revisión.
+   Las filas de tabla (`origen == "tabla"`) llevan la cabecera en el texto ('col: valor · …'):
+   el prompt debe juzgar valores vacíos o '—' (p. ej. riesgo Alto sin tratamiento, método N/A).
+   Los requisitos sin defecto deben salir **Cumple** (el jurado penaliza falsos positivos).
 4. En reevaluación (pedida por el crítico) recibe los argumentos del crítico.
 """
 
@@ -34,7 +41,7 @@ def reevaluar(hallazgo: Hallazgo, argumentos_critico: str, demo: bool = False) -
         nuevo.traza.append(f"auditor: reevaluado tras crítica ({argumentos_critico})")
         if nuevo.confianza < UMBRAL_CONFIANZA:
             nuevo.veredicto = Veredicto.REVISAR
-            nuevo.traza.append("auditor: confianza baja tras reevaluar → Revisar")
+            nuevo.traza.append("auditor: confianza baja tras reevaluar → Requiere revisión")
         return nuevo
     raise NotImplementedError("Reevaluación real: se implementa en el hackathon")
 

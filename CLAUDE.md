@@ -1,9 +1,16 @@
 # Reto Airbus · IndesIAhack 2026
 
-Auditoría automática de cumplimiento normativo: un documento técnico (requisitos con ID) se audita frente a la Part-IS de la EASA (ciberseguridad en aviación). Para cada requisito: veredicto **Cumple / No cumple / Revisar**, justificación, cita literal a la cláusula y detección de inconsistencias. Grafo de agentes en LangGraph + panel en Streamlit.
+Auditoría automática de cumplimiento normativo: **5 documentos** de una organización ficticia (SRS, política ISMS, procedimiento de incidentes, declaración de proveedor, registro de incidentes) se auditan frente a la **Part-IS.I.OR** de la EASA (Reg. 2023/203). Para cada requisito, fila de tabla o sección: veredicto **Cumple / No cumple / Requiere revisión**, justificación, cláusula IS.I.OR y detección de inconsistencias dentro de cada documento y entre documentos. Grafo de agentes en LangGraph + panel en Streamlit.
+
+## El dataset oficial (25/11)
+- Documentos en `.md`, `.docx` y `.pdf` + figuras `png`. Se usan desde `datos/documentos/` (ignorado por git): **nunca se suben al repo**.
+- Salida: una fila por requisito `requisito_id | veredicto | clausula | justificacion` (`salidas/entrega.json`, modelo `FilaSalida`).
+- Se puntúa P/R/F1 sobre 41 defectos plantados y **solo cuenta si la cláusula IS.I.OR es la correcta**; los falsos positivos penalizan (lo sano debe salir Cumple).
+- 20 de los 41 defectos están en tablas (15) o figuras (5): hace falta una fila de tabla = un requisito, y VLM para las figuras. Varios exigen cruzar documentos.
+- El `GOLD_SET` del jurado **no se usa ni se sube** (llegó por error). Medimos con nuestro gold de práctica: `evaluacion/gold_practica.json`.
 
 ## Cómo se puntúa (decide las prioridades)
-- 30 % detección (precisión, recall, F1 frente al gold) · objetivo F1 ≥ 0,90
+- 30 % detección (precisión, recall, F1 frente al gold; un acierto solo cuenta con la cláusula IS.I.OR correcta) · objetivo F1 ≥ 0,90
 - 20 % trazabilidad hallazgo → cláusula correcta + cobertura · objetivo ≥ 97 % bien enlazados
 - 15 % justificaciones citadas · 15 % diseño agéntico (LangGraph, reflexión, HITL) · 10 % panel · 10 % memoria
 - Cualquier cambio en prompts, búsqueda o agentes se mide con `python -m evaluacion.evaluar` antes de subirlo. Si baja el F1, no entra.
@@ -13,13 +20,15 @@ Auditoría automática de cumplimiento normativo: un documento técnico (requisi
 - Tests (rápidos, sin red): `python -m pytest -q`
 - Un test: `python -m pytest -q tests/test_contratos.py::test_nombre`
 - Grafo de principio a fin con datos de prueba: `python -m src.grafo --demo`
-- Evaluación: `python -m evaluacion.evaluar --pred salidas/hallazgos.json --gold datos/gold.json`
+- Grafo con los documentos reales: `python -m src.grafo datos/documentos/Doc_*.md`
+- Evaluación: `python -m evaluacion.evaluar --pred salidas/entrega.json --gold evaluacion/gold_practica.json`
 - Panel: `streamlit run app.py`
 
 ## Reglas del proyecto
 - `src/esquemas.py` es el contrato entre agentes (ver "Trabajo en paralelo"); si cambia, se actualizan `fixtures/` y los tests en el mismo merge request.
 - Los agentes se pasan objetos Pydantic, nunca texto libre. Toda salida del LLM se valida con su esquema.
-- Ningún veredicto Cumple/No cumple sin al menos una cita. Sin evidencia → Revisar.
+- Ningún veredicto Cumple/No cumple sin al menos una cita. Sin evidencia → Requiere revisión.
+- Normativa por defecto: IS.I.OR (`config.PARTE_POR_DEFECTO`, filtro `parte` en IS.I.OR / 2023/203). IS.D.OR no aplica a estos documentos.
 - La cita se verifica en código contra el texto real de la cláusula (`src/agentes/trazabilidad.py`), nunca se da por buena la del LLM.
 - Se cita la norma (IS.I.OR.xxx, IS.D.OR.xxx…) como fundamento; AMC y GM solo como apoyo, indicando el tipo.
 - Claves en `.env` (ver `.env.example`). Nunca en el código, en los logs ni en Teams.

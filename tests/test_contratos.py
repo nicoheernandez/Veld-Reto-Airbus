@@ -20,9 +20,9 @@ def test_sin_cita_no_hay_veredicto():
 
 
 def test_revisar_sin_cita_es_valido():
-    h = Hallazgo(id="H-X", tipo="cumplimiento", requisito_ids=["REQ-1"], veredicto="Revisar",
+    h = Hallazgo(id="H-X", tipo="cumplimiento", requisito_ids=["REQ-1"], veredicto="Requiere revisión",
                  justificacion="no se encontró cláusula aplicable", confianza=0.3)
-    assert h.veredicto == "Revisar"
+    assert h.veredicto == "Requiere revisión"
 
 
 def test_ids_de_requisitos_unicos():

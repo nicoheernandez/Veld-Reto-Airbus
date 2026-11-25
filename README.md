@@ -13,11 +13,23 @@ cp .env.example .env               # rellenar el miércoles con las claves del P
 
 python -m pytest -q                # todos los tests en verde
 python -m src.grafo --demo         # grafo de principio a fin con datos de ejemplo
-python -m evaluacion.evaluar       # F1 del demo frente al gold de ejemplo
+python -m evaluacion.evaluar --gold fixtures/gold_ejemplo.json   # F1 del demo frente al gold de ejemplo
 streamlit run app.py               # panel en http://localhost:8501
 ```
 
 Si todo eso funciona en tu portátil, estás listo para el miércoles.
+
+## Datos del reto (no se suben)
+
+Copia el paquete del dataset (Databricks `raw_vol/datos_reto`) a `datos/` (ignorado por git):
+
+```
+datos/documentos/Doc_1_…SRS….md  (… Doc_5, con sus .docx, .pdf y fig*.png)
+datos/normativa.json              (python -m src.normativa.cargar datos/<xml>)
+```
+
+Auditoría real: `python -m src.grafo datos/documentos/Doc_*.md` → `salidas/entrega.json` (formato oficial).
+El GOLD_SET del jurado no se usa: medimos con `evaluacion/gold_practica.json`.
 
 ## Qué hay ya y qué falta
 
@@ -28,7 +40,9 @@ Si todo eso funciona en tu portátil, estás listo para el miércoles.
 | Verificación de citas y cobertura | Hecho (código determinista) | `src/agentes/trazabilidad.py` |
 | Extractor, Auditor, Crítico reales (Azure) | Se programan en el hackathon | `src/agentes/*.py` (ver docstrings) |
 | Normativa: XML de la EASA → índice de Azure AI Search | Se programa en el hackathon | `src/normativa/` |
-| Evaluación contra el gold (F1, enlazado, lista de fallos) | Hecho; adaptar al formato real | `evaluacion/evaluar.py` |
+| Evaluación como el jurado (por requisito, exige cláusula IS.I.OR) | Hecho | `evaluacion/evaluar.py` |
+| Gold de práctica de los 5 documentos | Semilla (23 defectos); la completa el puesto 4 | `evaluacion/gold_practica.json` |
+| Entrega en formato oficial | Hecho | `salidas/entrega.json` (`src/informe`) |
 | Panel (totales, filtros, resaltado, citas, revisión, exportar) | Base hecha | `app.py` |
 | Memoria | Plantilla | `docs/memoria.md` |
 

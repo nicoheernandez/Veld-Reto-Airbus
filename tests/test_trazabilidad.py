@@ -23,3 +23,15 @@ def test_clausula_inexistente_no_se_verifica():
 def test_cobertura_detecta_normas_sin_citar():
     hallazgos = cargar_fixture("hallazgos_ejemplo", Hallazgo)
     assert cobertura(hallazgos, list(CLAUSULAS.values())) == ["IS.I.OR.200"]
+
+
+def test_cita_de_otra_part_no_se_verifica():
+    from src.agentes.trazabilidad import parte_correcta
+    from src.esquemas import Cita, Clausula
+
+    cl = {c.id: c for c in [
+        Clausula(id="IS.D.OR.245", titulo="t", texto="registros", tipo="norma", parte="IS.D.OR", fuente="f"),
+        Clausula(id="IS.I.OR.245", titulo="t", texto="registros", tipo="norma", parte="IS.I.OR", fuente="f"),
+    ]}
+    assert not parte_correcta(Cita(clausula_id="IS.D.OR.245", texto_literal="registros"), cl)
+    assert parte_correcta(Cita(clausula_id="IS.I.OR.245", texto_literal="registros"), cl)

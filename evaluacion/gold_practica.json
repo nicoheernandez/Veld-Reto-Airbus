@@ -1,0 +1,300 @@
+[
+  {
+    "requisito_id": "SEC-REQ-011",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.210",
+    "justificacion": "Permite usuario y contraseña en mantenimiento remoto; contradice SEC-REQ-010 (MFA en todo acceso remoto).",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-014",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.210",
+    "justificacion": "'Resiliente frente a ciberataques' no es verificable y no tiene método de verificación.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-021",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.210",
+    "justificacion": "Exime de revisar accesos si hay RBAC; contradice SEC-REQ-020 (revisión cada 6 meses).",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-025",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "Retención de 30 días incoherente con la política (24 meses).",
+    "origen": "texto",
+    "entre_documentos": [
+      "ISMS-POL-NIMBUS §11"
+    ]
+  },
+  {
+    "requisito_id": "SEC-REQ-031",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.220",
+    "justificacion": "Remite a SEC-REQ-099, que no existe.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-037",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.240",
+    "justificacion": "Concienciación del personal: declara IS.I.OR.255 (cambios) en vez de IS.I.OR.240.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-053",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "Fila de la Tabla 2: registro para auditoría declarado con IS.I.OR.200 en vez de IS.I.OR.245.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "RSK-03",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.210",
+    "justificacion": "Riesgo Alto sin tratamiento ni requisito asociado (Tabla 4).",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §5",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.205",
+    "justificacion": "Revisión de la evaluación de riesgos cada 3 años: insuficiente frente a revisión periódica y tras cambios.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §9",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Externalizar transfiriendo la responsabilidad: la organización sigue siendo responsable.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §13",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.255",
+    "justificacion": "Los cambios se evalúan después de implantarlos; deben evaluarse antes.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §3 Tabla 1 Aprobación de la política de seguridad",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.200",
+    "justificacion": "La dirección no aprueba la política (—); el RSI la aprueba.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §8 Tabla 3 Alta",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "Severidad alta sin plazo de notificación externa (—).",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "ISMS-POL-NIMBUS §11 Tabla 4 Registros de incidentes",
+    "documento": "ISMS-POL-NIMBUS",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "6 meses, incoherente con los 24 meses del propio §11.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "PR-SEC-012 §6",
+    "documento": "PR-SEC-012",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "La notificación a la autoridad queda a criterio del RSI caso por caso.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "PR-SEC-012 §8",
+    "documento": "PR-SEC-012",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "Los incidentes de severidad baja no se registran.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "PR-SEC-012 §3 Tabla 1 Operador de turno",
+    "documento": "PR-SEC-012",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.220",
+    "justificacion": "Lidera la respuesta; la RACI de la política asigna R a propietarios y A al RSI.",
+    "origen": "tabla",
+    "entre_documentos": [
+      "ISMS-POL-NIMBUS §3 Tabla 1 Gestión de incidentes"
+    ]
+  },
+  {
+    "requisito_id": "P-03",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Notifica incidentes solo a petición de NIMBUS.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "P-04",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "No permite auditar ni supervisar las actividades contratadas.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "P-05",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Subcontrata a terceros sin notificación previa.",
+    "origen": "tabla",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "P-06",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "Conserva registros 3 meses, por debajo de la política (24 meses).",
+    "origen": "tabla",
+    "entre_documentos": [
+      "ISMS-POL-NIMBUS §11"
+    ]
+  },
+  {
+    "requisito_id": "INC-2026-003",
+    "documento": "LOG-INC-2026",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "Incidente de severidad alta no notificado a la autoridad.",
+    "origen": "tabla",
+    "entre_documentos": [
+      "ISMS-POL-NIMBUS §8 Tabla 3 Alta"
+    ]
+  },
+  {
+    "requisito_id": "INC-2026-004",
+    "documento": "LOG-INC-2026",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "Severidad media notificada a los 7 días; la política exige 72 h.",
+    "origen": "tabla",
+    "entre_documentos": [
+      "ISMS-POL-NIMBUS §8 Tabla 3 Media"
+    ]
+  },
+  {
+    "requisito_id": "SEC-REQ-001",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.200",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-010",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.210",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-024",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.245",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-034",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "SEC-REQ-036",
+    "documento": "SRS-SEC-NIMBUS-GCS",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.240",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "P-01",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "P-07",
+    "documento": "SUP-SEC-ACME",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.235",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "INC-2026-002",
+    "documento": "LOG-INC-2026",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  },
+  {
+    "requisito_id": "INC-2026-007",
+    "documento": "LOG-INC-2026",
+    "veredicto": "Cumple",
+    "clausula": "IS.I.OR.230",
+    "justificacion": "Sin defecto aparente.",
+    "origen": "texto",
+    "entre_documentos": []
+  }
+]

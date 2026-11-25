@@ -33,13 +33,13 @@ cuenta = pd.Series([h.veredicto.value for h in informe.hallazgos]).value_counts(
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Cumple", int(cuenta.get("Cumple", 0)))
 c2.metric("No cumple", int(cuenta.get("No cumple", 0)))
-c3.metric("Revisar", int(cuenta.get("Revisar", 0)))
+c3.metric("Requiere revisión", int(cuenta.get("Requiere revisión", 0)))
 c4.metric("Cláusulas sin cubrir", len(informe.clausulas_sin_cubrir))
 
 # Filtros
 reglas = sorted({c.clausula_id for h in informe.hallazgos for c in h.citas})
 f1, f2, f3 = st.columns(3)
-estados = f1.multiselect("Veredicto", ["Cumple", "No cumple", "Revisar"], default=["No cumple", "Revisar"])
+estados = f1.multiselect("Veredicto", ["Cumple", "No cumple", "Requiere revisión"], default=["No cumple", "Requiere revisión"])
 tipos = f2.multiselect("Tipo", sorted({h.tipo.value for h in informe.hallazgos}))
 regla = f3.selectbox("Regla", ["Todas"] + reglas)
 

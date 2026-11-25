@@ -5,6 +5,9 @@ está de verdad en esa cláusula, y calcula qué cláusulas de la norma no cubre
 ningún requisito (cobertura).
 
 La verificación de citas es código determinista: no se fía del LLM.
+Además, una cita solo vale si la cláusula es de la Part que aplica al documento
+(por defecto IS.I.OR: parte en IS.I.OR o 2023/203). Citar IS.D.OR en una auditoría
+IS.I.OR no puntúa: el jurado solo cuenta la cláusula IS.I.OR correcta.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import re
 import unicodedata
 
 from src.agentes.comun import cargar_fixture
+from src.config import PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import Cita, Clausula, Hallazgo, TipoClausula, Veredicto
 
 
@@ -29,6 +33,12 @@ def verificar_cita(cita: Cita, clausulas: dict[str, Clausula]) -> bool:
     return _normalizar(cita.texto_literal) in _normalizar(clausula.texto)
 
 
+def parte_correcta(cita: Cita, clausulas: dict[str, Clausula], parte: str = PARTE_POR_DEFECTO) -> bool:
+    """True si la cláusula citada pertenece a la Part del documento (o no tiene `parte` anotada)."""
+    clausula = clausulas.get(cita.clausula_id)
+    return clausula is not None and (clausula.parte is None or clausula.parte in PARTES_FILTRO[parte])
+
+
 def cobertura(hallazgos: list[Hallazgo], clausulas: list[Clausula]) -> list[str]:
     """IDs de normas (no AMC/GM) que no cita ningún hallazgo."""
     citadas = {c.clausula_id for h in hallazgos for c in h.citas}
@@ -39,14 +49,15 @@ def cobertura(hallazgos: list[Hallazgo], clausulas: list[Clausula]) -> list[str]
 def nodo(estado: dict) -> dict:
     clausulas = estado.get("clausulas") or cargar_fixture("clausulas_ejemplo", Clausula)
     indice = {c.id: c for c in clausulas}
+    parte = estado.get("parte") or PARTE_POR_DEFECTO
     hallazgos = []
     for h in estado["hallazgos"]:
         h = h.model_copy(deep=True)
         for cita in h.citas:
-            cita.verificada = verificar_cita(cita, indice)
+            cita.verificada = verificar_cita(cita, indice) and parte_correcta(cita, indice, parte)
         if h.citas and not any(c.verificada for c in h.citas) and h.veredicto != Veredicto.REVISAR:
             h.veredicto = Veredicto.REVISAR
-            h.traza.append("trazabilidad: ninguna cita verificada → Revisar")
+            h.traza.append("trazabilidad: ninguna cita verificada → Requiere revisión")
         else:
             h.traza.append("trazabilidad: citas verificadas")
         hallazgos.append(h)

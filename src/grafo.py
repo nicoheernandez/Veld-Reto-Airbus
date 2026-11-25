@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from src.agentes import auditor, critico, extractor, trazabilidad
+from src.config import PARTE_POR_DEFECTO
 from src.esquemas import Clausula, Hallazgo, Requisito
 from src.informe import generar
 
@@ -26,7 +27,9 @@ class Estado(TypedDict, total=False):
     # Configuración
     demo: bool
     auto_aprobar: bool
-    documento: str | None
+    documento: str | None  # un documento (compatibilidad)
+    documentos: list[str]  # los 5 documentos del reto se auditan juntos (cruce entre documentos)
+    parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
     # Datos
     requisitos: list[Requisito]
     clausulas: list[Clausula]
@@ -100,10 +103,14 @@ def construir():
     return g.compile(checkpointer=InMemorySaver())
 
 
-def ejecutar(documento: str | None = None, demo: bool = False, auto_aprobar: bool = False) -> tuple[dict, dict]:
+def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
+             parte: str = PARTE_POR_DEFECTO) -> tuple[dict, dict]:
+    if isinstance(documentos, str):
+        documentos = [documentos]
     grafo = construir()
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    estado = grafo.invoke({"documento": documento, "demo": demo, "auto_aprobar": auto_aprobar}, config)
+    entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "auto_aprobar": auto_aprobar}
+    estado = grafo.invoke(entrada, config)
     return estado, config
 
 
@@ -113,11 +120,12 @@ def reanudar(grafo, config: dict, decisiones: dict) -> dict:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Auditoría de cumplimiento")
-    p.add_argument("documento", nargs="?", help="Ruta del documento a auditar")
+    p.add_argument("documentos", nargs="*", help="Rutas de los documentos a auditar (p. ej. datos/documentos/Doc_*.md)")
     p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure y aprobar todo")
+    p.add_argument("--parte", default=PARTE_POR_DEFECTO, help="Part aplicable (IS.I.OR por defecto)")
     args = p.parse_args()
-    final, _ = ejecutar(args.documento, demo=args.demo, auto_aprobar=args.demo)
+    final, _ = ejecutar(args.documentos, demo=args.demo, auto_aprobar=args.demo, parte=args.parte)
     resumen = final["informe"]["resumen"]
     print(f"Requisitos: {len(final['requisitos'])} · Hallazgos: {len(final['hallazgos'])} · {resumen}")
     print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
-    print(f"Informe: {final['informe']['html']}")
+    print(f"Informe: {final['informe']['html']} · Entrega (formato oficial): {final['informe']['entrega']}")

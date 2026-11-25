@@ -9,3 +9,4 @@ paths:
 - Cada agente mantiene su modo demo (`estado["demo"]`) funcionando con `fixtures/`: los tests dependen de él.
 - Añade a `hallazgo.traza` una línea por decisión relevante: el panel la enseña como transparencia.
 - Clientes de Azure solo a través de `src/config.py`.
+- "Revisar" en estas reglas = `Veredicto.REVISAR`, cuyo texto es "Requiere revisión" (formato oficial, 25/11).

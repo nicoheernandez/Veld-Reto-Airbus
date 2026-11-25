@@ -5,7 +5,12 @@
     "tipo": "organizativo",
     "seccion": "3.1",
     "pagina": 4,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": null,
+    "referencias": []
   },
   {
     "id": "REQ-021",
@@ -13,7 +18,12 @@
     "tipo": "seguridad",
     "seccion": "3.2",
     "pagina": 5,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": "IS.I.OR.245",
+    "referencias": []
   },
   {
     "id": "REQ-032",
@@ -21,7 +31,12 @@
     "tipo": "proceso",
     "seccion": "3.3",
     "pagina": 6,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": null,
+    "referencias": []
   },
   {
     "id": "REQ-047",
@@ -29,7 +44,12 @@
     "tipo": "proceso",
     "seccion": "4.1",
     "pagina": 8,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": null,
+    "referencias": []
   },
   {
     "id": "REQ-052",
@@ -37,7 +57,12 @@
     "tipo": "proceso",
     "seccion": "4.3",
     "pagina": 9,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": null,
+    "referencias": []
   },
   {
     "id": "REQ-060",
@@ -45,6 +70,37 @@
     "tipo": "seguridad",
     "seccion": "5.1",
     "pagina": 11,
-    "figuras": []
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "texto",
+    "tabla": null,
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "REQ-070",
+    "texto": "Requisito: Los registros de acceso se conservarán 30 días · Tipo: Registros · Cláusula: IS.I.OR.200",
+    "tipo": "seguridad",
+    "seccion": "5.12",
+    "pagina": 12,
+    "figuras": [],
+    "documento": "SRS-EJEMPLO",
+    "origen": "tabla",
+    "tabla": "Tabla 2",
+    "clausula_declarada": "IS.I.OR.200",
+    "referencias": []
+  },
+  {
+    "id": "POL-EJEMPLO §8 Tabla 3 Media",
+    "texto": "Severidad: Media · Plazo de respuesta: 24 h · Plazo de notificación externa: 48 h",
+    "tipo": "proceso",
+    "seccion": "8",
+    "pagina": 3,
+    "figuras": [],
+    "documento": "POL-EJEMPLO",
+    "origen": "tabla",
+    "tabla": "Tabla 3",
+    "clausula_declarada": "IS.I.OR.220",
+    "referencias": []
   }
 ]
