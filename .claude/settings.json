@@ -14,14 +14,20 @@
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
-      "Read(./secrets/**)"
+      "Read(./secrets/**)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)"
     ]
   },
   "hooks": {
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "python -m pytest -q -x 1>&2 || exit 2" }
+          {
+            "type": "command",
+            "command": "python -m pytest -q -x 1>&2 || exit 2"
+          }
         ]
       }
     ]

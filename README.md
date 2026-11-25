@@ -11,7 +11,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env               # rellenar el miércoles con las claves del PDF de accesos
 
-python -m pytest -q                # 11 tests en verde
+python -m pytest -q                # todos los tests en verde
 python -m src.grafo --demo         # grafo de principio a fin con datos de ejemplo
 python -m evaluacion.evaluar       # F1 del demo frente al gold de ejemplo
 streamlit run app.py               # panel en http://localhost:8501
@@ -36,7 +36,7 @@ Los datos de `fixtures/` son de ejemplo: el texto de las cláusulas **no es la n
 
 ## Cómo trabajamos
 
-- `CLAUDE.md`: contexto común que carga Claude Code. Reglas por carpeta en `.claude/rules/`.
+- `CLAUDE.md`: contexto común que carga Claude Code. Cada uno crea su `CLAUDE.local.md` con su puesto (ver `docs/puestos/README.md`). Reglas por carpeta en `.claude/rules/`.
 - Skills del equipo: `/empezar <issue>`, `/terminar`, `/evaluar`, `/integrar`. Agente `revisor` para revisar antes del merge.
 - Antes de terminar un turno, Claude Code ejecuta los tests (hook en `.claude/settings.json`) y no puede leer `.env`.
 - Dueños de cada carpeta: `docs/equipo.md`. Decisiones: `docs/decisiones.md`. Estado de cada módulo: su `NOTAS.md`.

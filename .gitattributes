@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Todos añaden líneas al final: se juntan sin conflicto
+docs/decisiones.md merge=union
