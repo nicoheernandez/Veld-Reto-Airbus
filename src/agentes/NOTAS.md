@@ -2,40 +2,58 @@
 
 ## Hecho
 - Esqueleto con modo demo (fixtures/).
-- Extractor (puesto 1), `python -m src.agentes.extractor datos/corpus` → `salidas/extraccion/{documentos,requisitos,parametros,clausulas_estandar,lista_doc}.json`:
+- Extractor (puesto 1), `python -m src.agentes.extractor datos/corpus` → `salidas/extraccion/{documentos,requisitos,parametros,clausulas_estandar,lista_doc,avisos}.json` y `figuras/`:
   1. cabecera → `Documento`; 2. prosa → un `Requisito` por ID ('C2L-SEC-025 (§6.4)') y uno por apartado ('§6.4', 'Capítulo 6 (§6)');
   3. tablas → un `Requisito` por fila (con `columnas`) y uno por tabla, unidas entre páginas; 4. estándar vigente → `Parametro`
-  y `Clausula` (tipo estandar) por apartado; LISTA-DOC → `Documento.vigente`.
-- Diagnóstico de cobertura contra la clave (mismo emparejamiento que `puntuar.py`): `python -m src.agentes.diagnostico_extraccion --sin-nucleo`.
+  y `Clausula` (tipo estandar) por apartado; LISTA-DOC → `Documento.vigente`; 5. OCR de escaneados; 6. figuras; 7. caché.
+- Requisito de prosa (lo que usa el puesto 2): `id` tal cual (los duplicados salen dos veces), `documento` = código de la
+  portada, `ubicacion` 'ID (§n.m)', `texto` literal en una línea con la cola «Tipo · cláusula · Verif.», `seccion` = línea
+  del título del apartado ('6.4 Identidad y control de accesos (IS.I.OR.210)'), `clausula_declarada` = la de la cola o, si
+  no trae, la del título; `canal`, `pagina`, `referencias`. En tablas y figuras `seccion` sigue siendo el número ('6.4').
+- **OCR encendido** (`OCR_ACTIVO`, se apaga con `EXTRACTOR_OCR=0`): Document Intelligence 'prebuilt-layout' en 4 hilos,
+  reintentos ante 429, plan B de visión por documento o por página, caché en `cache/ocr/` y `cache/vision/`. Sin claves,
+  401/404 o servicio caído: aviso y se sigue sin OCR (tras 3 fallos seguidos se deja de llamar al servicio).
+- Diagnóstico (mismo emparejamiento que `puntuar.py`, con el motivo de cada ubicación que falta):
+  `python -m src.agentes.diagnostico_extraccion --sin-nucleo`. Hoy **171/171 sin núcleo** y 211/211 con núcleo (las 2
+  restantes no tienen clave reconocible: solo un agente).
+- Test de no regresión contra `tests/umbral_cobertura.json`, opcional: `COBERTURA=1 python -m pytest -q -k cobertura`.
+- `nodo` devuelve `requisitos` y solo los `avisos` nuevos (el `Estado` los acumula con operator.add).
 
-- Caché por hash del PDF (`cache/extraccion/<sha256>-<versión del código>.json`): 75 PDF en ~90 s en frío y ~4 s en
-  caliente. Lectura en serie (`PARALELO_PROCESOS = False`).
-- `nodo` devuelve `requisitos` y `avisos` (list[str]); también en `salidas/extraccion/avisos.json`. Ojo: `Estado` de
-  `src/grafo.py` aún no tiene `avisos` y LangGraph la descarta en silencio (pedido al puesto 5).
+## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
+- 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**. Con caché caliente: ~4 s. Diagnóstico: ~18 s.
+- Por fases: OCR de los 13 escaneados (50 páginas) 79 s en serie / 40 s con 4 hilos; lectura local de los 75 PDF
+  ~90–175 s según la sesión. Perfil sin caché: `find_tables` (make_chars/make_edges) ~40 %, modelo ONNX de layout en las
+  16 páginas del núcleo ~30 %, `get_textpage` ~13 %; `es_escaneado` era el 4 % y ya está cacheado.
+- PDF más lentos (sin caché): Doc_1 núcleo 20 s (incluye ~10 s de cargar el modelo ONNX), Doc_5 núcleo 9 s, Doc_4 núcleo
+  8 s, REG-CAM-2026 6 s, Doc_2 núcleo 5 s, SRS-SEC-C2L 5 s, REG-VUL-2026 5 s, Doc_3 núcleo 5 s, REG-ACC-2026 5 s.
+- El OCR ya va en un hilo en segundo plano mientras se leen los PDF de texto (candado `PYMUPDF`: PyMuPDF no admite
+  hilos). **Sin medir en frío**: la medición se paró a propósito porque 2 min 49 s sobra para los 45 min del jueves.
 
 ## Pendiente
 - Ver docstrings de cada archivo: plan de la versión real.
-- **OCR de escaneados (siguiente MR)**: código hecho (Document Intelligence 'prebuilt-layout' con hilos, reintentos 429 y
-  plan B de visión) pero **apagado** (`OCR_ACTIVO = False`) hasta tener sus tests y el diagnóstico. Probado contra el
-  servicio real: 13 escaneados / 50 páginas, 79 s en serie y 40 s con 4 hilos, sin errores.
+- Rendimiento (si hiciera falta): medir en frío el solape del OCR; `find_tables` solo en páginas con pie «Tabla N.» o
+  con rejilla; cargar el modelo ONNX una vez fuera del primer documento.
 
 ## Decisiones
 - Extractor · `Documento.fecha` es la **fecha de corte** cuando el documento la declara («Fecha de corte del registro: …»);
   si no, la de la versión actual en el historial, la de aprobación, la de emisión, el fin del periodo o (solo registros)
   la última entrada. `None` solo si no hay ninguna.
+- Extractor · serie + caché por defecto, Azure en hilos; DI con plan B de visión; código del nombre del archivo solo en
+  escaneados ilegibles (ver `docs/decisiones.md`).
 
 ## Gotchas
 - Lectura: una sola extracción de caracteres por página (`IndicePagina`); `get_text(clip=…)` por celda creaba una página de
-  texto cada vez y era el 70 % del tiempo. `find_tables` solo en páginas con trazos dibujados. 75 PDF ≈ 70 s.
+  texto cada vez y era el 70 % del tiempo. `find_tables` solo en páginas con trazos dibujados.
 - Tablas sin bordes (LibreOffice): las filas se reconstruyen por separación vertical (interlineado ≈ 1,17 × letra; entre filas
   hay relleno de celda). Palabras cortadas sin guion ('Descripció' + 'n') se unen solo si el PDF deja espacio al final
   de los renglones normales (`espacio_al_final`).
-- **PyMuPDF fijado a `pymupdf==2.1`.** `find_tables()` usa el modelo de layout de `pymupdf_layout` (ONNX, ~1,5 s/página)
-  si el paquete está instalado. El extractor lo apaga con el interruptor interno `pymupdf._layout_enabled = False`
-  (el público es `pymupdf4llm.use_layout(False)`, que no está en requirements) y solo lo enciende en los documentos
-  cuyas tablas no tienen bordes (ninguna tabla por líneas y hay pies «Tabla N.»): en el corpus, los 5 del núcleo
-  (PDF de LibreOffice). Si se actualiza PyMuPDF, comprobar que el atributo sigue existiendo (`tests/test_extractor.py`).
-- `pymupdf_layout` no está en `requirements.txt` (está instalado en el venv del puesto 1). Sin él, las tablas sin bordes
-  necesitan otra vía (estrategia `text`): ver el paso 3 del extractor.
+- **PyMuPDF fijado a `pymupdf==2.1` y `pymupdf_layout==2.1`** (este trae `pymupdf4llm` y `onnxruntime`). `find_tables()`
+  usa el modelo de layout (ONNX, ~1,5 s/página) si el paquete está instalado. El extractor lo apaga con el interruptor
+  interno `pymupdf._layout_enabled = False` y solo lo enciende en los documentos cuyas tablas no tienen bordes (ninguna
+  tabla por líneas y hay pies «Tabla N.»): en el corpus, los 5 del núcleo. Sin el paquete esas tablas se pierden. Si se
+  actualiza PyMuPDF, comprobar que el atributo sigue existiendo (`tests/test_extractor.py`).
 - `find_tables().extract()` desordena caracteres en los PDF de LibreOffice ('30\n.' por '3.0'): el texto de cada celda
-  se lee con `page.get_text(clip=bbox)`.
+  se lee del índice de caracteres por su caja.
+- OCR: el valor de «Documento» puede traer pegado un sello que hay debajo ('SUP-SEC-AER NIMBUS AEROSPACE REGISTRO…') y el
+  OCR confunde '-' con ':' o '.': `codigo_portada` prueba renglón a renglón y corrige separadores solo en escaneados.
+- Git Bash: los heredoc de Python con `\\n` llegan como salto de línea real; mejor escribir el script a un archivo.
