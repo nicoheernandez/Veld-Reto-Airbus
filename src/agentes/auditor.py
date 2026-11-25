@@ -268,9 +268,30 @@ def _texto_parametros(parametros: list[Parametro]) -> str:
     return "\n".join(f"- [{p.fuente}] {p.texto}" for p in parametros) or "(no disponibles)"
 
 
-def mensaje_sistema(normas: list[Clausula], parametros: list[Parametro]) -> str:
+def mensaje_sistema(normas: list[Clausula], parametros: list[Parametro], estandar: list[Clausula] | None = None) -> str:
+    """Prefijo fijo de cada llamada. El estándar va por apartados si llegan (`estandar`: texto completo, con las filas
+    no numéricas); si no, la lista de `parametros`."""
+    std = _texto_normas(estandar) if estandar else _texto_parametros(parametros)
     return (f"{PROMPT_SISTEMA}\n## Part-IS (IS.I.OR)\n\n{_texto_normas(normas)}\n\n"
-            f"## STD-SEC-001 (estándar corporativo vigente)\n\n{_texto_parametros(parametros)}\n")
+            f"## STD-SEC-001 (estándar corporativo vigente)\n\n{std}\n")
+
+
+def _normalizar(texto: str) -> str:
+    return re.sub(r"\s+", " ", texto).strip(" .,;:«»\"").lower()
+
+
+def _cita_estandar(cita: str, parametros: list[Parametro], estandar: list[Clausula]) -> tuple[str, TipoClausula] | None:
+    """(id, tipo) del apartado del estándar o del parámetro que contiene literalmente la cita; None si no está."""
+    literal = _normalizar(cita)
+    if not literal:
+        return None
+    for c in estandar:
+        if literal in _normalizar(c.texto):
+            return c.id, TipoClausula.ESTANDAR
+    for p in parametros:
+        if literal in _normalizar(p.texto):
+            return p.fuente, TipoClausula.ESTANDAR
+    return None
 
 
 def _tipo_documento(codigo: str, documentos: dict[str, Documento]) -> str:
@@ -300,7 +321,7 @@ def _requisitos_citados(ubicacion: str, candidatos: list[Requisito]) -> list[Req
 
 
 def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], parametros: list[Parametro],
-                puntos: set[str], par: bool) -> Hallazgo | None:
+                puntos: set[str], par: bool, estandar: list[Clausula] | None = None) -> Hallazgo | None:
     citados = _requisitos_citados(d.ubicacion, candidatos)
     if par:
         citados = citados[:2]
@@ -322,9 +343,9 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
         citas.append(Cita(clausula_id=f"{documento} {citados[1].id}", texto_literal=d.cita_norma,
                           tipo=TipoClausula.DOCUMENTO))
     else:
-        std = next((p for p in parametros if d.cita_norma.strip() and d.cita_norma.strip() in p.texto), None)
-        citas.append(Cita(clausula_id=std.fuente if std else (clausula or d.clausula), texto_literal=d.cita_norma,
-                          tipo=TipoClausula.ESTANDAR if std else TipoClausula.NORMA))
+        std = _cita_estandar(d.cita_norma, parametros, estandar or [])
+        clausula_id, tipo = std or (clausula or d.clausula, TipoClausula.NORMA)
+        citas.append(Cita(clausula_id=clausula_id, texto_literal=d.cita_norma, tipo=tipo))
     confianza = min(max(d.confianza, 0.0), 1.0)
     veredicto = Veredicto.NO_CUMPLE
     if clausula is None:
@@ -360,19 +381,32 @@ def un_defecto_por_requisito(hallazgos: list[Hallazgo]) -> list[Hallazgo]:
     return [h for _, h in sorted(elegidos, key=lambda x: x[0])]
 
 
+def _es_apartado(r: Requisito) -> bool:
+    """Unidad de prosa sin ID propio: el extractor la nombra por su apartado ('§1.1', 'Capítulo 6')."""
+    return r.id.startswith("§") or r.id.lower().startswith("cap")
+
+
 def _lotes(requisitos: list[Requisito]) -> dict[str, list[list[Requisito]]]:
+    """Prosa por documento en lotes de `TAM_LOTE`. Si el documento tiene requisitos con ID, solo se juzgan esos: sus
+    apartados sueltos (introducción, definiciones…) son contexto, no obligaciones, y emparejarlos da contradicciones
+    falsas. Los documentos sin IDs se juzgan por apartado."""
     por_doc: dict[str, list[Requisito]] = defaultdict(list)
     for r in requisitos:
         if r.canal == "prosa":
             por_doc[r.documento or "SIN-DOCUMENTO"].append(r)
+    for doc, rs in por_doc.items():
+        con_id = [r for r in rs if not _es_apartado(r)]
+        por_doc[doc] = con_id or rs
     return {doc: [rs[i:i + TAM_LOTE] for i in range(0, len(rs), TAM_LOTE)] for doc, rs in por_doc.items()}
 
 
 def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
-            documentos: list[Documento] | None = None, demo: bool = False, *,
+            documentos: list[Documento] | None = None, demo: bool = False, *, estandar: list[Clausula] | None = None,
             normas: list[Clausula] | None = None, cache: Path | None = RUTA_CACHE) -> list[Hallazgo]:
     """Hallazgos del LLM sobre los requisitos de prosa (No cumple e Inconsistencia entre pares).
 
+    `estandar`: apartados de STD-SEC-001 (`Clausula` tipo estandar, del extractor). Si llegan, van al prompt en lugar
+    de `parametros` y las citas del estándar apuntan a su apartado, así trazabilidad puede verificarlas.
     `normas` y `cache` existen para los tests; por defecto, `normas_isior()` y `datos/cache/auditor/`.
     """
     if demo:
@@ -382,7 +416,8 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
     parametros = parametros or []
     docs = {d.codigo: d for d in documentos or []}
     puntos = {c.id for c in normas}
-    sistema = mensaje_sistema(normas, parametros)
+    estandar = [c for c in estandar or [] if c.tipo == TipoClausula.ESTANDAR]
+    sistema = mensaje_sistema(normas, parametros, estandar)
     sistema_pares = PROMPT_CONTRADICCIONES.format(puntos="\n".join(f"- {c.id}: {c.titulo}" for c in normas))
 
     tareas = []  # (documento, candidatos, mensajes, par)
@@ -402,7 +437,7 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
     mejores: dict[tuple[str, str], Hallazgo] = {}
     for (doc, candidatos, _, par), resp in zip(tareas, respuestas):
         for d in resp.defectos if resp else []:
-            h = _a_hallazgo(d, doc, candidatos, parametros, puntos, par)
+            h = _a_hallazgo(d, doc, candidatos, parametros, puntos, par, estandar)
             if h is None:
                 continue
             clave = (doc, h.ubicacion)
@@ -437,8 +472,9 @@ def nodo(estado: dict) -> dict:
             for h in estado["hallazgos"]
         ]
         return {"hallazgos": hallazgos, "reevaluar": [], "trazabilidad_hecha": False, "critica_hecha": False}
+    estandar = [c for c in estado.get("clausulas") or [] if c.tipo == TipoClausula.ESTANDAR]
     hallazgos = auditar(estado["requisitos"], parametros=estado.get("parametros"),
-                        documentos=estado.get("documentos_info"), demo=demo)
+                        documentos=estado.get("documentos_info"), demo=demo, estandar=estandar or None)
     for h in hallazgos:
         h.traza.append("auditor: veredicto inicial")
     return {"hallazgos": hallazgos, "auditor_hecho": True}

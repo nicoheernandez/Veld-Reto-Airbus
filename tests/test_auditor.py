@@ -173,13 +173,14 @@ def test_nodo_pasa_parametros_y_documentos_del_estado(monkeypatch):
     recibido = {}
 
     def espia(requisitos, parametros=None, documentos=None, demo=False, **kw):
-        recibido.update(requisitos=requisitos, parametros=parametros, documentos=documentos, demo=demo)
+        recibido.update(requisitos=requisitos, parametros=parametros, documentos=documentos, demo=demo, **kw)
         return []
 
     monkeypatch.setattr(auditor, "auditar", espia)
     reqs = [_req(1)]
     res = auditor.nodo({"requisitos": reqs, "parametros": PARAMETROS, "documentos_info": DOCUMENTOS})
-    assert recibido == {"requisitos": reqs, "parametros": PARAMETROS, "documentos": DOCUMENTOS, "demo": False}
+    assert recibido == {"requisitos": reqs, "parametros": PARAMETROS, "documentos": DOCUMENTOS, "demo": False,
+                        "estandar": None}
     assert res == {"hallazgos": [], "auditor_hecho": True}
 
 
@@ -202,3 +203,37 @@ def test_nodo_real_con_none_funciona(llm, monkeypatch):
     assert h.ubicacion == "DEM-SEC-001 (§6.1)" and "auditor: veredicto inicial" in h.traza
     assert "(no disponibles)" in falso.llamadas[0][0]["content"]  # sin STD
     assert "desconocido" in falso.llamadas[0][1]["content"]  # sin documentos_info
+
+
+# ---------------------------------------------------------------- STD por apartados (Clausula tipo estandar)
+
+STD = [c for c in cargar_fixture("clausulas_ejemplo", Clausula) if c.tipo.value == "estandar"]
+
+
+def test_nodo_pasa_solo_los_apartados_del_estandar(monkeypatch):
+    recibido = {}
+    monkeypatch.setattr(auditor, "auditar", lambda r, **kw: recibido.update(kw) or [])
+    auditor.nodo({"requisitos": [_req(1)], "clausulas": NORMAS + STD})
+    assert STD and recibido["estandar"] == STD
+
+
+def test_estandar_por_apartados_va_al_prompt_y_su_cita_apunta_al_apartado(llm):
+    literal = STD[0].texto.split(".")[0]
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=f"«{literal}»")})
+    [h] = auditor.auditar([_req(1)], PARAMETROS, DOCUMENTOS, estandar=STD, normas=NORMAS, cache=None)
+    sistema = falso.llamadas[0][0]["content"]
+    assert f"### {STD[0].id}" in sistema and STD[0].texto in sistema
+    assert f"- [{PARAMETROS[0].fuente}]" not in sistema  # con apartados no va la lista de parámetros
+    assert h.citas[1].clausula_id == STD[0].id and h.citas[1].tipo.value == "estandar"
+
+
+def test_con_ids_no_se_juzgan_los_apartados_sueltos_y_sin_ids_si(llm):
+    falso = llm()
+    intro = Requisito(id="§1.1", texto="Este documento define…", documento="SRS-SEC-DEMO", ubicacion="§1.1")
+    _auditar([intro, _req(1), _req(2)])
+    assert all("§1.1" not in m[1]["content"] for m in falso.llamadas)
+    falso = llm()
+    politica = [Requisito(id=f"§{i}", texto="La organización hará X.", documento="POL-DEMO", ubicacion=f"§{i}")
+                for i in (3, 4)]
+    _auditar(politica)
+    assert any("«§3»" in m[1]["content"] for m in falso.llamadas)
