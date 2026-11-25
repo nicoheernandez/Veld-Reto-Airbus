@@ -1,0 +1,833 @@
+"""Tests del extractor (puesto 1). Sin red y sin el corpus: los PDF se generan con PyMuPDF en tmp_path."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+from src.agentes import extractor as ex
+from src.esquemas import Documento, Parametro, Requisito
+
+@pytest.fixture(autouse=True)
+def _sin_servicios(monkeypatch, tmp_path):
+    """Ningún test llama a Document Intelligence ni escribe en la caché real."""
+    monkeypatch.setattr(ex, "OCR_ACTIVO", False)
+    monkeypatch.setattr(ex, "_cache_ocr", lambda sha: tmp_path / "cache_ocr" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_analizar", lambda datos: pytest.fail("un test intentó llamar al servicio de OCR"))
+    monkeypatch.setattr(ex, "_cache_extraccion", lambda sha: tmp_path / "cache_ext" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_cache_vision", lambda sha: tmp_path / "cache_vision" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_vision_png", lambda png: pytest.fail("un test intentó llamar al modelo de visión"))
+    monkeypatch.setattr(ex, "_ocr_estado", {"sin_credenciales": False, "vision_sin_credenciales": False})
+    monkeypatch.setattr(ex, "_ocr_fallidos", set())
+    ex._leer_cache.cache_clear()
+    ex._memoria.clear()
+
+
+# ---------------------------------------------------------------- Utilidades para fabricar PDF
+
+
+def _tabla(page: pymupdf.Page, x0: float, y0: float, anchos: list[float], filas: list[list[str]], alto: float = 18) -> float:
+    """Dibuja una tabla con bordes (como las de Chromium) y devuelve la y final."""
+    x1 = x0 + sum(anchos)
+    for i, fila in enumerate(filas):
+        y = y0 + i * alto
+        x = x0
+        for ancho, texto in zip(anchos, fila):
+            page.insert_textbox(pymupdf.Rect(x + 2, y + 3, x + ancho - 2, y + alto), texto, fontsize=8)
+            x += ancho
+    yf = y0 + len(filas) * alto
+    for i in range(len(filas) + 1):
+        page.draw_line((x0, y0 + i * alto), (x1, y0 + i * alto))
+    x = x0
+    for ancho in [0, *anchos]:
+        x += ancho
+        page.draw_line((x, y0), (x, yf))
+    return yf
+
+
+def _portada(page: pymupdf.Page, codigo: str, version: str, tipo: str | None = None, titulo: str = "Documento de prueba") -> float:
+    y = 50
+    for linea in [titulo, "NIMBUS Aerospace"]:
+        page.insert_text((50, y), linea, fontsize=12)
+        y += 18
+    pares = [["Documento", codigo], ["Versión", version], ["Clasificación", "UNCLASSIFIED"]]
+    if tipo:
+        pares.append(["Tipo de documento", tipo])
+    y = _tabla(page, 50, y, [120, 300], pares)
+    page.insert_text((50, y + 20), "Documento de ejemplo generado para el reto.", fontsize=8)
+    return y + 40
+
+
+def pdf_con_texto(ruta: Path, codigo="SRS-SEC-ABC", version="2.0", tipo="Especificación de requisitos de seguridad (SRS)",
+                  historial=(("1.0", "2026-01-10"), ("2.0", "2026-03-15"))) -> Path:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    y = _portada(page, codigo, version, tipo)
+    page.insert_text((50, y), "Historial de revisiones", fontsize=10)
+    _tabla(page, 50, y + 10, [60, 90, 120, 150], [["Versión", "Fecha", "Autor", "Cambios"],
+                                                  *[[v, f, "A. Autor", "Cambio"] for v, f in historial]])
+    doc.save(ruta)
+    return ruta
+
+
+def pdf_escaneado(ruta: Path, paginas: int = 2) -> Path:
+    """Solo imágenes, sin capa de texto (como las declaraciones de proveedor y las auditorías)."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), False)
+    pix.clear_with(200)
+    for _ in range(paginas):
+        page = doc.new_page()
+        page.insert_image(page.rect, pixmap=pix)
+    doc.save(ruta)
+    return ruta
+
+
+# ---------------------------------------------------------------- Modo demo
+
+
+def test_demo_devuelve_fixtures():
+    assert all(isinstance(r, Requisito) for r in ex.extraer(None, demo=True))
+    assert all(isinstance(d, Documento) for d in ex.documentos(None, demo=True))
+    assert all(isinstance(p, Parametro) for p in ex.parametros(None, demo=True))
+
+
+def test_nodo_demo():
+    salida = ex.nodo({"demo": True})
+    assert set(salida) == {"requisitos", "avisos"} and salida["requisitos"] and salida["avisos"] == []
+
+
+def test_nodo_devuelve_avisos(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_911_SUP-SEC-XYZ_declaracion.pdf")
+    salida = ex.nodo({"documentos": [str(ruta)]})
+    assert set(salida) == {"requisitos", "avisos"}  # documentos_info y parametros los pide el grafo aparte
+    assert salida["avisos"] == ["SUP-SEC-XYZ: código tomado del nombre del archivo (OCR no disponible)"]
+    assert ex.nodo({"documentos": ["no_existe.pdf"]}) == {"requisitos": [], "avisos": []}
+
+
+# ---------------------------------------------------------------- Paso 1 · cabecera → Documento
+
+
+def test_cabecera_desde_texto_sin_bordes():
+    """Portada de LibreOffice: tabla sin bordes, valores partidos en varias líneas y guion de fin de línea."""
+    texto = (
+        "Declaración de Seguridad\nCuestionario de seguridad — respuesta\nDocumento\nSUP-SEC-XYZ\nVersión\n1.0\n"
+        "Clasificación\nUNCLASSIFIED — DOCUMENTO \n(uso interno)\nProveedor\nACME (ficticio)\n"
+        "Marco de referencia\nRequisitos (Part-\nIS.I.OR.235 y asociados)\nDocumento de ejemplo generado.\n1. Objeto\n"
+    )
+    titulo, cab = ex.cabecera(texto)
+    assert titulo == "Declaración de Seguridad Cuestionario de seguridad — respuesta"
+    assert cab["documento"] == "SUP-SEC-XYZ"
+    assert cab["version"] == "1.0"
+    assert cab["clasificacion"] == "UNCLASSIFIED — DOCUMENTO (uso interno)"
+    assert cab["marco de referencia"] == "Requisitos (Part-IS.I.OR.235 y asociados)"
+
+
+def test_cabecera_no_sigue_en_el_historial():
+    texto = "T\nDocumento\nX-1\nVersión\n3.0\nHistorial de revisiones\nVersión\nFecha\n0.9\n"
+    assert ex.cabecera(texto)[1] == {"documento": "X-1", "version": "3.0"}
+
+
+@pytest.mark.parametrize("tipo, titulo, nivel", [
+    ("Estándar corporativo (documento de referencia)", "", "estandar"),
+    ("Estándar corporativo — versión sustituida, sin validez", "", "estandar"),
+    ("Lista maestra (documento de referencia)", "", "lista_maestra"),
+    ("Registro operativo", "", "registro"),
+    ("Documento de control de interfaz (ICD)", "", "especificacion"),
+    ("Manual del ISMS (ISMM)", "", "politica"),
+    ("", "Procedimiento de Respuesta a Incidentes", "procedimiento"),
+    ("", "Declaración de Seguridad del Proveedor", "registro"),
+    ("", "Algo sin pistas", "otro"),
+])
+def test_nivel(tipo, titulo, nivel):
+    assert ex._nivel(tipo, titulo) == nivel
+
+
+def test_documento_con_texto(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "01_especificaciones" / "Doc_099_SRS-SEC-ABC_especificacion.pdf")
+    d = ex.documento(ruta)
+    assert d.codigo == "SRS-SEC-ABC"
+    assert d.version == "2.0"
+    assert d.fecha == "2026-03-15"  # la fila del historial de la versión actual, no la última fecha cualquiera
+    assert d.familia == "01_especificaciones"
+    assert d.nivel == "especificacion"
+    assert d.escaneado is False and d.vigente is None
+    assert d.titulo.startswith("Documento de prueba")
+
+
+def test_fecha_es_la_de_la_version_actual(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "a.pdf", version="1.0", historial=(("1.0", "2026-01-10"), ("2.0", "2026-03-15")))
+    assert ex.documento(ruta).fecha == "2026-01-10"
+
+
+def _pdf_lineas(ruta: Path, lineas: list[str]) -> Path:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i, linea in enumerate(lineas):
+        page.insert_text((50, 50 + 14 * i), linea, fontsize=9)
+    doc.save(ruta)
+    return ruta
+
+
+def test_fecha_de_corte_manda_sobre_el_historial(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "r.pdf", tipo="Registro operativo")
+    doc = pymupdf.open(ruta)
+    doc[0].insert_text((50, 700), "Registro del ISMS. Fecha de corte del", fontsize=9)
+    doc[0].insert_text((50, 712), "registro: 2027-01-31.", fontsize=9)
+    doc.saveIncr()
+    doc.close()
+    assert ex.documento(ruta).fecha == "2027-01-31"
+
+
+@pytest.mark.parametrize("lineas, esperada", [
+    (["Registro de altas", "Documento", "REG-X-1", "Versión", "1.0", "Fecha de emisión: 2027-02-03"], "2027-02-03"),
+    (["Registro de altas", "Documento", "REG-X-1", "Versión", "1.0", "1. Objeto",
+      "Cubre el periodo del 2027-01-01 al 2027-03-31."], "2027-03-31"),
+    (["Registro de altas", "Documento", "REG-X-1", "Versión", "1.0", "ID-1 2027-01-05", "ID-2 2027-04-09", "ID-3 2027-02-01"],
+     "2027-04-09"),  # última entrada de un registro
+    (["Procedimiento de algo", "Documento", "PR-X-1", "Versión", "1.0", "Se revisa cada 2027-04-09."], None),  # no es registro
+    (["Registro de altas", "Documento", "REG-X-1", "Versión", "1.0", "Sin fechas."], None),
+])
+def test_fecha_sin_historial(tmp_path, lineas, esperada):
+    assert ex.documento(_pdf_lineas(tmp_path / "x.pdf", lineas)).fecha == esperada
+
+
+def test_documento_escaneado_usa_el_nombre_de_fichero(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_037_SUP-SEC-HAL_declaracion_de_seguridad.pdf")
+    d = ex.documento(ruta)
+    assert d.escaneado is True
+    assert d.codigo == "SUP-SEC-HAL"
+    assert d.familia == "04_proveedores"
+
+
+def test_documentos_expande_carpetas_y_no_duplica(tmp_path):
+    a = pdf_con_texto(tmp_path / "00_x" / "a.pdf", codigo="AAA-SEC-1")
+    pdf_con_texto(tmp_path / "01_y" / "b.pdf", codigo="BBB-SEC-2")
+    (tmp_path / "notas.md").write_text("no es un pdf", encoding="utf-8")
+    docs = ex.documentos([tmp_path, a])
+    assert [d.codigo for d in docs] == ["AAA-SEC-1", "BBB-SEC-2"]
+
+
+@pytest.mark.parametrize("nombre, codigo", [
+    ("Doc_016_STD-SEC-001_estandar_corporativo.pdf", "STD-SEC-001"),
+    ("Doc_051_LOG-INC-2025-S2_registro.pdf", "LOG-INC-2025-S2"),
+    ("informe QRX-AUD-07 final.pdf", "QRX-AUD-07"),  # patrón genérico: no depende del prefijo 'Doc_NNN_'
+    ("Doc_1_Especificacion_Requisitos.pdf", None),
+    ("acta-de-revision.pdf", None),  # minúsculas con guiones: no es un código
+])
+def test_codigo_fichero(nombre, codigo):
+    assert ex._codigo_fichero(Path(nombre)) == codigo
+
+
+def test_pdf_de_texto_sin_codigo_en_portada(tmp_path):
+    """Acordado con el puesto 5: codigo="" (el grafo lo descarta), ruta rellena y aviso; nunca el nombre del archivo."""
+    ruta = _pdf_lineas(tmp_path / "Doc_912_ZZZ-SEC-9_x.pdf", ["Un documento", "1. Objeto", "Texto sin cabecera."])
+    ext = ex.extraer_pdf(ruta)
+    assert ext.documento.codigo == "" and ext.documento.ruta == str(ruta)
+    assert ext.avisos == ["Doc_912_ZZZ-SEC-9_x.pdf: sin código en la portada (codigo vacío; el grafo lo descarta)"]
+
+
+def test_escaneado_sin_codigo_legible_toma_el_del_nombre_con_aviso(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "Doc_913_ACT-QQ-2027_acta.pdf")
+    ext = ex.extraer_pdf(ruta)
+    assert ext.documento.codigo == "ACT-QQ-2027" and ext.documento.escaneado
+    assert ext.avisos == ["ACT-QQ-2027: código tomado del nombre del archivo (OCR no disponible)"]
+
+
+def test_limpiar():
+    assert ex.limpiar("ISMS-POL-\nNIMBUS") == "ISMS-POL-NIMBUS"
+    assert ex.limpiar("  a \n  b\tc ") == "a b c"
+    assert ex.limpiar(None) == ""
+
+
+def test_interruptor_de_layout_de_pymupdf_existe():
+    """El extractor apaga el modelo de layout con este atributo interno; si PyMuPDF lo quita, hay que revisarlo."""
+    assert isinstance(getattr(pymupdf, "_layout_enabled", None), bool)
+
+
+# ---------------------------------------------------------------- Paso 2 · prosa → Requisito
+
+
+class _Escritor:
+    """Escribe líneas con estilo (negrita/tamaño) en páginas A4, con cabecera y pie repetidos como la plantilla."""
+
+    def __init__(self, cabecera: str = "QRX-DOC-77 v9.1 — copia controlada"):
+        self.doc = pymupdf.open()
+        self.cabecera = cabecera
+        self.y = 0.0
+        self._pagina()
+
+    def _pagina(self):
+        self.page = self.doc.new_page(width=595, height=842)
+        self._html(self.page, 40, 18, self.cabecera, 6)
+        self.y = 60.0
+
+    @staticmethod
+    def _html(page, x, y, html, tam):
+        # insert_htmlbox usa fuentes Unicode internas (la Helvetica base no tiene la raya «—»).
+        page.insert_htmlbox(pymupdf.Rect(x, y, 560, y + tam * 2), f'<p style="font-size:{tam}pt;margin:0">{html}</p>')
+
+    def linea(self, texto: str, tam: float = 10, negrita: bool = False, salto: float = 13.5):
+        if self.y > 780:
+            self._pagina()
+        self._html(self.page, 45, self.y, f"<b>{texto}</b>" if negrita else texto, tam)
+        self.y += salto
+
+    def req(self, ident: str, *resto: str):
+        """Primera línea con el ID en negrita y el texto normal, como en los SRS."""
+        self.linea(f"<b>{ident} —</b> {resto[0]}")
+        for r in resto[1:]:
+            if r:
+                self.linea(r)
+        self.y += 11  # separación entre párrafos
+
+    def guardar(self, ruta: Path) -> Path:
+        n = self.doc.page_count
+        for i, page in enumerate(self.doc, start=1):
+            self._html(page, 280, 822, f"Página {i} de {n}", 6)
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        self.doc.save(ruta)
+        return ruta
+
+
+def pdf_prosa(ruta: Path) -> Path:
+    w = _Escritor()
+    w.linea("Especificación sintética", 16, True, 20)
+    for k, v in (("Documento", "QRX-DOC-77"), ("Versión", "9.1")):
+        w.linea(k, 9)
+        w.linea(v, 9)
+    w.linea("1. Objeto", 13, True, 20)
+    w.linea("Este documento sirve para probar el extractor con una maqueta distinta.")
+    w.y += 11
+    w.linea("3. Requisitos de la plataforma", 13, True, 20)
+    w.linea("3.1 Accesos (IS.I.OR.210)", 11.5, True, 18)
+    w.linea("Los accesos se gestionan de forma centralizada.")
+    w.y += 11
+    w.req("QRX-REQ-101", "Toda cuenta deberá revocarse en un máximo de 8 horas tras la baja,",
+          "según el procedimiento ZZ-PROC-04 v2.0. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Inspección.")
+    w.req("QRX-REQ-102", "El sistema deberá aplicar, en este orden, los pasos siguientes:")
+    w.y -= 11
+    w.linea("1. bloquear la cuenta;")
+    w.y += 6
+    w.linea("2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba.")
+    w.y += 11
+    w.linea("3.1.2 Revocación urgente", 11.5, True, 18)
+    while w.y < 770:
+        w.linea("Texto de relleno para llevar el siguiente requisito al final de la página.")
+    w.req("QRX-REQ-103", "Las revocaciones urgentes deberán ejecutarse sin demora y registrarse con su hora y su")
+    w.y = 900  # fuerza salto de página: la continuación va arriba de la siguiente
+    w.linea("autor. Tipo: Registros · IS.I.OR.245 · Verif.: Revisión.")
+    w.y += 11
+    w.linea("4. Procedimiento", 13, True, 20)
+    w.linea("Los pasos del procedimiento son:")
+    w.y += 11
+    w.linea("1. Recibir la solicitud", 10, True)  # lista en negrita: no es un apartado (retrocede de 4 a 1)
+    w.linea("2. Aprobarla", 10, True)
+    w.y += 11
+    w.req("PAU-07", "La directiva se aplica a todo el personal. Tipo: Personal · IS.I.OR.240 · Verif.: Revisión.")
+    w.req("QRX-REQ-101", "Identificador repetido a propósito. Tipo: Riesgo · IS.I.OR.205 · Verif.: Análisis.")
+    w.linea("Fin del documento QRX-DOC-77 v9.1.")
+    return w.guardar(ruta)
+
+
+@pytest.fixture(scope="module")
+def reqs_prosa(tmp_path_factory):
+    ruta = pdf_prosa(tmp_path_factory.mktemp("prosa") / "01_especificaciones" / "Doc_900_QRX-DOC-77_sintetico.pdf")
+    todos = ex.extraer([ruta])
+    return {r.ubicacion: r for r in todos}, todos
+
+
+def test_prosa_un_requisito_por_id_con_su_apartado(reqs_prosa):
+    _, todos = reqs_prosa
+    ids = [r.ubicacion for r in todos if not r.id.startswith("§")]
+    assert ids == ["QRX-REQ-101 (§3.1)", "QRX-REQ-102 (§3.1)", "QRX-REQ-103 (§3.1.2)", "PAU-07 (§4)", "QRX-REQ-101 (§4)"]
+
+
+def test_prosa_ids_duplicados_se_conservan(reqs_prosa):
+    _, todos = reqs_prosa
+    assert sum(r.id == "QRX-REQ-101" and r.canal == "prosa" for r in todos) == 2
+
+
+def test_prosa_texto_literal_y_clausula(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-101 (§3.1)"]
+    assert r.texto == ("QRX-REQ-101 — Toda cuenta deberá revocarse en un máximo de 8 horas tras la baja, según el "
+                       "procedimiento ZZ-PROC-04 v2.0. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Inspección.")
+    assert r.clausula_declarada == "IS.I.OR.210"
+    assert r.tipo.value == "seguridad"
+    assert "ZZ-PROC-04 v2.0" in r.referencias  # referencia a otro documento con su versión (para LISTA-DOC)
+
+
+def test_prosa_lista_dentro_de_un_requisito(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-102 (§3.1)"]
+    assert r.texto.splitlines()[1:] == ["1. bloquear la cuenta;",
+                                        "2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba."]
+    assert r.clausula_declarada == "IS.I.OR.205 / IS.I.OR.210"
+
+
+def test_prosa_requisito_partido_entre_paginas_sin_cabeceras(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-103 (§3.1.2)"]
+    assert r.texto.endswith("registrarse con su hora y su autor. Tipo: Registros · IS.I.OR.245 · Verif.: Revisión.")
+    assert r.pagina == 1
+    assert all("copia controlada" not in x.texto and "Página" not in x.texto for x in reqs_prosa[1])
+
+
+def test_prosa_apartados(reqs_prosa):
+    por_ubic, todos = reqs_prosa
+    assert [r.ubicacion for r in todos if r.id.startswith("§")] == ["§1", "Capítulo 3 (§3)", "§3.1", "§3.1.2", "§4"]
+    assert por_ubic["§3.1"].clausula_declarada == "IS.I.OR.210"
+    assert por_ubic["§3.1"].texto == "Los accesos se gestionan de forma centralizada."
+    assert por_ubic["§3.1"].referencias[:2] == ["QRX-REQ-101", "QRX-REQ-102"]
+    # La lista en negrita del §4 queda en el texto del apartado (no son apartados 1 y 2) y sin la marca final.
+    assert por_ubic["§4"].texto == "Los pasos del procedimiento son:\n1. Recibir la solicitud\n2. Aprobarla"
+
+
+def test_referencias_filtra_siglas_que_no_son_ids():
+    assert ex.referencias("Cifrado AES-256 y SHA-1 según PR-SEC-025 (v3.0) y STD-SEC-001 versión 2.0.") == \
+        ["AES-256", "SHA-1", "PR-SEC-025 v3.0", "STD-SEC-001 v2.0"]
+    reqs = [Requisito(id="DIR-05", texto="x", referencias=["AES-256", "DIR-07", "PR-SEC-025 v3.0"])]
+    ex._filtrar_referencias(reqs, set())
+    assert reqs[0].referencias == ["DIR-07", "PR-SEC-025 v3.0"]
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("X — algo. Tipo: Riesgo · IS.I.OR.205 / .210 · Verif.: A.", "IS.I.OR.205 / IS.I.OR.210"),
+    ("Según IS.I.OR.230(a) se notifica. Tipo: Reporte · IS.I.OR.230 · Verif.: A.", "IS.I.OR.230"),
+    ("Sin cláusula.", None),
+])
+def test_clausula_declarada(texto, esperado):
+    assert ex.clausula_declarada(texto) == esperado
+
+
+# ---------------------------------------------------------------- Paso 3 · tablas → Requisito
+
+
+def _rejilla_pdf(page, x0, y0, anchos, filas, alto=18, unir: tuple[int, int] | None = None):
+    """Tabla con bordes. `unir=(fila, col)`: esa celda ocupa también la fila siguiente (celda unida en vertical)."""
+    for i, fila in enumerate(filas):
+        x = x0
+        for j, (ancho, texto) in enumerate(zip(anchos, fila)):
+            if texto:
+                page.insert_textbox(pymupdf.Rect(x + 2, y0 + i * alto + 3, x + ancho - 2, y0 + (i + 1) * alto), texto,
+                                    fontsize=8)
+            x += ancho
+    x1 = x0 + sum(anchos)
+    for i in range(len(filas) + 1):
+        y = y0 + i * alto
+        if unir and i == unir[0] + 1:  # sin línea bajo la celda unida, en su columna
+            xa = x0 + sum(anchos[:unir[1]])
+            page.draw_line((x0, y), (xa, y))
+            page.draw_line((xa + anchos[unir[1]], y), (x1, y))
+        else:
+            page.draw_line((x0, y), (x1, y))
+    x = x0
+    for ancho in [0, *anchos]:
+        x += ancho
+        page.draw_line((x, y0), (x, y0 + len(filas) * alto))
+    return y0 + len(filas) * alto
+
+
+def pdf_tablas(ruta: Path) -> Path:
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=595, height=842)
+    _Escritor._html(p1, 45, 60, "<b>2. Inventario de equipos</b>", 13)
+    _Escritor._html(p1, 45, 90, "El inventario de la planta se recoge en la tabla siguiente.", 10)
+    _Escritor._html(p1, 45, 115, "<b>Tabla 7. Inventario de equipos.</b>", 10)
+    cab = ["Código", "Equipo", "Ubicación", "Alta"]
+    filas = [cab] + [[f"EQ-{i:03d}", f"Equipo {i}", "Sala A" if i % 2 else "Sala B", f"2027-01-{i:02d}"] for i in range(1, 30)]
+    filas[-1] = ["EQ-029", "Equipo con", "Sala A", "2027-01-29"]  # su celda «Equipo» sigue en la página siguiente
+    _rejilla_pdf(p1, 45, 135, [90, 160, 120, 100], filas)
+    p2 = doc.new_page(width=595, height=842)
+    _rejilla_pdf(p2, 45, 60, [90, 160, 120, 100], [cab, ["", "nombre largo", "", ""], ["EQ-030", "Equipo 30", "Sala B", "2027-01-30"]])
+    _Escritor._html(p2, 45, 140, "<b>3. Mantenimiento</b>", 13)
+    _Escritor._html(p2, 45, 165, "<b>Tabla 8. Revisiones.</b>", 10)
+    _rejilla_pdf(p2, 45, 185, [90, 160, 120], [["Sistema", "Revisión anterior", "Revisión"],
+                                              ["ALFA", "2026-01-01", "2026-06-01"],
+                                              ["ALFA", "2026-06-01", "2026-12-01"],
+                                              ["BETA", "2026-02-01", "2026-08-01"]])
+    _Escritor._html(p2, 45, 280, "<b>Tabla 9. Responsables.</b>", 10)
+    _rejilla_pdf(p2, 45, 300, [120, 200], [["Rol", "Persona"], ["Dirección", "A. Uno"], ["", "B. Dos"]], unir=(1, 0))
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+@pytest.fixture(scope="module")
+def reqs_tablas(tmp_path_factory):
+    ruta = pdf_tablas(tmp_path_factory.mktemp("tablas") / "Doc_901_REG-TST-2027_registro.pdf")
+    return [r for r in ex.extraer([ruta]) if r.canal == "tabla"]
+
+
+def test_tabla_una_fila_un_requisito_con_columnas(reqs_tablas):
+    filas = [r for r in reqs_tablas if r.tabla == "Tabla 7" and r.columnas]
+    assert len(filas) == 30  # 29 de la página 1 + la continuación unida + 1 nueva; sin la cabecera repetida
+    r = filas[0]
+    assert r.ubicacion == "Tabla 7 (§2), EQ-001" and r.id == "EQ-001" and r.seccion == "2"
+    assert r.columnas == {"Código": "EQ-001", "Equipo": "Equipo 1", "Ubicación": "Sala A", "Alta": "2027-01-01"}
+    assert r.texto == "Código: EQ-001 · Equipo: Equipo 1 · Ubicación: Sala A · Alta: 2027-01-01"
+
+
+def test_tabla_partida_entre_paginas_une_el_resto_de_fila(reqs_tablas):
+    por_id = {r.id: r for r in reqs_tablas if r.tabla == "Tabla 7"}
+    assert por_id["EQ-029"].columnas["Equipo"] == "Equipo con nombre largo"
+    assert por_id["EQ-030"].ubicacion == "Tabla 7 (§2), EQ-030"
+
+
+def test_tabla_entera_tambien_es_un_requisito(reqs_tablas):
+    t = next(r for r in reqs_tablas if r.ubicacion == "Tabla 7 (§2)")
+    assert not t.columnas and t.texto.startswith("Tabla 7. Inventario de equipos.\nCódigo · Equipo · Ubicación · Alta")
+
+
+def test_tabla_clave_compuesta_con_la_fecha_de_la_fila(reqs_tablas):
+    """'Sistema' se repite: se desempata con la fecha propia ('Revisión'), no con la 'Revisión anterior'."""
+    ubic = [r.ubicacion for r in reqs_tablas if r.tabla == "Tabla 8" and r.columnas]
+    assert ubic == ["Tabla 8 (§3), ALFA (2026-06-01)", "Tabla 8 (§3), ALFA (2026-12-01)", "Tabla 8 (§3), BETA (2026-08-01)"]
+
+
+def test_tabla_celda_unida_hereda_el_valor(reqs_tablas):
+    filas = [r for r in reqs_tablas if r.tabla == "Tabla 9" and r.columnas]
+    assert [r.columnas["Rol"] for r in filas] == ["Dirección", "Dirección"]
+    assert [r.ubicacion for r in filas] == ["Tabla 9 (§3), «A. Uno»", "Tabla 9 (§3), «B. Dos»"]
+
+
+@pytest.mark.parametrize("bruto, ef, esperado", [
+    ("INC-2027-\n009", False, "INC-2027-009"),
+    ("Descripció\nn del fallo", True, "Descripción del fallo"),
+    ("Tratamiento \ninmediato", True, "Tratamiento inmediato"),
+    ("de la\ninformación", False, "de la información"),  # sin espacio final (Chromium): salto normal
+])
+def test_texto_celda(bruto, ef, esperado):
+    assert ex.texto_celda(bruto, ef) == esperado
+
+
+@pytest.mark.parametrize("anterior, fila, esperado", [
+    (["Q-1", "texto", "Sí"], ["", "sigue", ""], True),
+    (["INC-2027-", "2027-01-01", "Alta"], ["009", "", ""], True),
+    (["Q-1", "a", "b", "c"], ["Q-2", "d", "e", "f"], False),
+])
+def test_es_resto_de_fila(anterior, fila, esperado):
+    assert ex.es_resto_de_fila(anterior, fila) is esperado
+
+
+def test_claves_categoria_usa_otra_columna_unica():
+    t = ex.TablaLogica(numero=1, pie="", seccion="4", pagina=1, cabecera=["Tipo", "Elemento"],
+                       filas=[["Entrada", "Solicitud «X»"], ["Entrada", "Plazos"], ["Salida", "Informe"]])
+    assert [u for _, u in ex.claves_de_fila(t)] == ["«Solicitud X»", "«Plazos»", "«Informe»"]
+
+
+def test_claves_codigo_repetido_se_desempata_con_otra_columna():
+    t = ex.TablaLogica(numero=1, pie="", seccion=None, pagina=1, cabecera=["ID", "Campo"],
+                       filas=[["MS-01", "firma"], ["MS-01", "origen"], ["MS-02", "firma"]])
+    assert [u for _, u in ex.claves_de_fila(t)] == ["MS-01 (firma)", "MS-01 (origen)", "MS-02 (firma)"]
+
+
+def _hay_layout() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pymupdf.layout") is not None
+
+
+@pytest.mark.skipif(not _hay_layout(), reason="Las tablas sin bordes necesitan pymupdf_layout")
+def test_tabla_sin_bordes_filas_por_separacion(tmp_path):
+    """Sin bordes (como LibreOffice): celdas de varios renglones a interlineado normal, filas separadas por relleno."""
+    doc = pymupdf.open()
+    p = doc.new_page(width=612, height=792)
+    _Escritor._html(p, 72, 60, "<b>1. Datos</b>", 14)
+    _Escritor._html(p, 72, 90, "<b>Tabla 1. Equipos de la sala.</b>", 12)
+    y = 120.0
+    filas = [("Código", ["Descripción"], "Estado"), ("ZK-01", ["Servidor de", "copias de", "seguridad"], "Activo"),
+             ("ZK-02", ["Cortafuegos"], "Baja"), ("ZK-03", ["Consola de", "operación"], "Activo")]
+    for cod, desc, est in filas:
+        for k, linea in enumerate(desc):
+            _Escritor._html(p, 150, y + 14 * k, linea, 12)
+        _Escritor._html(p, 78, y, cod, 12)
+        _Escritor._html(p, 300, y, est, 12)
+        y += 14 * len(desc) + 4  # relleno de celda entre filas
+    p.draw_line((72, 136), (540, 136))  # LibreOffice solo dibuja la línea bajo la cabecera
+    ruta = tmp_path / "Doc_902_TST-SB_x.pdf"
+    doc.save(ruta)
+    filas_req = [r for r in ex.extraer([ruta]) if r.columnas]
+    assert [r.columnas.get("Descripción") for r in filas_req] == \
+        ["Servidor de copias de seguridad", "Cortafuegos", "Consola de operación"]
+    assert [r.ubicacion for r in filas_req] == ["Tabla 1 (§1), ZK-01", "Tabla 1 (§1), ZK-02", "Tabla 1 (§1), ZK-03"]
+
+
+# ---------------------------------------------------------------- Paso 4 · estándar → Parametro, LISTA-DOC → vigente
+
+
+def _pdf_doc(ruta: Path, codigo: str, version: str, tipo: str, apartado: str, pie: str, filas: list[list[str]],
+             anchos: list[float]) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = _portada(page, codigo, version, tipo, titulo=f"Documento {codigo}")
+    _Escritor._html(page, 45, y, f"<b>{apartado}</b>", 13)
+    _Escritor._html(page, 45, y + 25, f"<b>{pie}</b>", 10)
+    _rejilla_pdf(page, 45, y + 45, anchos, filas)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+@pytest.fixture(scope="module")
+def corpus_estandar(tmp_path_factory):
+    base = tmp_path_factory.mktemp("std") / "02_politicas"
+    _pdf_doc(base / "Doc_950_LST-001_lista.pdf", "LST-001", "2.0", "Lista maestra (documento de referencia)",
+             "1. Documentos", "Tabla 1. Lista maestra.",
+             [["Código", "Título", "Versión", "Estado"], ["NRM-900", "Norma", "4.0", "Vigente"],
+              ["NRM-900", "Norma", "1.0", "Sustituido por la versión 4.0"], ["POL-777", "Política", "2.0", "Vigente"]],
+             [80, 120, 60, 200])
+    _pdf_doc(base / "Doc_951_NRM-900_norma.pdf", "NRM-900", "4.0", "Estándar corporativo (documento de referencia)",
+             "2. Parámetros de acceso", "Tabla 1. Parámetros de acceso.",
+             [["Parámetro", "Valor", "Origen"], ["Revocación de accesos", "Máximo 12 horas", "Corporativo"],
+              ["Longitud mínima de clave", "16 caracteres", "Corporativo"],
+              ["Conservación de registros", "Al menos 36 meses", "Part-IS IS.I.OR.245"],
+              ["Plazo de acciones", "Mayor: 20 días; menor: 60 días", "Corporativo"]], [170, 170, 120])
+    _pdf_doc(base / "Doc_952_NRM-900-V1_norma.pdf", "NRM-900-V1", "1.0", "Estándar corporativo — versión sustituida",
+             "2. Parámetros de acceso", "Tabla 1. Parámetros de acceso.",
+             [["Parámetro", "Valor", "Origen"], ["Revocación de accesos", "Máximo 72 horas", "Corporativo"]], [170, 170, 120])
+    _pdf_doc(base / "Doc_953_POL-777_politica.pdf", "POL-777", "1.0", "Política temática", "1. Objeto",
+             "Tabla 1. Nada.", [["A", "B"], ["x", "y"]], [100, 100])
+    return base
+
+
+def test_lista_doc_marca_vigentes_por_codigo_y_version(corpus_estandar):
+    docs = {d.codigo: d for d in ex.documentos(corpus_estandar)}
+    assert docs["NRM-900"].vigente is True
+    assert docs["NRM-900-V1"].vigente is False  # sufijo de versión en el código; v1.0 sustituida
+    assert docs["POL-777"].vigente is False  # la lista dice que la vigente es la 2.0
+    assert docs["LST-001"].vigente is None  # no se lista a sí misma
+    lista = ex.lista_maestra(list(docs.values()))
+    assert ex.version_vigente(lista, "NRM-900") == "4.0" and ex.version_vigente(lista, "NRM-900-V1") == "4.0"
+    sin_version = Documento(codigo="POL-777", version=None)
+    ex.marcar_vigentes([sin_version], lista)
+    assert sin_version.vigente is None  # escaneado sin OCR: no se sabe
+
+
+def test_parametros_del_estandar_vigente(corpus_estandar):
+    ps = {p.clave: p for p in ex.parametros(corpus_estandar)}
+    assert set(ps) == {"revocacion_de_accesos", "longitud_minima_de_clave", "conservacion_de_registros",
+                       "plazo_de_acciones_mayor", "plazo_de_acciones_menor"}
+    r = ps["revocacion_de_accesos"]
+    assert (r.valor, r.unidad, r.comparacion, r.clausula) == (12, "horas", "max", "IS.I.OR.210")  # no las 72 h de la V1
+    assert r.fuente == "NRM-900 v4.0 §2" and r.texto == "Revocación de accesos: Máximo 12 horas"
+    assert (ps["longitud_minima_de_clave"].comparacion, ps["longitud_minima_de_clave"].unidad) == ("min", "caracteres")
+    assert (ps["conservacion_de_registros"].comparacion, ps["conservacion_de_registros"].clausula) == ("min", "IS.I.OR.245")
+    assert (ps["plazo_de_acciones_menor"].valor, ps["plazo_de_acciones_menor"].unidad) == (60, "dias")
+
+
+def test_clausulas_del_estandar_por_apartado(corpus_estandar):
+    cl = ex.clausulas_estandar(corpus_estandar)
+    assert [c.id for c in cl] == ["NRM-900 §2"]
+    assert cl[0].tipo.value == "estandar" and cl[0].parte == "STD" and "Máximo 12 horas" in cl[0].texto
+
+
+@pytest.mark.parametrize("texto, nombre, esperado", [
+    ("Máximo 24 horas", "", [("", 24, "horas", "max")]),
+    ("Al menos cada 6 meses", "", [("", 6, "meses", "max")]),
+    ("Al menos 24 meses", "Conservación", [("", 24, "meses", "min")]),
+    ("Por el RSI, máximo 5 días laborables", "", [("", 5, "dias", "max")]),
+    ("Deriva máxima de 30 segundos", "", [("", 0.5, "minutos", "max")]),
+    ("TLS 1.3 o superior", "", [("tls", 1.3, "version", "min")]),
+    ("Puntuación mínima del 75 %", "", [("", 75, "porcentaje", "min")]),
+    ("Frecuencia semanal; una copia fuera de línea", "", [("", 7, "dias", "max")]),
+    ("P (1–5) × I (1–5): ≥12 Alto; 6–11 Medio; <6 Bajo", "", [("alto", 12, "otro", "min"), ("medio", 6, "otro", "min")]),
+    ("Obligatoria en todo acceso remoto", "", []),
+])
+def test_valores(texto, nombre, esperado):
+    assert ex.valores(texto, nombre) == esperado
+
+
+# ---------------------------------------------------------------- Paso 6 · figuras
+
+
+def pdf_figuras(ruta: Path) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = _portada(page, "FIG-TST-1", "1.0", "Especificación", titulo="Documento con figuras")
+    _Escritor._html(page, 45, y, "<b>4. Arquitectura</b>", 13)
+    _Escritor._html(page, 45, y + 25, "<b>4.2 Zonas</b>", 11.5)
+    _Escritor._html(page, 45, y + 50, "Las zonas se muestran en la figura siguiente.", 10)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 60), False)
+    pix.clear_with(120)
+    page.insert_image(pymupdf.Rect(80, y + 75, 480, y + 175), pixmap=pix, keep_proportion=False)
+    _Escritor._html(page, 45, y + 180, "<i>Figura 3. Zonas de confianza de la planta y sus pasarelas de</i>", 10)
+    _Escritor._html(page, 45, y + 193, "<i>acceso remoto</i>", 10)
+    _Escritor._html(page, 45, y + 230, "<b>5. Flujo</b>", 13)
+    _Escritor._html(page, 45, y + 255, "El flujo es el siguiente.", 10)
+    page.draw_rect(pymupdf.Rect(100, y + 280, 200, y + 320))  # figura vectorial, sin imagen
+    page.draw_line((200, y + 300), (300, y + 300))
+    page.draw_rect(pymupdf.Rect(300, y + 280, 400, y + 320))
+    _Escritor._html(page, 45, y + 330, "<i>Figura 4. Flujo de altas.</i>", 10)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+def test_figuras_requisito_por_pie_con_su_apartado(tmp_path):
+    ruta = pdf_figuras(tmp_path / "Doc_903_FIG-TST-1_x.pdf")
+    figs = [r for r in ex.extraer([ruta]) if r.canal == "figura"]
+    assert [r.ubicacion for r in figs] == ["Figura 3 (§4.2)", "Figura 4 (§5)"]
+    assert figs[0].texto == "Figura 3. Zonas de confianza de la planta y sus pasarelas de acceso remoto"  # pie en 2 renglones
+    assert figs[0].tabla == "Figura 3" and figs[0].documento == "FIG-TST-1"
+
+
+def test_exportar_figuras_png_y_json(tmp_path):
+    import hashlib
+    import json
+
+    ruta = pdf_figuras(tmp_path / "Doc_903_FIG-TST-1_x.pdf")
+    salida = tmp_path / "figuras"
+    figs = ex.exportar_figuras(ex.documentos([ruta]), salida)
+    assert json.loads((salida / "figuras.json").read_text(encoding="utf-8")) == figs
+    f3, f4 = figs
+    assert {k: f3[k] for k in ("documento", "pagina", "apartado", "ubicacion")} == \
+        {"documento": "FIG-TST-1", "pagina": 1, "apartado": "§4.2", "ubicacion": "Figura 3 (§4.2)"}
+    assert f3["pie"].startswith("Figura 3. Zonas de confianza")
+    png = (salida / f3["archivo"]).read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and hashlib.sha256(png).hexdigest() == f3["sha256"]
+    x0, y0, x1, y1 = f3["bbox"]
+    assert (round(x0), round(x1), round(y1 - y0)) == (80, 480, 100)  # la imagen, no la página
+    _, fy0, _, fy1 = f4["bbox"]  # vectorial: franja entre el texto anterior y el pie
+    assert fy0 < f4["bbox"][3] and 30 < fy1 - fy0 < 80
+
+
+# ---------------------------------------------------------------- Paso 5 · OCR (respuesta simulada, sin red)
+
+
+def test_tablas_html_celdas_unidas_y_saltos():
+    html = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
+            "<tr><td rowspan=\"2\">G-1</td><td>¿Cifra?</td><td>Sí,<br>TLS 1.3</td></tr>"
+            "<tr><td>¿MFA?</td><td>:selected: No</td></tr>"
+            "<tr><td colspan=\"3\">Nota común</td></tr></table>")
+    assert ex.tablas_html(html) == [[["#", "Pregunta", "Respuesta"], ["G-1", "¿Cifra?", "Sí, TLS 1.3"],
+                                     ["G-1", "¿MFA?", "No"], ["Nota común", "Nota común", "Nota común"]]]
+
+
+def respuesta_ocr() -> dict:
+    """Respuesta de 'prebuilt-layout' (as_dict) para un escaneado de 2 páginas, con coordenadas en pulgadas."""
+    contenido, lineas, parrafos = [], {1: [], 2: []}, []
+
+    def renglon(pag: int, texto: str, y: float, rol: str | None = None, x: float = 1.0):
+        off = sum(len(c) for c in contenido)
+        contenido.append(texto + "\n")
+        lineas[pag].append({"content": texto, "polygon": [x, y, x + 5, y, x + 5, y + 0.15, x, y + 0.15],
+                            "spans": [{"offset": off, "length": len(texto)}]})
+        parrafos.append({"content": texto, "spans": [{"offset": off, "length": len(texto)}], **({"role": rol} if rol else {})})
+
+    for pag in (1, 2):
+        renglon(pag, "GZZ-SEC-QQ v2.0 — copia escaneada", 0.3, "pageHeader")
+    for i, t in enumerate(["Declaración de seguridad del proveedor", "Documento", "GZZ-SEC-QQ", "Versión", "2.0",
+                           "Documento de ejemplo."]):
+        renglon(1, t, 1.0 + 0.25 * i, "title" if i == 0 else None)
+    renglon(1, "3. Respuestas al cuestionario", 3.0, "sectionHeading")
+    renglon(1, "Las respuestas del proveedor se recogen en la tabla siguiente.", 3.3)
+    renglon(1, "Tabla 5. Respuestas del proveedor.", 3.6)
+    html = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
+            "<tr><td>P-01</td><td>¿Cifra en tránsito?</td><td>No</td></tr>"
+            "<tr><td>P-02</td><td>¿Notifica incidentes?</td><td>Solo a petición</td></tr></table>")
+    off = sum(len(c) for c in contenido)
+    contenido.append(html + "\n")
+    for k, celda in enumerate(["P-01", "¿Cifra en tránsito?"]):  # renglones de las celdas: dentro de la tabla
+        lineas[1].append({"content": celda, "polygon": [1 + 2 * k, 4.2, 2.5 + 2 * k, 4.2, 2.5 + 2 * k, 4.35, 1 + 2 * k, 4.35],
+                          "spans": [{"offset": off + 10, "length": 4}]})
+    tabla = {"rowCount": 3, "columnCount": 3, "spans": [{"offset": off, "length": len(html)}], "cells": [],
+             "boundingRegions": [{"pageNumber": 1, "polygon": [1, 3.9, 7, 3.9, 7, 4.8, 1, 4.8]}]}
+    renglon(2, "4. Declaración", 1.0, "sectionHeading")
+    renglon(2, "El proveedor declara que la información es veraz.", 1.3)
+    return {"content": "".join(contenido), "tables": [tabla], "paragraphs": parrafos,
+            "pages": [{"pageNumber": n, "unit": "inch", "width": 8.5, "height": 11, "lines": lineas[n]} for n in (1, 2)]}
+
+
+def test_ocr_escaneado_pasa_por_el_mismo_codigo(tmp_path, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: llamadas.append(len(datos)) or respuesta_ocr())
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_904_GZZ-SEC-QQ_declaracion.pdf")
+    d = ex.documentos([ruta])[0]
+    assert (d.codigo, d.version, d.escaneado, d.familia) == ("GZZ-SEC-QQ", "2.0", True, "04_proveedores")
+    assert d.titulo == "Declaración de seguridad del proveedor"
+    reqs = {r.ubicacion: r for r in ex.extraer([ruta])}
+    assert reqs["Tabla 5 (§3), P-02"].columnas == {"#": "P-02", "Pregunta": "¿Notifica incidentes?", "Respuesta": "Solo a petición"}
+    assert reqs["§3"].texto == "Las respuestas del proveedor se recogen en la tabla siguiente."  # sin celdas ni pie
+    assert reqs["§4"].texto == "El proveedor declara que la información es veraz."
+    assert all("copia escaneada" not in r.texto for r in reqs.values())  # cabecera de página (rol pageHeader)
+    assert len(llamadas) == 1  # una sola llamada: lo demás sale de la caché
+
+
+def test_ocr_cache_por_hash_no_repite_la_llamada(tmp_path, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: llamadas.append(1) or respuesta_ocr())
+    ruta = pdf_escaneado(tmp_path / "Doc_905_GZZ-SEC-QQ_x.pdf")
+    assert ex.ocr(ruta) == respuesta_ocr() and ex.ocr(ruta) == respuesta_ocr()
+    assert len(llamadas) == 1
+    assert ex._cache_ocr(ex.sha256_archivo(ruta)).exists()
+    monkeypatch.setattr(ex, "OCR_ACTIVO", False)  # con la caché ya no hace falta el servicio
+    assert ex.ocr(ruta) == respuesta_ocr()
+
+
+def test_ocr_si_falla_el_servicio_sigue_sin_texto(tmp_path, monkeypatch):
+    def falla(datos):
+        raise RuntimeError("Falta la variable AZURE_DOCINTEL_ENDPOINT en .env")
+
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", falla)
+    monkeypatch.setattr(ex, "_vision_png", lambda png: (_ for _ in ()).throw(RuntimeError("Falta la variable X")))
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_906_GZZ-SEC-RR_x.pdf")
+    d = ex.documentos([ruta])[0]
+    assert d.escaneado and d.codigo == "GZZ-SEC-RR" and ex.extraer([ruta]) == []
+    assert ex.extraer_pdf(ruta).avisos == ["GZZ-SEC-RR: código tomado del nombre del archivo (OCR no disponible)"]
+
+
+# ---------------------------------------------------------------- Paso 7 · caché por hash del PDF
+
+
+def test_cache_no_reextrae_si_el_hash_no_cambia(tmp_path, monkeypatch):
+    import shutil
+
+    ruta = pdf_figuras(tmp_path / "a" / "05_registros" / "Doc_907_FIG-TST-1_x.pdf")
+    primera = ex.extraer_pdf(ruta)
+    assert primera.figuras and ex._cache_extraccion(ex.sha256_archivo(ruta)).exists()
+    ex._memoria.clear()
+    monkeypatch.setattr(ex, "_calcular", lambda r: pytest.fail("se reextrajo un PDF que no había cambiado"))
+    otra = tmp_path / "b" / "06_otra_familia" / "copia.pdf"  # mismo contenido en otra carpeta
+    otra.parent.mkdir(parents=True)
+    shutil.copy(ruta, otra)
+    segunda = ex.extraer_pdf(otra)
+    assert [r.model_dump() for r in segunda.requisitos] == [r.model_dump() for r in primera.requisitos]
+    assert segunda.figuras == primera.figuras
+    assert (segunda.documento.ruta, segunda.documento.familia) == (str(otra), "06_otra_familia")  # según dónde está
+
+
+def test_cache_reextrae_si_cambia_el_contenido(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "Doc_908_AAA-SEC-1_x.pdf", codigo="AAA-SEC-1")
+    assert ex.extraer_pdf(ruta).documento.codigo == "AAA-SEC-1"
+    ex._memoria.clear()
+    pdf_con_texto(ruta, codigo="AAA-SEC-2")  # mismo nombre, contenido distinto
+    assert ex.extraer_pdf(ruta).documento.codigo == "AAA-SEC-2"
+
+
+def test_cache_no_guarda_escaneados_sin_ocr(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "Doc_909_SUP-SEC-ZZ_x.pdf")
+    ex.extraer_pdf(ruta)
+    assert not ex._cache_extraccion(ex.sha256_archivo(ruta)).exists()  # se reextraerá cuando haya OCR
+
+
+def test_requisitos_documento_devuelve_copias(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "Doc_910_AAA-SEC-1_x.pdf")
+    pdf_prosa(ruta)
+    reqs = ex.requisitos_documento(ruta)
+    reqs[0].referencias.append("CAMBIADO")
+    assert "CAMBIADO" not in ex.requisitos_documento(ruta)[0].referencias
+
+
+def test_quitar_cabeceras_y_pies():
+    def L(p, y, t):
+        return ex.Linea(pagina=p, y0=y, y1=y + 6, x0=40, texto=t, tam=6, negrita=False)
+
+    lineas = [L(1, 20, "DOC-1 v1 — copia"), L(1, 400, "cuerpo"), L(1, 830, "Página 1 de 2"),
+              L(2, 20, "DOC-1 v1 — copia"), L(2, 400, "más cuerpo"), L(2, 830, "Página 2 de 2"), L(2, 20, "Nota única")]
+    assert [x.texto for x in ex.quitar_cabeceras_y_pies(lineas, 842, 2)] == ["cuerpo", "más cuerpo", "Nota única"]

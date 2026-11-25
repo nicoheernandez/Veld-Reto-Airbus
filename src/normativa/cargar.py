@@ -338,7 +338,17 @@ def guardar(clausulas: list[Clausula], salida: str | Path) -> None:
     Path(salida).write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _salida_utf8() -> None:
+    """La consola de Windows usa cp1252 y no sabe escribir «→» ni «·»: se pasa la salida a UTF-8."""
+    for flujo in (sys.stdout, sys.stderr):
+        try:
+            flujo.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):  # flujo sustituido (p. ej. capturado en tests)
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _salida_utf8()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("xml", help="Export XML de las Easy Access Rules")
     parser.add_argument("--salida", default=str(DATOS / "normativa.json"))
