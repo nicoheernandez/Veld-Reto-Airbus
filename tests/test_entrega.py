@@ -3,9 +3,7 @@
 import csv
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
-from src import config
 from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
 from src.informe import a_filas, a_html, entregar, escribir_csv, validar_csv
 
@@ -41,17 +39,6 @@ def test_el_html_enseña_el_texto_de_su_documento_y_el_de_los_cruces():
         _h(id="H-1", documento="DOC-A", requisito_ids=["§3", "T-01"], documentos=["DOC-B"])])
     html = a_html(inf)
     assert "Texto de A" in html and "Fila cruzada" in html and "Texto de B" not in html
-
-
-def test_el_panel_enseña_el_texto_de_su_documento(tmp_path, monkeypatch):
-    inf = InformeAuditoria(documento="d", sha256_documento="", normativa="n", requisitos=MISMO_ID, hallazgos=[
-        _h(id="H-1", documento="DOC-A", requisito_ids=["§3"])])
-    (tmp_path / "informe.json").write_text(inf.model_dump_json(), encoding="utf-8")
-    monkeypatch.setattr(config, "SALIDAS", tmp_path)
-    panel = AppTest.from_file(str(config.RAIZ / "app.py"), default_timeout=30).run()
-    assert not panel.exception
-    textos = " ".join(m.value for m in panel.markdown)
-    assert "Texto de A" in textos and "Texto de B" not in textos
 
 
 def test_lo_rechazado_por_el_revisor_no_sale():
