@@ -103,7 +103,9 @@ def test_nodo_demo():
 def test_nodo_devuelve_avisos(tmp_path):
     ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_911_SUP-SEC-XYZ_declaracion.pdf")
     salida = ex.nodo({"documentos": [str(ruta)]})
+    assert set(salida) == {"requisitos", "avisos"}  # documentos_info y parametros los pide el grafo aparte
     assert salida["avisos"] == ["SUP-SEC-XYZ: código tomado del nombre del archivo (OCR no disponible)"]
+    assert ex.nodo({"documentos": ["no_existe.pdf"]}) == {"requisitos": [], "avisos": []}
 
 
 # ---------------------------------------------------------------- Paso 1 · cabecera → Documento

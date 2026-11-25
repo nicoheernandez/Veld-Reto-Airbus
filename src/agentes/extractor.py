@@ -926,7 +926,7 @@ def rutas_pdf(rutas: list[str] | str | Path | None) -> list[Path]:
         p = Path(r)
         if p.is_dir():
             out.extend(sorted(p.rglob("*.pdf")))
-        elif p.suffix.lower() == ".pdf":
+        elif p.suffix.lower() == ".pdf" and p.is_file():
             out.append(p)
     vistos, unicos = set(), []
     for p in out:
@@ -1091,6 +1091,12 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     """Un `Documento` por PDF (carpetas incluidas), con `vigente` según LISTA-DOC si está entre las rutas."""
     if demo:
         return cargar_fixture("documentos_ejemplo", Documento)
+    return _documentos(rutas)
+
+
+def _documentos(rutas) -> list[Documento]:
+    """Implementación de `documentos()`; la usan también `parametros()` y `clausulas_estandar()`, que no deben
+    depender de que alguien sustituya la función pública."""
     pdfs = rutas_pdf(rutas)
     precargar_ocr(pdfs)
     precalcular(pdfs)
@@ -1885,14 +1891,14 @@ def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     """`Parametro` del estándar vigente (STD-SEC-001 en el corpus) encontrado entre las rutas."""
     if demo:
         return cargar_fixture("parametros_ejemplo", Parametro)
-    doc = estandar_vigente(documentos(rutas))
+    doc = estandar_vigente(_documentos(rutas))
     return parametros_documento(doc) if doc else []
 
 
 def clausulas_estandar(rutas: list[str] | str | Path | None) -> list:
     """Una `Clausula` (tipo estandar) por apartado del estándar vigente, con el texto de sus tablas (para el índice
     del puesto 2)."""
-    doc = estandar_vigente(documentos(rutas))
+    doc = estandar_vigente(_documentos(rutas))
     return clausulas_documento(doc) if doc else []
 
 
@@ -2070,7 +2076,7 @@ def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None
 def extraer_con_avisos(rutas: list[str] | str | None) -> tuple[list[Requisito], list[str]]:
     """Requisitos de uno o varios documentos (carpetas incluidas) y avisos de la extracción (código tomado del
     nombre del archivo, PDF sin código, páginas transcritas con el plan B de visión…)."""
-    docs = documentos(rutas)
+    docs = _documentos(rutas)
     out: list[Requisito] = []
     avisos: list[str] = []
     for d in docs:
@@ -2081,7 +2087,15 @@ def extraer_con_avisos(rutas: list[str] | str | None) -> tuple[list[Requisito], 
 
 
 def avisos(rutas: list[str] | str | None) -> list[str]:
-    return [a for d in documentos(rutas) for a in extraer_pdf(d.ruta).avisos]
+    """Avisos de la extracción de cada PDF (de la caché). Nunca falla: un PDF ilegible no da avisos aquí (su error
+    sale al extraerlo)."""
+    out: list[str] = []
+    for p in rutas_pdf(rutas):
+        try:
+            out.extend(extraer_pdf(p).avisos)
+        except Exception as e:  # noqa: BLE001 - los avisos son informativos
+            _log.debug("Sin avisos de %s: %s", p.name, e)
+    return out
 
 
 def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito]:
@@ -2092,11 +2106,14 @@ def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito
 
 
 def nodo(estado: dict) -> dict:
-    """Devuelve `requisitos` y `avisos` (list[str]: lo que el panel debe enseñar sobre la extracción)."""
+    """Devuelve `requisitos` (vía `extraer`, que es la interfaz que simulan los tests del grafo) y `avisos`
+    (list[str]: lo que el panel debe enseñar sobre la extracción). `documentos_info` y `parametros` los pide el grafo
+    a `documentos()` y `parametros()`, que leen la misma caché."""
     if estado.get("demo", False):
         return {"requisitos": extraer(None, demo=True), "avisos": []}
     rutas = estado.get("documentos") or estado.get("documento")
-    requisitos, avs = extraer_con_avisos(rutas)
+    requisitos = extraer(rutas)
+    avs = avisos(rutas)
     for a in avs:
         _log.warning("Extracción: %s", a)
     return {"requisitos": requisitos, "avisos": avs}
