@@ -2,8 +2,11 @@
 
 import csv
 
-from src.esquemas import Cita, Hallazgo, Requisito
-from src.informe import a_filas, escribir_csv, validar_csv
+from streamlit.testing.v1 import AppTest
+
+from src import config
+from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+from src.informe import a_filas, a_html, escribir_csv, validar_csv
 
 
 def _h(**kw):
@@ -19,6 +22,35 @@ def test_solo_salen_defectos_y_con_ubicacion_del_requisito():
     filas = a_filas([_h(id="H-1"), _h(id="H-2", veredicto="Cumple"), _h(id="H-3", veredicto="Requiere revisión")], REQ)
     assert len(filas) == 1
     assert (filas[0].documento, filas[0].ubicacion, filas[0].clausula) == ("SRS-SEC-C2L", "C2L-SEC-025 (§6.4)", "IS.I.OR.210")
+
+
+MISMO_ID = [Requisito(id="§3", texto="Texto de A", documento="DOC-A", ubicacion="§3 (A)", pagina=1),
+            Requisito(id="§3", texto="Texto de B", documento="DOC-B", ubicacion="§3 (B)", pagina=2)]
+
+
+def test_el_mismo_id_en_dos_documentos_no_se_mezcla():
+    hs = [_h(id="H-1", documento="DOC-A", requisito_ids=["§3"]), _h(id="H-2", documento="DOC-B", requisito_ids=["§3"])]
+    filas = a_filas(hs, MISMO_ID)
+    assert [(f.documento, f.ubicacion, f.pagina) for f in filas] == [("DOC-A", "§3 (A)", 1), ("DOC-B", "§3 (B)", 2)]
+
+
+def test_el_html_enseña_el_texto_de_su_documento_y_el_de_los_cruces():
+    cruzado = Requisito(id="T-01", texto="Fila cruzada", documento="DOC-B")
+    inf = InformeAuditoria(documento="d", sha256_documento="", normativa="n", requisitos=[*MISMO_ID, cruzado], hallazgos=[
+        _h(id="H-1", documento="DOC-A", requisito_ids=["§3", "T-01"], documentos=["DOC-B"])])
+    html = a_html(inf)
+    assert "Texto de A" in html and "Fila cruzada" in html and "Texto de B" not in html
+
+
+def test_el_panel_enseña_el_texto_de_su_documento(tmp_path, monkeypatch):
+    inf = InformeAuditoria(documento="d", sha256_documento="", normativa="n", requisitos=MISMO_ID, hallazgos=[
+        _h(id="H-1", documento="DOC-A", requisito_ids=["§3"])])
+    (tmp_path / "informe.json").write_text(inf.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(config, "SALIDAS", tmp_path)
+    panel = AppTest.from_file(str(config.RAIZ / "app.py"), default_timeout=30).run()
+    assert not panel.exception
+    textos = " ".join(m.value for m in panel.markdown)
+    assert "Texto de A" in textos and "Texto de B" not in textos
 
 
 def test_lo_rechazado_por_el_revisor_no_sale():

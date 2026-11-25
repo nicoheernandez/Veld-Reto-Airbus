@@ -25,6 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from src import esquemas
 from src.agentes import auditor, critico, extractor, reglas, trazabilidad
+from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
 from src.informe import generar
@@ -91,17 +92,63 @@ def supervisor(estado: Estado) -> dict:
 
 # ---------------------------------------------------------------- Envoltorios de los agentes
 # El grafo llama al `nodo` de cada agente y añade aquí lo suyo, sin tocar los archivos de sus dueños.
+# `parametros` y `documentos_info` viajan en el estado: cada `nodo` los lee de ahí si los necesita.
+
+
+def ids_unicos(hallazgos: list[Hallazgo]) -> list[Hallazgo]:
+    """Dos etapas (o dos documentos) pueden numerar igual: el repetido se renombra y se anota en su traza."""
+    reservados, vistos, out = {h.id for h in hallazgos}, set(), []
+    for h in hallazgos:
+        if h.id in vistos:
+            n = 2
+            while (nuevo := f"{h.id}-{n}") in reservados:
+                n += 1
+            reservados.add(nuevo)
+            h = h.model_copy(update={"id": nuevo, "traza": [*h.traza, f"grafo: ID {h.id} repetido, pasa a {nuevo}"]})
+        vistos.add(h.id)
+        out.append(h)
+    return out
 
 
 def paso_extractor(estado: Estado) -> dict:
-    return {"requisitos": [], **extractor.nodo(estado), "extraccion_hecha": True}
+    """Extractor. Red de seguridad: si su `nodo` no deja `documentos_info` o `parametros`, se piden aparte."""
+    res = {"requisitos": [], **extractor.nodo(estado), "extraccion_hecha": True}
+    if res.get("clausulas"):  # apartados de STD-SEC-001: se suman a la normativa, no la sustituyen
+        normativa = estado.get("clausulas", [])
+        ids = {c.id for c in normativa}
+        res["clausulas"] = normativa + [c for c in res["clausulas"] if c.id not in ids]
+    rutas = estado.get("documentos") or ([estado["documento"]] if estado.get("documento") else [])
+    for clave, modelo, nombre in (("documentos_info", Documento, "documentos"), ("parametros", Parametro, "parametros")):
+        if res.get(clave):
+            continue
+        if estado.get("demo"):
+            res[clave] = cargar_fixture(f"{nombre}_ejemplo", modelo)
+        else:
+            funcion = getattr(extractor, nombre, None)
+            res[clave] = list(funcion(rutas)) if callable(funcion) else []
+    return res
+
+
+def paso_reglas(estado: Estado) -> dict:
+    entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", []),
+               "documentos_obj": estado.get("documentos_info", [])}  # nombre que usa la rama issue-13 (puesto 3)
+    res = reglas.nodo(entrada)
+    return {**res, "hallazgos": ids_unicos(res.get("hallazgos", entrada["hallazgos"])), "reglas_hechas": True}
+
+
+def paso_critico(estado: Estado) -> dict:
+    res = dict(critico.nodo(estado))
+    if "hallazgos" in res:
+        res["hallazgos"] = ids_unicos(res["hallazgos"])
+    return res
 
 
 def paso_auditor(estado: Estado) -> dict:
     """Auditor. En las reevaluaciones cuenta las rondas: el bucle con el crítico termina siempre."""
     pendientes = set(estado.get("reevaluar") or [])
     if not pendientes:
-        return {**auditor.nodo(estado), "auditor_hecho": True}
+        res = auditor.nodo(estado)
+        return {**res, "hallazgos": ids_unicos(res.get("hallazgos", [])), "auditor_hecho": True}
     antes, nota = estado.get("hallazgos", []), None
     rondas = {h.id: h.rondas_reflexion for h in antes}
     try:
@@ -162,9 +209,9 @@ def construir():
     g.add_node("supervisor", supervisor)
     g.add_node("extractor", paso_extractor)
     g.add_node("auditor", paso_auditor)
-    g.add_node("reglas", reglas.nodo)
+    g.add_node("reglas", paso_reglas)
     g.add_node("trazabilidad", trazabilidad.nodo)
-    g.add_node("critico", critico.nodo)
+    g.add_node("critico", paso_critico)
     g.add_node("revision_humana", revision_humana)
     g.add_node("informe", informe)
 

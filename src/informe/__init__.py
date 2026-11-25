@@ -25,6 +25,28 @@ COLUMNAS = ["documento", "ubicacion", "tipo", "clausula", "justificacion"]  # ob
 EXTRA = ["confianza", "pagina", "evidencia"]  # opcionales, al final (la guía lo permite)
 
 
+def indexar(requisitos: list[Requisito]) -> dict[tuple[str | None, str], Requisito]:
+    """Requisitos por (documento, id): con 75 PDF los IDs se repiten entre documentos («§3», «R-01», «Tabla 1»).
+
+    La clave (None, id) solo existe si el ID es de un único documento: sirve a los hallazgos que no dicen el suyo.
+    """
+    indice, documentos = {}, {}
+    for r in requisitos:
+        indice.setdefault((r.documento, r.id), r)
+        documentos.setdefault(r.id, set()).add(r.documento)
+    for r in requisitos:
+        if len(documentos[r.id]) == 1:
+            indice.setdefault((None, r.id), r)
+    return indice
+
+
+def requisitos_de(h: Hallazgo, indice: dict[tuple[str | None, str], Requisito]) -> list[Requisito]:
+    """Requisitos del hallazgo: los de su documento y, en los cruces, los de los demás documentos implicados."""
+    documentos = (h.documento, *h.documentos)
+    encontrados = (next((indice[d, i] for d in documentos if (d, i) in indice), None) for i in h.requisito_ids)
+    return [r for r in encontrados if r]
+
+
 def clausula_principal(h: Hallazgo) -> str:
     """Cláusula del CSV: la que fija el hallazgo; si no, el punto IS.I.OR de la 1.ª cita de norma verificada; si no, '—'."""
     if h.clausula:
@@ -44,12 +66,12 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[Fila
     - Se quita lo repetido (mismo documento, ubicación y tipo), quedándose con el de más confianza:
       puntuar.py empareja cada defecto una sola vez y lo que sobra cuenta como falso positivo.
     """
-    req = {r.id: r for r in requisitos}
+    indice = indexar(requisitos)
     mejores: dict[tuple, tuple[float, FilaSalida]] = {}
     for h in hallazgos:
         if h.veredicto != Veredicto.NO_CUMPLE or h.revision_humana == "rechazado":
             continue
-        r = req.get(h.requisito_ids[0])
+        r = indice.get((h.documento, h.requisito_ids[0]))
         documento = h.documento or (r.documento if r else None) or ""
         ubicacion = h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])
         fila = FilaSalida(documento=documento, ubicacion=ubicacion, tipo=h.tipo,
@@ -129,11 +151,11 @@ def generar(estado: dict) -> dict:
 
 def a_html(inf: InformeAuditoria) -> str:
     """Informe exportable. Versión mínima: el puesto 5 la mejora en el hackathon."""
-    textos = {r.id: r.texto for r in inf.requisitos}
+    indice = indexar(inf.requisitos)
     filas = []
     for h in inf.hallazgos:
-        req = " · ".join(h.requisito_ids)
-        texto = escape(" / ".join(textos.get(r, "") for r in h.requisito_ids))
+        req = " · ".join([h.documento] * bool(h.documento) + h.requisito_ids)
+        texto = escape(" / ".join(r.texto for r in requisitos_de(h, indice)))
         if h.texto_resaltado:
             marca = escape(h.texto_resaltado)
             texto = texto.replace(marca, f"<mark>{marca}</mark>")
@@ -155,5 +177,5 @@ def a_html(inf: InformeAuditoria) -> str:
 <p>Documento: {escape(inf.documento)} (SHA-256 {inf.sha256_documento[:16]}…) · Normativa: {escape(inf.normativa)}</p>
 <p>Cumple: {cuenta.get('Cumple', 0)} · No cumple: {cuenta.get('No cumple', 0)} · Requiere revisión: {cuenta.get('Requiere revisión', 0)}</p>
 <p>Cláusulas sin cubrir: {escape(', '.join(inf.clausulas_sin_cubrir) or 'ninguna')}</p>
-<table><tr><th>ID</th><th>Requisitos</th><th>Tipo</th><th>Veredicto</th><th>Texto</th><th>Justificación</th><th>Citas</th><th>Confianza</th><th>Revisión</th></tr>
+<table><tr><th>ID</th><th>Documento y requisitos</th><th>Tipo</th><th>Veredicto</th><th>Texto</th><th>Justificación</th><th>Citas</th><th>Confianza</th><th>Revisión</th></tr>
 {''.join(filas)}</table></html>"""

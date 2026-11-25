@@ -59,7 +59,7 @@ def nodo(estado: dict) -> dict:
     if dudosos and estado.get("rondas_critico", 0) < MAX_RONDAS:
         argumentos = {h.id: "confianza baja: justifica con la cláusula exacta o pasa a Requiere revisión" for h in dudosos}
         return {"reevaluar": [h.id for h in dudosos], "argumentos_critico": argumentos, "critica_hecha": True}
-    ya = {h.id for h in hallazgos}
+    ya = {h.id for h in hallazgos if h.origen == "critico"}  # si choca con el ID de otra etapa, el grafo lo renombra
     nuevos = [h for h in consistencia(estado["requisitos"], demo) if h.id not in ya]
     # Lo nuevo también pasa por trazabilidad (sus citas se verifican en código)
     return {"hallazgos": hallazgos + nuevos, "critica_hecha": True, "trazabilidad_hecha": not nuevos}
