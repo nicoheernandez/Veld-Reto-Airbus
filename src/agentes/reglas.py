@@ -19,10 +19,14 @@ Hechas (con tests):
   corte del documento); compara el plazo transcurrido con el `Parametro` de STD-SEC-001 que
   mejor encaja por vocabulario de cabecera, no por nombre de documento.
 - `valor_prosa_vs_estandar`: número + unidad de tiempo en prosa frente al `Parametro` que corresponda.
+- `cruce_personal_cuentas` (fase B): une filas de personal y de cuentas por la columna "Empleado"
+  que ambas comparten (nunca por nombre de documento): cuenta activa de alguien que causó baja o
+  cambio de función, cuenta revocada más tarde del plazo de STD-SEC-001, o cuenta de alguien que
+  no figura en el registro de personal.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): cruces entre registros (REG-PER ↔ REG-ACC ↔
-REG-FOR, REG-VUL ↔ REG-EXC / REG-CAM); resúmenes que no cuadran con la tabla de detalle; fechas
-imposibles (corrección antes de detección); versiones de referencias frente a LISTA-DOC.
+Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR, REG-VUL ↔ REG-EXC / REG-CAM;
+resúmenes que no cuadran con la tabla de detalle; fechas imposibles (corrección antes de
+detección); versiones de referencias frente a LISTA-DOC.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 
 from src.esquemas import Cita, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
 
@@ -50,6 +54,11 @@ RE_PALABRA = re.compile(r"[a-z]+")
 _VACIAS = {
     "de", "la", "el", "en", "los", "las", "un", "una", "se", "a", "por", "con", "que", "para",
     "no", "su", "al", "y", "del", "o", "es", "sin", "lo", "sus",
+    # Unidades de tiempo y cuantificadores: aparecen en casi cualquier parámetro numérico de
+    # STD-SEC-001 (24 horas, 72 horas, 6 meses…), así que por sí solas no indican que la frase
+    # hable del MISMO concepto — si cuentan como solapamiento, "72 horas de notificación" empareja
+    # con "24 horas de revocación" sin que tengan nada que ver (falso positivo visto en --demo).
+    "hora", "dia", "mes", "ano", "anio", "minuto", "maximo", "maxima", "minimo", "minima",
 }
 # Palabras de cabecera, no nombres de documento (ver docs/puestos/puesto-3.md): se revisaron los 11 PDF
 # reales de datos/corpus/05_registros_operativos/ para fijar este vocabulario.
@@ -60,7 +69,9 @@ _FIN_PALABRAS = {
     "cierre", "resolucion", "correccion", "revocacion", "respuesta", "fin", "completado",
     "remediacion", "parcheo", "restauracion", "aprobacion", "revision", "notificacion", "vigente",
 }
-_ABIERTA_TOKENS = {"", "abierto", "pendiente", "encurso", "sincerrar", "nocerrado"}
+# Raíces, no palabras completas: así "abierta"/"abiertos" (género/número) y frases más largas como
+# "Pendiente de cierre" o "Sigue en curso" también se reconocen, no solo la palabra suelta exacta.
+_ABIERTA_RAICES = ("abiert", "pendient", "encurso", "sincerrar", "nocerrado")
 
 RE_FECHA_ISO = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 RE_FECHA_DMY = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
@@ -89,7 +100,7 @@ def _raiz(palabra: str) -> str:
 
     solapen: sin esto, un plural en la cabecera o en el texto del estándar no empareja con el singular.
     """
-    if len(palabra) > 5 and palabra.endswith("es"):
+    if len(palabra) >= 5 and palabra.endswith("es"):
         return palabra[:-2]
     if len(palabra) > 3 and palabra.endswith("s"):
         return palabra[:-1]
@@ -105,12 +116,19 @@ def _mejor_parametro(contexto: str, parametros: list[Parametro]) -> Parametro | 
     """El `Parametro` cuyo vocabulario (clave + texto) más se solapa con el contexto de la fila/frase.
 
     Nunca compara por nombre de documento: solo por palabras compartidas, así generaliza a otro corpus.
-    Exige `MIN_PALABRAS_COMPARTIDAS`: con un documento de 75 PDF una sola palabra genérica compartida
-    (p. ej. "acceso") empareja con el parámetro equivocado.
+    Dos condiciones, no una: exige `MIN_PALABRAS_COMPARTIDAS` en total (una sola palabra genérica
+    compartida, p. ej. "acceso", empareja con el parámetro equivocado) Y que el propio concepto del
+    parámetro — una palabra de su `clave`, p. ej. "revocación" en "revocacion_accesos" — aparezca en
+    la frase. Sin esto último, "72 horas de notificación" empareja con "24 horas de revocación" solo
+    por compartir una unidad de tiempo y un cuantificador, que no dicen nada del concepto. En caso de
+    duda (ninguna cláusula cumple ambas condiciones), no se devuelve nada: mejor no generar el hallazgo.
     """
     objetivo = _tokens(contexto)
     mejor, mejor_puntos = None, MIN_PALABRAS_COMPARTIDAS - 1
     for p in parametros:
+        tokens_clave = _tokens(p.clave)
+        if not (objetivo & tokens_clave):
+            continue  # el concepto del parámetro no aparece en la frase: no se adivina
         puntos = len(objetivo & _tokens(f"{p.clave} {p.texto}"))
         if puntos > mejor_puntos:
             mejor, mejor_puntos = p, puntos
@@ -134,6 +152,26 @@ def _fecha(valor: str | None) -> date | None:
 
 def _normalizar_unidad(palabra: str) -> str | None:
     return _UNIDAD_CANON.get(_sin_acentos(palabra.lower()))
+
+
+RE_HORA = re.compile(r"(\d{1,2}):(\d{2})")
+
+
+def _fecha_hora(valor: str | None) -> datetime | None:
+    """Como `_fecha`, pero conserva la hora si la celda la trae (p. ej. '2026-06-01 13:40'):
+
+    hace falta para plazos en horas como la revocación de accesos, donde el día no basta.
+    Sin hora en la celda, se asume 00:00 (siempre más exigente, nunca oculta un retraso real).
+    """
+    f = _fecha(valor)
+    if f is None:
+        return None
+    m = RE_HORA.search(valor)
+    hora, minuto = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    try:
+        return datetime(f.year, f.month, f.day, hora, minuto)
+    except ValueError:
+        return None
 
 
 def _hallazgo(n: int, r: Requisito, tipo: TipoHallazgo, clausula: str, justificacion: str, literal: str,
@@ -263,11 +301,13 @@ def _col_e_indice(items: list[tuple[str, str]], palabras: set[str], desde: int =
 
 
 def _valor_fecha_o_abierta(valor: str | None) -> tuple[date | None, bool]:
-    """(fecha, abierta). Si la celda es '-', '—', vacía, 'abierto'/'pendiente'/'— (abierto)'… la fila
+    """(fecha, abierta). Si la celda es '-', '—', vacía, o contiene 'abierto/a(s)', 'pendiente'
 
-    sigue abierta (se compacta a solo letras para no depender del guion exacto que use el PDF). Si no
-    es ni una fecha ni un token de "abierta" reconocido (p. ej. 'No aplica', 'Sí'), devuelve (None,
-    False): no es interpretable y la fila se descarta en vez de adivinar.
+    (sola o en una frase más larga, p. ej. 'Pendiente de cierre'), 'en curso', 'sin cerrar' o
+    'no cerrado', la fila sigue abierta (se compacta a solo letras para no depender del guion
+    exacto ni del género/número que use el PDF). Si no es ni una fecha ni un marcador de "abierta"
+    reconocido (p. ej. 'No aplica', 'Sí'), devuelve (None, False): no es interpretable y la fila se
+    descarta en vez de adivinar.
     """
     if valor is None:
         return None, False
@@ -275,7 +315,9 @@ def _valor_fecha_o_abierta(valor: str | None) -> tuple[date | None, bool]:
     if fecha is not None:
         return fecha, False
     compacto = re.sub(r"[^a-z]", "", _sin_acentos(valor.strip().lower()))
-    return None, compacto in _ABIERTA_TOKENS
+    if compacto == "":
+        return None, True
+    return None, any(raiz in compacto for raiz in _ABIERTA_RAICES)
 
 
 def _cita_entre(texto: str, cab_inicio: str, val_inicio: str, cab_fin: str, val_fin: str) -> str:
@@ -412,6 +454,119 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
     return out
 
 
+# ---------------------------------------------------------- Fase B: cruces entre registros
+
+_CUENTA_PALABRAS = {"cuenta"}
+_EMPLEADO_PALABRAS = {"empleado"}
+_NOMBRE_PALABRAS = {"nombre"}
+_BAJA_CAMBIO_PALABRAS = {"baja"}
+_REVOCACION_PALABRAS = {"revocacion"}
+
+
+def _col_por_palabras(r: Requisito, palabras: set[str]) -> tuple[str, str] | None:
+    for k, v in r.columnas.items():
+        if _tokens(k) & palabras:
+            return k, v
+    return None
+
+
+def _hallazgo_cruzado(n: int, r: Requisito, otros: list[Requisito], tipo: TipoHallazgo, clausula: str,
+                       justificacion: str, literal: str, regla: str) -> Hallazgo:
+    return Hallazgo(
+        id=f"R-{regla}-{n:03d}", tipo=tipo, requisito_ids=[r.id], veredicto="No cumple",
+        justificacion=justificacion, confianza=CONFIANZA_REGLA, documento=r.documento,
+        ubicacion=r.ubicacion or r.id, clausula=clausula, canal="cruzado", origen="regla",
+        documentos=sorted({o.documento for o in otros if o.documento}),
+        citas=[Cita(clausula_id=f"{r.documento} {r.id}", texto_literal=literal, tipo=TipoClausula.DOCUMENTO)],
+        texto_resaltado=literal, traza=[f"regla {regla}"],
+    )
+
+
+def cruce_personal_cuentas(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+    """REG-PER ↔ REG-ACC, pero sin nombrarlos: las filas de personal y de cuentas se reconocen por
+
+    sus columnas (personal: "Empleado" + "Nombre", sin "Cuenta"; cuentas: "Cuenta" + "Empleado") y
+    se unen por el valor de "Empleado", que ambos registros comparten. Dos defectos:
+    - cuenta activa (sin fecha de revocación) de un empleado que causó baja o cambio de función
+      (no hace falta `Parametro`: es un incumplimiento categórico, no un plazo);
+    - cuenta sí revocada, pero más tarde del plazo de STD-SEC-001 contado desde esa baja o cambio
+      (hace falta el `Parametro` de revocación; sin `parametros` no se calcula este caso).
+    Una cuenta de un empleado que no figura en absoluto en el registro de personal es
+    Trazabilidad incorrecta (no hay con qué fecha comparar un plazo).
+    """
+    filas = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    personal_ids: set[str] = set()
+    personal_bajas: dict[str, tuple[Requisito, str, str]] = {}
+    for r in filas:
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        nombre = _col_por_palabras(r, _NOMBRE_PALABRAS)
+        if not (empleado and nombre and not cuenta):
+            continue  # no es una fila de personal (p. ej. REG-FOR también tiene "Empleado" pero no "Nombre")
+        emp_id = empleado[1].strip()
+        personal_ids.add(emp_id)
+        baja = _col_por_palabras(r, _BAJA_CAMBIO_PALABRAS)
+        if baja and _fecha_hora(baja[1]) is not None:
+            personal_bajas[emp_id] = (r, baja[0], baja[1])
+    if not personal_ids:
+        return []  # no hay registro de personal en el lote: nada con lo que cruzar
+
+    parametro_revocacion = None
+    out: list[Hallazgo] = []
+    for r in filas:
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        if not (cuenta and empleado):
+            continue  # no es una fila de cuentas
+        emp_id = empleado[1].strip()
+        if emp_id.startswith(("—", "-")):
+            continue  # cuenta compartida sin titular individual (p. ej. "— (turno de operación)"):
+                      # no es que "no figure" la persona, es que no hay una persona que buscar
+        if emp_id not in personal_ids:
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, "IS.I.OR.210",
+                f"Cuenta asignada a {emp_id}, que no figura en el registro de personal.",
+                f"{empleado[0]}: {emp_id}", "cruce_per_acc",
+            ))
+            continue
+        if emp_id not in personal_bajas:
+            continue  # sigue en plantilla, sin baja ni cambio de función: nada que comprobar
+        r_per, cab_baja, val_baja = personal_bajas[emp_id]
+        fecha_baja = _fecha_hora(val_baja)
+        revocacion = _col_por_palabras(r, _REVOCACION_PALABRAS)
+        fecha_revocacion = _fecha_hora(revocacion[1]) if revocacion and revocacion[1] else None
+        if fecha_revocacion is None:
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r, [r_per], TipoHallazgo.NO_CUMPLE, "IS.I.OR.210",
+                f"Cuenta activa de {emp_id}, que según {r_per.documento} causó baja o cambio de función "
+                f"el {val_baja} ({cab_baja}).",
+                f"{cuenta[0]}: {cuenta[1]}", "cruce_per_acc",
+            ))
+            continue
+        horas = (fecha_revocacion - fecha_baja).total_seconds() / 3600
+        if horas < 0:
+            continue  # revocación antes de la baja: no es este el plazo que falla aquí
+        if parametro_revocacion is None and parametros:
+            contexto = f"{cuenta[0]} {revocacion[0]} {cab_baja}"
+            parametro_revocacion = _mejor_parametro(contexto, [p for p in parametros if p.unidad in A_HORAS])
+        if parametro_revocacion is None:
+            continue  # sin Parametro de revocación no se puede comparar el plazo
+        try:
+            cumple = comparar_parametro(horas, "horas", parametro_revocacion)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo_cruzado(
+            len(out) + 1, r, [r_per], TipoHallazgo.NO_CUMPLE, parametro_revocacion.clausula or "IS.I.OR.210",
+            f"Cuenta de {emp_id} revocada el {revocacion[1]}; {r_per.documento} registra su baja o cambio "
+            f"de función el {val_baja}: {horas:.0f} horas, supera el máximo de {parametro_revocacion.valor} "
+            f"{parametro_revocacion.unidad} de {parametro_revocacion.fuente}.",
+            f"{revocacion[0]}: {revocacion[1]}", "cruce_per_acc",
+        ))
+    return out
+
+
 REGLAS = [recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente]
 
 
@@ -421,6 +576,7 @@ def aplicar(
     documentos: list[Documento] | None = None,
 ) -> list[Hallazgo]:
     out = [h for regla in REGLAS for h in regla(requisitos)]
+    out += cruce_personal_cuentas(requisitos, parametros)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
@@ -428,14 +584,16 @@ def aplicar(
 
 
 def nodo(estado: dict) -> dict:
-    """Las reglas corren igual en demo y en real: no llaman a ningún servicio.
+    """Las reglas corren igual en demo y en real: no llaman a ningún servicio. Toda la lógica vive
 
-    `parametros` y `documentos` son opcionales en el estado (puesto 5 los añadirá cuando el
-    extractor los produzca); sin ellos, solo corren las 5 reglas que no dependen de STD-SEC-001.
+    en `aplicar()`; este nodo solo lee del estado y evita duplicados. `parametros`
+    (`list[Parametro]`) y `documentos_info` (`list[Documento]`) son opcionales — sin ellos solo
+    corren las reglas que no dependen de STD-SEC-001. Ojo: `estado["documentos"]` son rutas de PDF
+    (`list[str]`), no `Documento`; el campo con los `Documento` es `documentos_info`.
     """
     ya = {(h.documento, h.ubicacion) for h in estado["hallazgos"] if h.veredicto == "No cumple"}
     nuevos = [
-        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_obj"))
+        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"))
         if (h.documento, h.ubicacion) not in ya
     ]
     return {"hallazgos": estado["hallazgos"] + nuevos, "reglas_hechas": True}
