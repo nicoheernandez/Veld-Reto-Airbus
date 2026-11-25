@@ -2,7 +2,11 @@
 
 ## Hecho
 - Esqueleto con modo demo (fixtures/).
-- Extractor · paso 1 (puesto 1): cabecera de los PDF → `Documento` (código, versión, fecha, familia, nivel, escaneado).
+- Extractor (puesto 1), `python -m src.agentes.extractor datos/corpus` → `salidas/extraccion/{documentos,requisitos,parametros,clausulas_estandar,lista_doc}.json`:
+  1. cabecera → `Documento`; 2. prosa → un `Requisito` por ID ('C2L-SEC-025 (§6.4)') y uno por apartado ('§6.4', 'Capítulo 6 (§6)');
+  3. tablas → un `Requisito` por fila (con `columnas`) y uno por tabla, unidas entre páginas; 4. estándar vigente → `Parametro`
+  y `Clausula` (tipo estandar) por apartado; LISTA-DOC → `Documento.vigente`.
+- Diagnóstico de cobertura contra la clave (mismo emparejamiento que `puntuar.py`): `python -m src.agentes.diagnostico_extraccion --sin-nucleo`.
 
 ## Pendiente
 - Ver docstrings de cada archivo: plan de la versión real.
@@ -13,6 +17,12 @@
   la última entrada. `None` solo si no hay ninguna.
 
 ## Gotchas
+- Lectura: una sola extracción de caracteres por página (`IndicePagina`); `get_text(clip=…)` por celda creaba una página de
+  texto cada vez y era el 70 % del tiempo. `find_tables` solo en páginas con trazos dibujados. 75 PDF ≈ 70 s.
+- Tablas sin bordes (LibreOffice): las filas se reconstruyen por separación vertical (interlineado ≈ 1,17 × letra; entre filas
+  hay relleno de celda). Palabras cortadas sin guion ('Descripció
+n') se unen solo si el PDF deja espacio al final de los
+  renglones normales (`espacio_al_final`).
 - **PyMuPDF fijado a `pymupdf==2.1`.** `find_tables()` usa el modelo de layout de `pymupdf_layout` (ONNX, ~1,5 s/página)
   si el paquete está instalado. El extractor lo apaga con el interruptor interno `pymupdf._layout_enabled = False`
   (el público es `pymupdf4llm.use_layout(False)`, que no está en requirements) y solo lo enciende en los documentos

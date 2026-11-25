@@ -127,6 +127,7 @@ class Pdf:
     escaneado: bool = False
     lineas: list[Linea] = field(default_factory=list)  # cuerpo del documento en orden de lectura
     alto: float = 842.0
+    margenes: set[str] = field(default_factory=set)  # cabeceras y pies de página quitados (texto literal)
 
 
 def limpiar(texto: str | None) -> str:
@@ -414,9 +415,13 @@ def _leer_cache(ruta: str, mtime: float) -> Pdf:
         for i, idx in enumerate(indices, start=1):
             if idx is not None:
                 lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
-        lineas = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
+        cuerpo = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
+        margenes = {l.texto for l in lineas} - {l.texto for l in cuerpo}
+        lineas = cuerpo
+    else:
+        margenes = set()
     pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado,
-              lineas=lineas, alto=alto)
+              lineas=lineas, alto=alto, margenes=margenes)
     doc.close()
     return pdf
 
@@ -561,7 +566,8 @@ def documento(ruta: str | Path) -> Documento:
     """Cabecera de un PDF → `Documento` (sin `vigente`: eso lo pone `documentos()` con LISTA-DOC)."""
     ruta = Path(ruta)
     pdf = leer(ruta)
-    titulo, cab = cabecera(pdf.textos[0] if pdf.textos else "")
+    portada = "\n".join(l for l in (pdf.textos[0] if pdf.textos else "").splitlines() if l.strip() not in pdf.margenes)
+    titulo, cab = cabecera(portada)
     codigo = cab.get(CAB_CODIGO, "").replace(" ", "")
     if not RE_CODIGO.match(codigo):
         codigo = _codigo_fichero(ruta) or ruta.stem
@@ -584,7 +590,62 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     """Un `Documento` por PDF (carpetas incluidas), con `vigente` según LISTA-DOC si está entre las rutas."""
     if demo:
         return cargar_fixture("documentos_ejemplo", Documento)
-    return [documento(r) for r in rutas_pdf(rutas)]
+    docs = [documento(r) for r in rutas_pdf(rutas)]
+    marcar_vigentes(docs, lista_maestra(docs))
+    return docs
+
+
+# ---------------------------------------------------------------- 4a. LISTA-DOC → vigente
+
+RE_SUFIJO_VERSION = re.compile(r"-V\d+$", re.IGNORECASE)
+
+
+def _version(v: str | None) -> str:
+    """'v3.0', 'versión 3', '3' → '3.0'."""
+    m = re.search(r"(\d+)(?:\.(\d+))?", v or "")
+    return f"{m.group(1)}.{m.group(2) or 0}" if m else ""
+
+
+def lista_maestra(docs: list[Documento]) -> dict[str, list[dict]]:
+    """{código: [{version, estado, vigente, fecha, titulo}, …]} según la lista maestra (nivel 'lista_maestra').
+
+    La tabla se reconoce por sus cabeceras (código, versión, estado), no por su número. Vacío si no hay lista.
+    """
+    out: dict[str, list[dict]] = {}
+    for d in docs:
+        if d.nivel != "lista_maestra" or not d.ruta:
+            continue
+        for r in requisitos_documento(d.ruta, d):
+            if not r.columnas:
+                continue
+            col = {_sin_tildes(k): v for k, v in r.columnas.items()}
+            codigo = col.get("codigo") or col.get("documento")
+            estado = col.get("estado", "")
+            if not codigo or "version" not in col:
+                continue
+            out.setdefault(codigo.replace(" ", ""), []).append({
+                "version": _version(col["version"]), "estado": estado, "fecha": col.get("fecha"),
+                "titulo": col.get("titulo", ""), "vigente": _sin_tildes(estado).startswith("vigente"),
+            })
+    return out
+
+
+def version_vigente(lista: dict[str, list[dict]], codigo: str) -> str | None:
+    filas = lista.get(codigo) or lista.get(RE_SUFIJO_VERSION.sub("", codigo)) or []
+    return next((f["version"] for f in filas if f["vigente"]), None)
+
+
+def marcar_vigentes(docs: list[Documento], lista: dict[str, list[dict]]) -> None:
+    """`Documento.vigente`: True si su versión es la vigente en LISTA-DOC, False si es otra (sustituida o no
+    listada para ese código), None si el código no aparece. Admite el sufijo de versión en el código ('X-V2')."""
+    if not lista:
+        return
+    for d in docs:
+        filas = lista.get(d.codigo) or lista.get(RE_SUFIJO_VERSION.sub("", d.codigo))
+        if not filas or not d.version:  # sin versión (p. ej. escaneado aún sin OCR) no se puede decidir
+            continue
+        propia = next((f for f in filas if f["version"] == _version(d.version)), None)
+        d.vigente = bool(propia and propia["vigente"])
 
 
 # ---------------------------------------------------------------- 2. Prosa → Requisito
@@ -1088,14 +1149,181 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
     return out
 
 
-# ---------------------------------------------------------------- 4. Parámetros (pendiente)
+# ---------------------------------------------------------------- 4b. Estándar → Parametro y Clausula
+
+_UNIDADES = [  # (patrón, unidad del contrato, factor)
+    (r"segundos?|s\b", "minutos", 1 / 60), (r"minutos?|min\b", "minutos", 1), (r"horas?|h\b", "horas", 1),
+    (r"d[ií]as?(?: (?:laborables|naturales|h[aá]biles))?", "dias", 1), (r"semanas?", "dias", 7),
+    (r"mes(?:es)?", "meses", 1), (r"a[ñn]os?", "anios", 1), (r"caracteres", "caracteres", 1),
+    (r"%|por ciento", "porcentaje", 1), (r"intentos?(?: fallidos)?(?: consecutivos)?", "otro", 1),
+]
+RE_VALOR = re.compile(r"(\d+(?:[.,]\d+)?)\s*(" + "|".join(p for p, _, _ in _UNIDADES) + r")", re.IGNORECASE)
+RE_VERSION_PROTOCOLO = re.compile(r"\b(TLS|SSH|SSL)\s*v?(\d+(?:\.\d+)?)", re.IGNORECASE)
+RE_UMBRAL = re.compile(r"(?:≥|>=)\s*(\d+)\s+([A-Za-zÁÉÍÓÚáéíóú]+)|(\d+)\s*[–-]\s*\d+\s+([A-Za-zÁÉÍÓÚáéíóú]+)")
+PERIODICIDAD = {"diaria": (1, "dias"), "semanal": (7, "dias"), "mensual": (1, "meses"), "trimestral": (3, "meses"),
+                "semestral": (6, "meses"), "anual": (12, "meses")}
+# Cabeceras genéricas de la columna de valor: en esas tablas la clave es solo el nombre del parámetro.
+CABECERA_VALOR = {"valor", "valores", "parametro", "requisito", "criterio"}
+# Punto de Part-IS por tema (estructura de IS.I.OR, igual en cualquier corpus). Lo más específico primero.
+CLAUSULA_POR_TEMA = [
+    ("autoridad competente", "IS.I.OR.230"), ("hallazgo", "IS.I.OR.225"),
+    ("proveedor", "IS.I.OR.235"), ("subcontrat", "IS.I.OR.235"), ("contratad", "IS.I.OR.235"),
+    ("incidente", "IS.I.OR.220"), ("respuesta", "IS.I.OR.220"), ("recuperaci", "IS.I.OR.220"),
+    ("formaci", "IS.I.OR.240"), ("competencia", "IS.I.OR.240"), ("personal", "IS.I.OR.240"),
+    ("conservaci", "IS.I.OR.245"), ("retenci", "IS.I.OR.245"), ("registro", "IS.I.OR.245"),
+    ("sincronizaci", "IS.I.OR.245"),
+    # Medidas técnicas: son tratamiento del riesgo (IS.I.OR.210).
+    ("acceso", "IS.I.OR.210"), ("revoca", "IS.I.OR.210"), ("contrase", "IS.I.OR.210"), ("sesi[oó]n", "IS.I.OR.210"), ("cuenta", "IS.I.OR.210"),
+    ("cifrado", "IS.I.OR.210"), ("clave", "IS.I.OR.210"), ("cript", "IS.I.OR.210"), ("vulnerab", "IS.I.OR.210"),
+    ("parche", "IS.I.OR.210"), ("copia", "IS.I.OR.210"), ("restauraci", "IS.I.OR.210"), ("excepci", "IS.I.OR.210"),
+    ("manual", "IS.I.OR.250"), ("cambio", "IS.I.OR.255"),
+    ("auditor", "IS.I.OR.260"), ("revisi[oó]n por la direcci", "IS.I.OR.260"), ("correctiva", "IS.I.OR.260"),
+    ("evaluaci[oó]n de riesgos", "IS.I.OR.205"), ("nivel", "IS.I.OR.205"), ("riesgo", "IS.I.OR.210"),
+    ("pol[ií]ticas", "IS.I.OR.200"),
+]
+
+
+def _slug(texto: str, max_palabras: int = 8) -> str:
+    palabras = re.findall(r"[a-z0-9]+", _sin_tildes(texto))
+    return "_".join(palabras[:max_palabras])
+
+
+def _comparacion(contexto: str) -> str:
+    """'max' (plazos, periodicidades: no se puede superar) o 'min' (conservación, longitud, puntuación)."""
+    c = _sin_tildes(contexto)
+    if re.search(r"minim|como poco|no inferior|al menos(?! cada)|longitud", c):
+        return "min"
+    return "max"
+
+
+def _clausula_tema(citas: list[str], *textos: str) -> str | None:
+    """Punto de Part-IS de un parámetro: el que citen su celda de valor o su columna «Origen» (`citas`); si no, por
+    tema, mirando los textos en orden (nombre del parámetro, título del apartado): manda el primero reconocible."""
+    for texto in citas:
+        if m := RE_CLAUSULA_DECL.search(texto or ""):
+            return m.group(0).split("/")[0].strip()
+    for texto in textos:
+        t = _sin_tildes(texto or "")
+        for patron, clausula in CLAUSULA_POR_TEMA:
+            if re.search(_sin_tildes(patron), t):
+                return clausula
+    return None
+
+
+def valores(texto: str, nombre: str = "") -> list[tuple[str, float, str, str]]:
+    """Valores de un texto: [(etiqueta, valor, unidad, comparación)].
+
+    'Máximo 24 horas' → [('', 24, 'horas', 'max')]; 'Mayor: 30 días; menor: 90 días' → etiquetas 'mayor'/'menor';
+    'Al menos 24 meses' → 'min'; 'TLS 1.2 o superior' → ('tls', 1.2, 'version', 'min');
+    '≥15 Alto; 8–14 Medio; <8 Bajo' → umbrales inferiores ('alto', 15, 'otro', 'min'), ('medio', 8, …).
+    """
+    out: list[tuple[str, float, str, str]] = []
+    umbrales = RE_UMBRAL.findall(texto)
+    if umbrales:
+        for a, et_a, b, et_b in umbrales:
+            out.append((_slug(et_a or et_b), float(a or b), "otro", "min"))
+        return out
+    for m in RE_VERSION_PROTOCOLO.finditer(texto):
+        out.append((_slug(m.group(1)), float(m.group(2)), "version", "min"))
+    for trozo in re.split(r";", texto):
+        etiqueta = _slug(trozo.split(":")[0], 3) if ":" in trozo else ""
+        for m in RE_VALOR.finditer(trozo):
+            if RE_VERSION_PROTOCOLO.search(trozo[max(0, m.start() - 6):m.end()]):
+                continue
+            unidad, factor = next((u, f) for p, u, f in _UNIDADES if re.fullmatch(p, m.group(2), re.IGNORECASE))
+            valor = float(m.group(1).replace(",", ".")) * factor
+            out.append((etiqueta, valor, unidad, _comparacion(f"{nombre} {trozo}")))
+        if not RE_VALOR.search(trozo):
+            for palabra, (v, u) in PERIODICIDAD.items():
+                if re.search(rf"\b{palabra}\b", _sin_tildes(trozo)):
+                    out.append((etiqueta, float(v), u, "max"))
+    return out
+
+
+def estandar_vigente(docs: list[Documento]) -> Documento | None:
+    """El estándar de rango superior en vigor: nivel 'estandar' y vigente según LISTA-DOC (si no hay lista, el de
+    versión más alta cuya cabecera no lo declare sustituido)."""
+    estandares = [d for d in docs if d.nivel == "estandar" and d.ruta]
+    if not estandares:
+        return None
+    vigentes = [d for d in estandares if d.vigente] or \
+        [d for d in estandares if d.vigente is None and "sustitu" not in _sin_tildes(d.titulo)] or estandares
+    return max(vigentes, key=lambda d: tuple(int(x) for x in re.findall(r"\d+", d.version or "0")[:2]))
+
+
+def parametros_documento(doc: Documento) -> list[Parametro]:
+    """Un `Parametro` por cada valor numérico de las tablas y de la prosa del estándar."""
+    fuente_base = f"{doc.codigo} v{doc.version}" if doc.version else doc.codigo
+    out: list[Parametro] = []
+    vistos: dict[str, int] = {}
+
+    def anadir(clave: str, valor: float, unidad: str, comp: str, texto: str, seccion: str | None,
+               citas: list[str], *temas: str):
+        if not clave:
+            return
+        n = vistos.get(clave, 0)
+        vistos[clave] = n + 1
+        clave = clave if n == 0 else f"{clave}_{n + 1}"
+        out.append(Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
+                             fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base,
+                             clausula=_clausula_tema(citas, *temas)))
+
+    reqs = requisitos_documento(doc.ruta, doc)
+    titulos = {r.seccion: r.texto for r in reqs if r.id.startswith("§")}
+    for r in reqs:
+        if r.columnas:  # fila de una tabla del estándar
+            cab = list(r.columnas)
+            etiqueta = r.columnas[cab[0]]
+            for h in cab[1:]:
+                nombre = etiqueta if _sin_tildes(h) in CABECERA_VALOR else f"{h} {etiqueta}"
+                origen = [v for k, v in r.columnas.items() if _sin_tildes(k) in ("origen", "fuente", "referencia")]
+                for et, valor, unidad, comp in valores(r.columnas[h], nombre):
+                    anadir("_".join(x for x in (_slug(nombre), et) if x), valor, unidad, comp,
+                           f"{etiqueta}: {r.columnas[h]}", r.seccion, [r.columnas[h], *origen], nombre,
+                           titulos.get(r.seccion, ""))
+        elif r.id.startswith("§"):  # prosa: frases con un valor y una cota («máximo», «al menos»…)
+            for frase in re.split(r"(?<=[.;])\s+", r.texto):
+                if not re.search(r"m[aá]xim|m[ií]nim|al menos|como mucho|no (?:puede|podr[aá]) superar", frase, re.I):
+                    continue
+                for et, valor, unidad, comp in valores(frase, frase):
+                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.seccion, [frase], frase,
+                           titulos.get(r.seccion, ""))
+    return out
 
 
 def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list[Parametro]:
-    """`Parametro` de STD-SEC-001 (el vigente) encontrado entre las rutas."""
+    """`Parametro` del estándar vigente (STD-SEC-001 en el corpus) encontrado entre las rutas."""
     if demo:
         return cargar_fixture("parametros_ejemplo", Parametro)
-    raise NotImplementedError("Paso 4 (STD-SEC-001 → Parametro): pendiente")
+    doc = estandar_vigente(documentos(rutas))
+    return parametros_documento(doc) if doc else []
+
+
+def clausulas_estandar(rutas: list[str] | str | Path | None) -> list:
+    """Una `Clausula` (tipo estandar) por apartado del estándar vigente, con el texto de sus tablas (para el índice
+    del puesto 2)."""
+    doc = estandar_vigente(documentos(rutas))
+    return clausulas_documento(doc) if doc else []
+
+
+def clausulas_documento(doc: Documento) -> list:
+    from src.esquemas import Clausula, TipoClausula
+
+    reqs = requisitos_documento(doc.ruta, doc)
+    tablas = {}
+    for r in reqs:
+        if r.canal == "tabla" and not r.columnas:
+            tablas.setdefault(r.seccion, []).append(r.texto)
+    out = []
+    pdf = leer(doc.ruta)
+    titulos = {a.num: a.titulo for a in recorrer(pdf)[0]}
+    for r in reqs:
+        if not r.id.startswith("§"):
+            continue
+        cuerpo = "\n".join(x for x in [r.texto if r.texto != titulos.get(r.seccion) else "", *tablas.get(r.seccion, [])] if x)
+        out.append(Clausula(id=f"{doc.codigo} {r.id}", titulo=titulos.get(r.seccion, r.id), texto=cuerpo or r.texto,
+                            tipo=TipoClausula.ESTANDAR, parte="STD", fuente=f"{doc.codigo} v{doc.version}"))
+    return out
 
 
 def requisitos_documento(ruta: str | Path, doc: Documento | None = None) -> list[Requisito]:
@@ -1151,14 +1379,15 @@ def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
     for d in docs:
         reqs.extend(requisitos_documento(d.ruta, d))
     _filtrar_referencias(reqs, {d.codigo for d in docs})
-    try:
-        params = parametros(rutas)
-    except NotImplementedError:
-        params = []
-    salidas = {"documentos": docs, "requisitos": reqs, "parametros": params}
+    std = estandar_vigente(docs)
+    salidas = {"documentos": docs, "requisitos": reqs,
+               "parametros": parametros_documento(std) if std else [],
+               "clausulas_estandar": clausulas_documento(std) if std else []}
     for nombre, objetos in salidas.items():
         (carpeta / f"{nombre}.json").write_text(
             json.dumps([o.model_dump(mode="json") for o in objetos], ensure_ascii=False, indent=1), encoding="utf-8")
+    (carpeta / "lista_doc.json").write_text(json.dumps(lista_maestra(docs), ensure_ascii=False, indent=1),
+                                            encoding="utf-8")
     return {k: len(v) for k, v in salidas.items()}
 
 
@@ -1173,5 +1402,6 @@ if __name__ == "__main__":
     a = ap.parse_args()
     t0 = time.time()
     n = guardar(a.rutas, a.salida)
-    print(f"{n['documentos']} documentos, {n['requisitos']} requisitos, {n['parametros']} parámetros "
-          f"en {time.time() - t0:.1f} s", file=sys.stderr)
+    sys.stderr.reconfigure(encoding="utf-8")
+    print(f"{n['documentos']} documentos, {n['requisitos']} requisitos, {n['parametros']} parámetros, "
+          f"{n['clausulas_estandar']} apartados del estándar en {time.time() - t0:.1f} s", file=sys.stderr)

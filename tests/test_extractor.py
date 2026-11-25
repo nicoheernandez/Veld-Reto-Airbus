@@ -512,6 +512,91 @@ def test_tabla_sin_bordes_filas_por_separacion(tmp_path):
     assert [r.ubicacion for r in filas_req] == ["Tabla 1 (§1), ZK-01", "Tabla 1 (§1), ZK-02", "Tabla 1 (§1), ZK-03"]
 
 
+# ---------------------------------------------------------------- Paso 4 · estándar → Parametro, LISTA-DOC → vigente
+
+
+def _pdf_doc(ruta: Path, codigo: str, version: str, tipo: str, apartado: str, pie: str, filas: list[list[str]],
+             anchos: list[float]) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = _portada(page, codigo, version, tipo, titulo=f"Documento {codigo}")
+    _Escritor._html(page, 45, y, f"<b>{apartado}</b>", 13)
+    _Escritor._html(page, 45, y + 25, f"<b>{pie}</b>", 10)
+    _rejilla_pdf(page, 45, y + 45, anchos, filas)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+@pytest.fixture(scope="module")
+def corpus_estandar(tmp_path_factory):
+    base = tmp_path_factory.mktemp("std") / "02_politicas"
+    _pdf_doc(base / "Doc_950_LST-001_lista.pdf", "LST-001", "2.0", "Lista maestra (documento de referencia)",
+             "1. Documentos", "Tabla 1. Lista maestra.",
+             [["Código", "Título", "Versión", "Estado"], ["NRM-900", "Norma", "4.0", "Vigente"],
+              ["NRM-900", "Norma", "1.0", "Sustituido por la versión 4.0"], ["POL-777", "Política", "2.0", "Vigente"]],
+             [80, 120, 60, 200])
+    _pdf_doc(base / "Doc_951_NRM-900_norma.pdf", "NRM-900", "4.0", "Estándar corporativo (documento de referencia)",
+             "2. Parámetros de acceso", "Tabla 1. Parámetros de acceso.",
+             [["Parámetro", "Valor", "Origen"], ["Revocación de accesos", "Máximo 12 horas", "Corporativo"],
+              ["Longitud mínima de clave", "16 caracteres", "Corporativo"],
+              ["Conservación de registros", "Al menos 36 meses", "Part-IS IS.I.OR.245"],
+              ["Plazo de acciones", "Mayor: 20 días; menor: 60 días", "Corporativo"]], [170, 170, 120])
+    _pdf_doc(base / "Doc_952_NRM-900-V1_norma.pdf", "NRM-900-V1", "1.0", "Estándar corporativo — versión sustituida",
+             "2. Parámetros de acceso", "Tabla 1. Parámetros de acceso.",
+             [["Parámetro", "Valor", "Origen"], ["Revocación de accesos", "Máximo 72 horas", "Corporativo"]], [170, 170, 120])
+    _pdf_doc(base / "Doc_953_POL-777_politica.pdf", "POL-777", "1.0", "Política temática", "1. Objeto",
+             "Tabla 1. Nada.", [["A", "B"], ["x", "y"]], [100, 100])
+    return base
+
+
+def test_lista_doc_marca_vigentes_por_codigo_y_version(corpus_estandar):
+    docs = {d.codigo: d for d in ex.documentos(corpus_estandar)}
+    assert docs["NRM-900"].vigente is True
+    assert docs["NRM-900-V1"].vigente is False  # sufijo de versión en el código; v1.0 sustituida
+    assert docs["POL-777"].vigente is False  # la lista dice que la vigente es la 2.0
+    assert docs["LST-001"].vigente is None  # no se lista a sí misma
+    lista = ex.lista_maestra(list(docs.values()))
+    assert ex.version_vigente(lista, "NRM-900") == "4.0" and ex.version_vigente(lista, "NRM-900-V1") == "4.0"
+    sin_version = Documento(codigo="POL-777", version=None)
+    ex.marcar_vigentes([sin_version], lista)
+    assert sin_version.vigente is None  # escaneado sin OCR: no se sabe
+
+
+def test_parametros_del_estandar_vigente(corpus_estandar):
+    ps = {p.clave: p for p in ex.parametros(corpus_estandar)}
+    assert set(ps) == {"revocacion_de_accesos", "longitud_minima_de_clave", "conservacion_de_registros",
+                       "plazo_de_acciones_mayor", "plazo_de_acciones_menor"}
+    r = ps["revocacion_de_accesos"]
+    assert (r.valor, r.unidad, r.comparacion, r.clausula) == (12, "horas", "max", "IS.I.OR.210")  # no las 72 h de la V1
+    assert r.fuente == "NRM-900 v4.0 §2" and r.texto == "Revocación de accesos: Máximo 12 horas"
+    assert (ps["longitud_minima_de_clave"].comparacion, ps["longitud_minima_de_clave"].unidad) == ("min", "caracteres")
+    assert (ps["conservacion_de_registros"].comparacion, ps["conservacion_de_registros"].clausula) == ("min", "IS.I.OR.245")
+    assert (ps["plazo_de_acciones_menor"].valor, ps["plazo_de_acciones_menor"].unidad) == (60, "dias")
+
+
+def test_clausulas_del_estandar_por_apartado(corpus_estandar):
+    cl = ex.clausulas_estandar(corpus_estandar)
+    assert [c.id for c in cl] == ["NRM-900 §2"]
+    assert cl[0].tipo.value == "estandar" and cl[0].parte == "STD" and "Máximo 12 horas" in cl[0].texto
+
+
+@pytest.mark.parametrize("texto, nombre, esperado", [
+    ("Máximo 24 horas", "", [("", 24, "horas", "max")]),
+    ("Al menos cada 6 meses", "", [("", 6, "meses", "max")]),
+    ("Al menos 24 meses", "Conservación", [("", 24, "meses", "min")]),
+    ("Por el RSI, máximo 5 días laborables", "", [("", 5, "dias", "max")]),
+    ("Deriva máxima de 30 segundos", "", [("", 0.5, "minutos", "max")]),
+    ("TLS 1.3 o superior", "", [("tls", 1.3, "version", "min")]),
+    ("Puntuación mínima del 75 %", "", [("", 75, "porcentaje", "min")]),
+    ("Frecuencia semanal; una copia fuera de línea", "", [("", 7, "dias", "max")]),
+    ("P (1–5) × I (1–5): ≥12 Alto; 6–11 Medio; <6 Bajo", "", [("alto", 12, "otro", "min"), ("medio", 6, "otro", "min")]),
+    ("Obligatoria en todo acceso remoto", "", []),
+])
+def test_valores(texto, nombre, esperado):
+    assert ex.valores(texto, nombre) == esperado
+
+
 def test_quitar_cabeceras_y_pies():
     def L(p, y, t):
         return ex.Linea(pagina=p, y0=y, y1=y + 6, x0=40, texto=t, tam=6, negrita=False)
