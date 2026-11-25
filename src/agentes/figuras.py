@@ -61,7 +61,7 @@ PARALELO = 8  # llamadas de visión a la vez
 MAX_CONTEXTO = 24_000  # caracteres de prosa por figura (~6.000 tokens)
 UMBRAL_CONFIANZA = 0.6  # el mismo que el crítico: por debajo, Requiere revisión
 CLAUSULA_RESIDUAL = "IS.I.OR.210"  # si el modelo no da un punto válido (misma decisión que el auditor)
-VERSION_PROMPT = "v2-comparar"  # forma parte de la clave de la caché: cambiar el prompt invalida lo guardado
+VERSION_PROMPT = "v5-comparar"  # forma parte de la clave de la caché: cambiar el prompt invalida lo guardado
 RE_PUNTO = re.compile(r"^IS\.I\.OR\.2\d\d$")
 
 # ---------------------------------------------------------------- Prompt (ejemplos inventados, nunca de la clave)
@@ -84,9 +84,19 @@ que la figura contradice u omite:
 - la prosa dice que algo pasa por un elemento (DMZ, cortafuegos, pasarela…) y la figura dibuja un camino que lo evita;
 - la prosa exige una protección (cifrado, autenticación…) y la figura dibuja ese flujo sin ella o con una etiqueta que
   la niega.
-NO es inconsistencia: que la figura tenga más detalle que la prosa; que la prosa sea genérica y la figura la cumpla
-de forma concreta; que la figura no dibuje algo que la prosa no menciona; sinónimos o diferencias de redacción; tu
-opinión sobre si el diseño es bueno.
+NO es inconsistencia:
+- que la figura tenga más detalle que la prosa, o que la prosa sea genérica y la figura la cumpla de forma concreta;
+- una flecha o conexión SIN etiqueta: no dice que el canal vaya sin protección. Solo cuenta una etiqueta que la niegue
+  o la contradiga (p. ej. «sin cifrar» o un protocolo en claro);
+- una etiqueta distinta pero de la misma naturaleza que lo que pide la prosa (otra versión de un protocolo cifrado,
+  otro método de autenticación fuerte), sobre todo si la prosa admite alternativas («o equivalente»);
+- que la figura no dibuje un detalle que exige OTRO requisito (etiquetar, registrar, autorizar, conservar…): una figura
+  es un resumen. Solo cuenta que falte o esté desordenado un elemento de la secuencia o la estructura que la prosa
+  enumera para lo que la figura representa (los pasos del procedimiento, las etapas del ciclo, el camino por la DMZ…);
+- que la prosa diga que algo es opcional y la figura lo dibuje como un paso más (si hay defecto, es de la prosa);
+- que la figura siga tal cual la secuencia que enumera el párrafo que la presenta, aunque otra frase más general del
+  documento la resuma de otra forma: manda ese párrafo;
+- sinónimos o diferencias de redacción, o tu opinión sobre si el diseño es bueno.
 Para cada una:
 - explicacion: una frase «La prosa dice … pero la figura …».
 - cita_texto: el fragmento de la PROSA que la figura contradice, copiado literalmente, sin cambiar una letra. Nunca
@@ -116,11 +126,14 @@ una flecha «acceso de soporte» de Internet a la Red de taller.
   "confianza": 0.9}]}
 
 Ejemplo 3 (inventado, sin inconsistencia). Pie: «Figura 3. Flujo de telemetría». Prosa: «Los datos de telemetría
-viajan siempre por canales cifrados.» La figura dibuja Sensor → Pasarela (TLS 1.2) → Archivo (TLS 1.3).
-{"descripcion": {"tipo": "flujo", "elementos": ["Sensor", "Pasarela", "Archivo", "Sensor → Pasarela (TLS 1.2)",
-  "Pasarela → Archivo (TLS 1.3)"], "pasos": ["Sensor", "Pasarela", "Archivo"]},
+viajan siempre por canales cifrados.» y, en otro apartado, «Cada exportación se anota en el diario de auditoría.» La
+figura dibuja Sensor → Pasarela (TLS 1.2) → Archivo → Exportación, con la última flecha sin etiqueta.
+{"descripcion": {"tipo": "flujo", "elementos": ["Sensor", "Pasarela", "Archivo", "Exportación",
+  "Sensor → Pasarela (TLS 1.2)", "Pasarela → Archivo", "Archivo → Exportación"],
+  "pasos": ["Sensor", "Pasarela", "Archivo", "Exportación"]},
  "inconsistencias": []}
-(TLS 1.2 es un canal cifrado y la prosa no exige una versión concreta.)
+(TLS 1.2 es un canal cifrado y la prosa no exige una versión; las flechas sin etiqueta no dicen que vayan en claro; la
+anotación en el diario es un detalle de otro requisito, no un paso del flujo que la figura resume.)
 """
 
 

@@ -70,6 +70,17 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 - 25/11 noche · `figuras.py` adaptado al extractor de `issue-11` sin tocarlo: completa el requisito de figura del extractor (por documento y ubicación) en vez de duplicarlo, genera `figuras.json` en `<salida>/figuras/` con `extractor.exportar_figuras()` en cada ejecución y llama a la visión con 8 a la vez. Probado con el código real de `issue-11` en 3 PDF: 7 de 7 figuras completadas, 0 requisitos de más. Falta que el puesto 5 añada la etapa `figuras` al grafo, después del extractor.
 - 25/11 noche · **Cobertura real de la extracción** (main 0da0181, OCR apagado, 75 PDF en 97 s, 8086 requisitos, 59 figuras): **146/171 = 85,4 % sin núcleo** (techo del recall). prosa 35/35 · cruzado 47/47 · figura 7/7 · tabla 57/82. Las 25 que faltan son todas de 3 escaneados sin OCR (SUP-SEC-HAL 10, SUP-SEC-AER 8, AUD-2026-01 7); el resto de familias, 100 %. `cobertura_extraccion` y `diagnostico_extraccion` (puesto 1) dan exactamente lo mismo: se mantienen los dos de momento. Con recall 0,251 y techo 0,854, lo que falta es detección (auditor y reglas), no extracción, salvo el OCR.
 - 25/11 noche · 301 pares (documento, id) repetidos en la extracción (224 prosa + fila de matriz de la misma ID). En la clave no hay dos defectos con el mismo ID específico en un documento, así que no cuesta aciertos; solo afecta a qué texto sale como evidencia en el informe.
+- 26/11 madrugada · **Figuras con visión (issue-41)**: una llamada por figura (imagen + pie + prosa del documento) que describe y compara; el código exige cita literal en la prosa y punto IS.I.OR.2xx. Medido sobre main 0da0181 (solo reglas) + hallazgos de figura, con el CSV generado como el informe:
+  | Versión del prompt | Sin núcleo F1 · P · R | Figuras en docs con clave | Fuera de clave |
+  | --- | --- | --- | --- |
+  | (solo reglas) | 0.386 · 0.827 · 0.251 | — | — |
+  | v2 | 0.429 · 0.806 · 0.292 | 9/12 aciertos · 3 FP (Figura 2 de C2L, MPS, MDR) | 39 |
+  | v3 (+ flechas sin etiqueta, detalles de otros requisitos, opcional) | 0.435 · 0.847 · 0.292 | 9/12 · 0 FP | 30 (1 FP visto a mano: ICD-RMG-PRV) |
+  | v4 (+ manda el párrafo que presenta la figura) | 0.433 · 0.833 · 0.292 | 9/12 · 1 FP (C2L Fig. 2: TLS 1.2 frente a «TLS 1.3 o equivalente») | 29 |
+  | **v5** (+ alternativa equivalente no es defecto) | **0.435 · 0.847 · 0.292** | **9/12 · 0 FP · cláusula 100 %** | 29 |
+  v5 en dos pasadas independientes (sin caché): resultado idéntico. 59 figuras en ~1 min 40 s con 8 llamadas a la vez. Sin núcleo: +7 aciertos (7/7 figuras), 0 FP.
+  No detecta 3 del núcleo (GCS Fig. 1 y 2, ISMS-POL Fig. 2): la prosa de su apartado no enumera lo que falta (p. ej. el PDCA sin «Actuar» solo se ve sabiendo la norma). Límite aceptado: pedirlo sin texto que lo respalde dispara los FP.
+- 26/11 · Ojo: `python -m pytest` ejecuta el grafo en demo y **sobrescribe `salidas/`** (respuestas.csv, hallazgos.json). Tras pasar los tests, volver a ejecutar el grafo antes de medir con `--solo-evaluar` o con hallazgos.json.
 
 ## Pendiente
 - Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
