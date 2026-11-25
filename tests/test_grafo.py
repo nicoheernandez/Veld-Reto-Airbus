@@ -58,6 +58,7 @@ def corpus(tmp_path):
     (carpeta / "01_especificaciones" / "SRS-SEC-DEMO.PDF").write_bytes(b"%PDF-1.4 falso")
     (carpeta / "enunciado.pdf").write_bytes(b"%PDF-1.4 ajeno")
     (carpeta / "notas.txt").write_text("no es un PDF", encoding="utf-8")
+    (carpeta / "carpeta.pdf").mkdir()
     return carpeta
 
 
@@ -86,10 +87,11 @@ def test_supervisor_solo_mira_banderas():
     orden = []
     banderas = {"extractor": "extraccion_hecha", "auditor": "auditor_hecho", "reglas": "reglas_hechas",
                 "trazabilidad": "trazabilidad_hecha", "critico": "critica_hecha", "revision_humana": "revision_hecha"}
-    while (paso := supervisor(estado)["siguiente"]) in banderas:
+    for _ in banderas:
+        paso = supervisor(estado)["siguiente"]
         orden.append(paso)
-        estado[banderas[paso]] = True  # sin requisitos ni hallazgos en ningún momento
-    assert orden == list(banderas) and paso == "informe"
+        estado[banderas.get(paso)] = True  # sin requisitos ni hallazgos en ningún momento
+    assert orden == list(banderas) and supervisor(estado)["siguiente"] == "informe"
     assert supervisor({**estado, "reevaluar": ["H-1"]})["siguiente"] == "auditor"
     assert supervisor({**estado, "informe": {}})["siguiente"] == "__end__"
 
@@ -259,6 +261,11 @@ def test_ids_repetidos_se_renombran_y_se_anota():
     hs = grafo.ids_unicos([hallazgo(id="H-1"), hallazgo(id="H-1"), hallazgo(id="H-1-2"), hallazgo(id="H-2")])
     assert [h.id for h in hs] == ["H-1", "H-1-3", "H-1-2", "H-2"]
     assert hs[1].traza == ["grafo: ID H-1 repetido, pasa a H-1-3"] and hs[0].traza == []
+
+
+def test_tras_las_reglas_los_ids_ya_son_unicos(monkeypatch):
+    monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [*estado["hallazgos"], hallazgo(id="H-1", origen="regla")]})
+    assert [h.id for h in grafo.paso_reglas({"hallazgos": [hallazgo(id="H-1")]})["hallazgos"]] == ["H-1", "H-1-2"]
 
 
 def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):

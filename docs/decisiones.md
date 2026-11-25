@@ -24,3 +24,8 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 tarde · Las citas pueden ser de Part-IS, de STD-SEC-001 o del propio documento (TipoClausula estandar / documento) y se verifican en código · muchos defectos se prueban con el estándar o con otro registro.
 - 25/11 tarde · Puestos por niveles: 1 lectura de PDF y catálogo, 2 auditor y RAG, 3 reglas y registros, 4 evaluación y multimodal, 5 orquestación, trazabilidad, crítico, panel y pitch.
 - 25/11 tarde · Guía oficial: la cláusula del CSV se normaliza a un único punto IS.I.OR.2xx (o «—»); columnas extra confianza, pagina, evidencia al final; validar_csv antes de entregar · §4 y §11 de 01_Guia_Reto_Airbus.
+- 25/11 noche · La CLI va en modo lote: no espera a nadie ni da nada por aprobado (`auto_aprobar` es solo un alias); `--revisar` para el grafo y lo rechazado no sale en el CSV · ejecución desatendida sin fingir una revisión humana.
+- 25/11 noche · El grafo envuelve el `nodo` de cada agente; `parametros` y `documentos_info` viajan en el estado y cada `nodo` los lee de ahí · cada dueño mantiene su archivo.
+- 25/11 noche · Los duplicados del CSV se quitan por documento y por lo que señalan (requisito o identificadores de la ubicación, con un patrón propio), sin mirar el tipo · lo que sobra cuenta como error y puntuar.py no tiene por qué estar en la ejecución final.
+- 25/11 noche · Lo que el extractor devuelve sin código de documento no se audita (aviso en el log) · puede haber un enunciado u otro PDF ajeno en la carpeta del corpus oculto.
+- 25/11 noche · Una cita con apartado (IS.I.OR.210(a)) se verifica contra su punto, y la de varias celdas contra una misma fila · la normativa se indexa por punto y la evidencia de una tabla no siempre es contigua.
