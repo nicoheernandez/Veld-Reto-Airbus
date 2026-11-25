@@ -4,7 +4,11 @@
 (La anota el puesto 4 tras cada integración con `python -m evaluacion.medir datos/corpus --version main-HHMM --anotar`.
 Formato: fecha · versión (commit) · sin núcleo: F1 · P · R · cláusula · aciertos/defectos · con núcleo: ídem · fuera de clave · tiempo del grafo.
 La que cuenta para la nota es la de **sin núcleo**; objetivo de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas.)
-- 2026-11-25 · main tras issue-11, extractor (0da0181) · sin núcleo: F1 0.386 · P 0.827 · R 0.251 · cláusula 93% · 43/171 · solo reglas (sin auditor ni OCR) · 75 PDF, grafo 231 s · medida del puesto 5, sin reproducir aún: faltan con núcleo y fuera de clave. Fallos: 9 FP, todos de la regla de plazos en prosa (puesto 3); 13 escaneados sin requisitos hasta el OCR, con 25 defectos de la clave (puesto 1); el recall depende del auditor (puesto 2).
+- 2026-11-25 23:21 · solo-reglas (auditor sin implementar) (1638833 = main 0da0181 + evaluación) · sin núcleo: F1 0.386 · P 0.827 · R 0.251 · cláusula 93% · 43/171 · con núcleo: F1 0.356 · P 0.842 · R 0.225 · cláusula 90% · 48/213 · fuera de clave 132 hallazgos en 29 docs · grafo 8 s · ⚠ cayeron: auditor
+  - Referencia oficial «solo reglas», acordada con el puesto 5: el auditor lanza NotImplementedError en main (cuando entre `--sin-auditor` se repetirá sin el error). Reproduce exactamente la del puesto 5. Tiempo: 231 s en frío (puesto 5, caché borrada); los 8 s de aquí son con la caché del extractor caliente.
+  - Por origen: los 9 FP y las 3 cláusulas incorrectas son de `regla:valor_prosa` (11 aciertos); el resto de reglas, 0 FP (plazo 9, cruce_per_acc 10, recomendacion 6, pxi 4, referencia 2, duplicado 1).
+  - Recall por canal: cruzado 17/47 · tabla 15/82 · prosa 11/35 · figura 0/7. Familias a 0: 04_proveedores, 09_auditorías (sin OCR), 06_verificacion, 07_interfaces.
+  - Sobreajuste: 4,55 hallazgos por documento sin clave frente a 7,12 en los de la clave; no hay señal de que las reglas solo funcionen en los documentos con clave.
 
 ## Cuota y latencia de Azure OpenAI
 (Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)
