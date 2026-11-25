@@ -258,3 +258,16 @@ def test_bono_en_pares_con_la_segunda_cita_en_el_otro_requisito(llm):
                         cita_norma="prohibido registrar los accesos")])
     [h] = _auditar(reqs)
     assert h.confianza == pytest.approx(0.6 + auditor.BONO_CITAS)  # interpretativo: sigue por debajo de las reglas
+
+
+def test_solo_entra_la_prosa_figuras_tablas_y_registros_no(llm):
+    falso = llm()
+    figura = Requisito(id="Figura 1", texto="Pasos: a → b", documento="SRS-SEC-DEMO", ubicacion="Figura 1 (§2.3)",
+                       canal="figura")
+    fila = Requisito(id="VUL-2026-001", texto="id: VUL-2026-001 · severidad: Crítica", documento="REG-DEMO",
+                     ubicacion="Tabla 1, VUL-2026-001", canal="tabla", columnas={"severidad": "Crítica"})
+    cruce = Requisito(id="CRU-SEC-001", texto="cruce", documento="REG-DEMO", canal="cruzado")
+    assert _auditar([figura, fila, cruce]) == [] and falso.llamadas == []
+    _auditar([figura, fila, cruce, _req(1)])
+    assert len(falso.llamadas) == 1 and "«DEM-SEC-001 (§6.1)»" in falso.llamadas[0][1]["content"]
+    assert all(x not in falso.llamadas[0][1]["content"] for x in ("Figura 1", "VUL-2026-001", "CRU-SEC-001"))
