@@ -4,7 +4,7 @@
 (La anota el puesto 4 tras cada integración con `python -m evaluacion.medir datos/corpus --version main-HHMM --anotar`.
 Formato: fecha · versión (commit) · sin núcleo: F1 · P · R · cláusula · aciertos/defectos · con núcleo: ídem · fuera de clave · tiempo del grafo.
 La que cuenta para la nota es la de **sin núcleo**; objetivo de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas.)
-- (sin medición real todavía)
+- 2026-11-25 · main tras issue-11, extractor (0da0181) · sin núcleo: F1 0.386 · P 0.827 · R 0.251 · cláusula 93% · 43/171 · solo reglas (sin auditor ni OCR) · 75 PDF, grafo 231 s · medida del puesto 5, sin reproducir aún: faltan con núcleo y fuera de clave. Fallos: 9 FP, todos de la regla de plazos en prosa (puesto 3); 13 escaneados sin requisitos hasta el OCR, con 25 defectos de la clave (puesto 1); el recall depende del auditor (puesto 2).
 
 ## Cuota y latencia de Azure OpenAI
 (Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)
