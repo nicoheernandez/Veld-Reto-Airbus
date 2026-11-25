@@ -29,10 +29,11 @@ Hechas (con tests):
   cambio inexistente o con otra fecha de implantación que la que declara la corrección.
 - `fecha_imposible`: fin anterior a inicio en la misma fila (corrección antes de detección, cierre
   antes de apertura…), sin necesitar ningún `Parametro`.
+- `recuento_resumen_vs_detalle`: una tabla resumen (categoría + número) frente al recuento real de
+  una tabla de detalle del mismo documento que comparte columna por vocabulario.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR (acceso antes de formación,
-formación caducada con cuenta activa); resúmenes que no cuadran con la tabla de detalle; versiones
-de referencias frente a LISTA-DOC.
+formación caducada con cuenta activa); versiones de referencias frente a LISTA-DOC.
 """
 
 from __future__ import annotations
@@ -734,9 +735,89 @@ def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_NUMERO_PALABRAS = {"numero"}
+
+
+def _singular(palabra: str) -> str:
+    """Quita solo la "-s" final (no "-es"): a diferencia de `_raiz` (pensada para plurales en
+
+    "-ión"/"-ón" como "revisiones"), aquí las etiquetas son adjetivos cortos ("conformes",
+    "altos") donde quitar únicamente la "-s" ya da el singular correcto.
+    """
+    p = _sin_acentos(palabra.strip().lower())
+    return p[:-1] if len(p) > 3 and p.endswith("s") else p
+
+
+def _fila_resumen(r: Requisito) -> tuple[str, str, int] | None:
+    """(cabecera de la categoría, etiqueta, conteo) si la fila es de un resumen tipo "categoría +
+
+    número de…": dos columnas, una con la etiqueta (p. ej. "Resultado": "Conforme") y otra que
+    menciona "número" en la cabecera con un entero (p. ej. "Número de requisitos": "95"). Nunca por
+    nombre de documento ni de tabla.
+    """
+    if r.canal != "tabla" or len(r.columnas) < 2:
+        return None
+    col_numero = _col_por_palabras(r, _NUMERO_PALABRAS)
+    if col_numero is None or not col_numero[1].strip().isdigit():
+        return None
+    otras = [(k, v) for k, v in r.columnas.items() if k != col_numero[0]]
+    if len(otras) != 1 or not otras[0][1]:
+        return None  # más de una columna candidata a "etiqueta": no está claro cuál usar, no se adivina
+    cab_cat, etiqueta = otras[0]
+    return cab_cat, etiqueta, int(col_numero[1])
+
+
+def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Una tabla resumen ("Nivel" / "Número de riesgos": Alto 6, Medio 11, Bajo 17…) frente al
+
+    recuento real de una tabla de detalle del MISMO documento que comparte columna por vocabulario
+    (p. ej. también tiene "Nivel"): si lo que declara el resumen por categoría no coincide con lo
+    que de verdad hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta
+    como categoría a buscar (es un agregado, no una etiqueta de fila de detalle).
+    """
+    por_doc_tabla: dict[tuple[str | None, str | None], list[tuple[Requisito, str, str, int]]] = {}
+    for r in requisitos:
+        fila = _fila_resumen(r)
+        if fila is None:
+            continue
+        cab_cat, etiqueta, conteo = fila
+        por_doc_tabla.setdefault((r.documento, r.tabla), []).append((r, cab_cat, etiqueta, conteo))
+
+    detalle_por_doc: dict[str | None, list[Requisito]] = {}
+    for r in requisitos:
+        if r.canal == "tabla" and r.columnas:
+            detalle_por_doc.setdefault(r.documento, []).append(r)
+
+    out: list[Hallazgo] = []
+    for (documento, tabla_resumen), filas in por_doc_tabla.items():
+        categorias = [(r, cab_cat, et, n) for r, cab_cat, et, n in filas if _singular(et) != "total"]
+        if len(categorias) < 2:
+            continue  # un resumen de una sola categoría no deja nada que comprobar por diferencia
+        cab_cat = categorias[0][1]
+        candidatas = [d for d in detalle_por_doc.get(documento, []) if d.tabla != tabla_resumen]
+        if not candidatas:
+            continue
+        cabeceras_detalle = {k for d in candidatas for k in d.columnas}
+        cab_detalle = next((c for c in cabeceras_detalle if _tokens(c) & _tokens(cab_cat)), None)
+        if cab_detalle is None:
+            continue  # ninguna columna de las tablas de detalle coincide por vocabulario: no se adivina
+        reales = Counter(_singular(d.columnas[cab_detalle]) for d in candidatas if d.columnas.get(cab_detalle))
+        for r, _, etiqueta, declarado in categorias:
+            real = reales.get(_singular(etiqueta), 0)
+            if real == declarado:
+                continue
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+                f"El resumen declara {declarado} «{etiqueta}» en «{cab_cat}», pero la columna «{cab_detalle}» "
+                f"de la tabla de detalle contiene {real}.",
+                f"{cab_cat}: {etiqueta}", "recuento",
+            ))
+    return out
+
+
 REGLAS = [
     recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente,
-    fecha_imposible,
+    fecha_imposible, recuento_resumen_vs_detalle,
 ]
 
 

@@ -414,3 +414,23 @@ def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
     assert "Tabla 1, VUL-2026-001" not in ubs
     assert "Tabla 1, VUL-2026-067" not in ubs
 
+
+def test_recuento_resumen_vs_detalle_no_cuadra():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    ubs = {h.ubicacion: h for h in hs}
+    assert "Tabla 4 (§6), Alto" in ubs and "Tabla 4 (§6), Bajo" in ubs
+    assert ubs["Tabla 4 (§6), Alto"].documento == "EVR-DEMO"
+    assert ubs["Tabla 4 (§6), Alto"].tipo == "Inconsistencia"
+    assert "2" in ubs["Tabla 4 (§6), Alto"].justificacion and "3" in ubs["Tabla 4 (§6), Alto"].justificacion
+
+
+def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    ubs = {h.ubicacion for h in hs if h.documento == "EVR-DEMO-OK"}
+    assert ubs == set()
+
+
+def test_recuento_resumen_vs_detalle_cita_texto_real():
+    for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
+        r = next(x for x in REGISTROS if x.id.startswith("EVR-DEMO") and x.ubicacion == h.ubicacion)
+        assert h.citas[0].texto_literal in r.texto
