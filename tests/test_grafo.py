@@ -11,7 +11,7 @@ import pytest
 
 import src.grafo as grafo
 import src.informe as informe
-from src.agentes import auditor, critico, extractor, reglas
+from src.agentes import auditor, critico, extractor, figuras, reglas
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito
 from src.grafo import construir, ejecutar, reanudar, revisar_en_consola, supervisor
@@ -28,6 +28,12 @@ def salida(tmp_path, monkeypatch):
     carpeta = tmp_path / "salidas"
     monkeypatch.setattr(informe, "SALIDAS", carpeta)
     return carpeta
+
+
+@pytest.fixture(autouse=True)
+def sin_vision(monkeypatch):
+    """La visión de verdad no se llama nunca: cada test pone el `nodo` que necesita."""
+    monkeypatch.setattr(figuras, "nodo", lambda estado: {}, raising=False)
 
 
 @pytest.fixture
@@ -87,8 +93,9 @@ def leer_csv(ruta):
 def test_supervisor_solo_mira_banderas():
     estado = {}
     orden = []
-    banderas = {"extractor": "extraccion_hecha", "auditor": "auditor_hecho", "reglas": "reglas_hechas",
-                "trazabilidad": "trazabilidad_hecha", "critico": "critica_hecha", "revision_humana": "revision_hecha"}
+    banderas = {"extractor": "extraccion_hecha", "auditor": "auditor_hecho", "figuras": "figuras_hechas",
+                "reglas": "reglas_hechas", "trazabilidad": "trazabilidad_hecha", "critico": "critica_hecha",
+                "revision_humana": "revision_hecha"}
     for _ in banderas:
         paso = supervisor(estado)["siguiente"]
         orden.append(paso)
@@ -277,6 +284,127 @@ def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):
     final = correr()
     assert [(h.id, h.origen) for h in final["hallazgos"]] == [
         ("H-101", "auditor"), ("H-101-2", "regla"), ("H-101-3", "critico")]
+
+
+# ---------------------------------------------------------------- Figuras (visión)
+
+PROSA = Requisito(id="§2.2", texto="Todo el tráfico exterior termina en la DMZ antes de llegar a la zona operativa.",
+                  documento="SRS-SEC-DEMO", ubicacion="§2.2")
+FIGURA = Requisito(id="Figura 1", texto="Figura 1. Arquitectura del sistema.", documento="SRS-SEC-DEMO", canal="figura",
+                   ubicacion="Figura 1 (§2.2)", tabla="Figura 1", referencias=["2.2"])
+COMPLETADA = FIGURA.model_copy(update={
+    "texto": "Figura 1. Arquitectura del sistema. — Elementos: MCC, red exterior, zona operativa",
+    "figuras": ["arquitectura: Figura 1. Arquitectura del sistema."]})
+
+
+def de_figura(**kw):
+    """El hallazgo que da `figuras.nodo`: Inconsistencia con una frase literal del documento."""
+    return hallazgo(**{**dict(id="VLM-001", tipo="Inconsistencia", requisito_ids=["Figura 1"], origen="vlm", canal="figura",
+                              ubicacion="Figura 1 (§2.2)",
+                              citas=[Cita(clausula_id="SRS-SEC-DEMO §2.2", tipo="documento",
+                                          texto_literal="Todo el tráfico exterior termina en la DMZ")]), **kw})
+
+
+def ver(monkeypatch, *, requisitos=None, hallazgos=None, **resto):
+    """`figuras.nodo` que devuelve eso. La lista que devuelve `ver` recoge el estado con el que se le llama."""
+    res, estados = {k: v for k, v in (("requisitos", requisitos), ("hallazgos", hallazgos)) if v is not None}, []
+    monkeypatch.setattr(figuras, "nodo", lambda estado: estados.append(estado) or {**res, **resto}, raising=False)
+    return estados
+
+
+def test_la_figura_completada_sustituye_a_la_del_extractor_y_su_hallazgo_sale_verificado(simular, salida, monkeypatch):
+    simular([PROSA, FIGURA, REQ], [hallazgo()])
+    ver(monkeypatch, requisitos=[COMPLETADA], hallazgos=[de_figura()])
+    final = correr()
+    assert final["requisitos"] == [PROSA, COMPLETADA, REQ] and final["errores"] == []  # en su sitio y una sola vez
+    [vlm] = [h for h in final["hallazgos"] if h.origen == "vlm"]
+    assert vlm.id == "VLM-001" and [c.verificada for c in vlm.citas] == [True]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "Figura 1 (§2.2)"}
+
+
+def test_una_cita_inventada_de_una_figura_no_sale_verificada(simular, salida, monkeypatch):
+    simular([PROSA, FIGURA])
+    inventada = Cita(clausula_id="SRS-SEC-DEMO §2.2", tipo="documento", texto_literal="No hay DMZ", verificada=True)
+    ver(monkeypatch, requisitos=[COMPLETADA], hallazgos=[de_figura(citas=[inventada])])
+    [vlm] = correr()["hallazgos"]
+    assert [c.verificada for c in vlm.citas] == [False]
+
+
+def test_las_figuras_van_despues_del_auditor_y_antes_de_las_reglas(simular, salida, monkeypatch):
+    simular([FIGURA], [hallazgo()])
+    de_vision, de_reglas = ver(monkeypatch, requisitos=[COMPLETADA], hallazgos=[de_figura()]), []
+    monkeypatch.setattr(reglas, "nodo", lambda e: de_reglas.append(e) or {"hallazgos": e["hallazgos"]})
+    final = correr()
+    assert list(final["tiempos"])[:5] == ["extractor", "auditor", "figuras", "reglas", "trazabilidad"]
+    assert [[h.id for h in e["hallazgos"]] for e in (*de_vision, *de_reglas)] == [["H-1"], ["H-1", "VLM-001"]]
+    assert [e["requisitos"] for e in (*de_vision, *de_reglas)] == [[FIGURA], [COMPLETADA]]
+
+
+def test_una_figura_que_no_tenia_el_extractor_se_anade_al_final(monkeypatch):
+    ver(monkeypatch, requisitos=[COMPLETADA])
+    otra = FIGURA.model_copy(update={"documento": "OTRO"})  # la misma «Figura 1» de otro documento no es la misma
+    assert grafo.paso_figuras({"requisitos": [REQ, otra]})["requisitos"] == [REQ, otra, COMPLETADA]
+
+
+def test_los_ids_repetidos_del_extractor_se_conservan(monkeypatch):
+    repetido = REQ.model_copy(update={"texto": "Otro texto con el mismo ID."})  # lo buscan las reglas
+    antes = [REQ, repetido, FIGURA]
+    for devueltos in ([COMPLETADA], [REQ, repetido, COMPLETADA], [COMPLETADA, COMPLETADA]):
+        ver(monkeypatch, requisitos=devueltos)
+        assert grafo.paso_figuras({"requisitos": antes})["requisitos"] == [REQ, repetido, COMPLETADA]
+    assert antes == [REQ, repetido, FIGURA]  # la lista del estado no se cambia por debajo
+
+
+def test_la_vision_no_puede_cambiar_un_requisito_que_no_es_figura(monkeypatch):
+    ver(monkeypatch, requisitos=[REQ.model_copy(update={"texto": "Reescrito."})])
+    assert grafo.paso_figuras({"requisitos": [REQ]})["requisitos"] == [REQ]
+
+
+def test_los_hallazgos_de_figura_se_suman_sin_repetir_ni_perder_ninguno(monkeypatch):
+    auditado = hallazgo(id="VLM-001")
+    ver(monkeypatch, hallazgos=[auditado, de_figura()])  # también vale si devuelve los que ya había
+    res = grafo.paso_figuras({"hallazgos": [auditado, hallazgo(id="H-2")]})
+    assert [(h.id, h.origen) for h in res["hallazgos"]] == [("VLM-001", "auditor"), ("H-2", "auditor"), ("VLM-001-2", "vlm")]
+
+
+@pytest.mark.parametrize("devuelto", [{}, None])
+def test_si_no_hay_nada_nuevo_se_queda_lo_que_habia(monkeypatch, devuelto):
+    monkeypatch.setattr(figuras, "nodo", lambda estado: devuelto, raising=False)
+    res = grafo.paso_figuras({"requisitos": [REQ], "hallazgos": [hallazgo()]})
+    assert (res["requisitos"], [h.id for h in res["hallazgos"]], res["avisos"]) == ([REQ], ["H-1"], [])
+
+
+@pytest.mark.parametrize("con_nodo", [True, False])
+def test_si_no_se_revisa_ninguna_figura_se_avisa(simular, salida, monkeypatch, con_nodo):
+    if not con_nodo:
+        monkeypatch.delattr(figuras, "nodo")
+    simular([FIGURA, REQ], [hallazgo()])
+    final = correr()
+    assert final["avisos"] == ["figuras: no se ha revisado ninguna de las 1 figuras"] and final["errores"] == []
+    assert final["requisitos"] == [FIGURA, REQ] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_los_avisos_y_errores_de_figuras_llegan_al_resumen(simular, salida, monkeypatch):
+    simular([FIGURA])
+    ver(monkeypatch, avisos=["figuras: 1 sin PNG"], errores=["figuras: 3 fallos de visión"])
+    final = correr()
+    assert (final["avisos"], final["errores"]) == (["figuras: 1 sin PNG"], ["figuras: 3 fallos de visión"])
+
+
+def test_si_fallan_las_figuras_el_csv_sale_con_el_resto(simular, salida, monkeypatch):
+    simular([REQ, FIGURA, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(figuras, "nodo", falla(RuntimeError("sin visión")))
+    final = correr()
+    assert final["errores"] == ["figuras: RuntimeError: sin visión"] and FIGURA in final["requisitos"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+
+
+def test_tras_reevaluar_no_se_vuelven_a_mirar_las_figuras(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", lambda h, *args, **kw: h)
+    estados = ver(monkeypatch, hallazgos=[de_figura()])
+    final = correr()
+    assert len(estados) == 1 and final["rondas_critico"] == critico.MAX_RONDAS
 
 
 # ---------------------------------------------------------------- Robustez: cada etapa puede fallar
@@ -512,6 +640,23 @@ def test_sin_auditor_en_demo(salida, monkeypatch):
     assert final["errores"] == [] and final["avisos"] == ["auditor desactivado por opción"]
     assert {h.origen for h in final["hallazgos"]} == {"regla", "critico"}
     assert set(final["tiempos"]) == set(grafo.ETAPAS)  # la etapa pasa, pero no hace nada
+
+
+def test_cli_sin_figuras_no_llama_a_la_vision_y_no_es_un_error(simular, salida, normativa, corpus, monkeypatch, capsys):
+    simular([REQ, FIGURA, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(figuras, "nodo", falla(AssertionError("no se le llama")))
+    assert grafo.main([str(corpus), "--sin-figuras"]) == 0
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+    texto = capsys.readouterr().out
+    assert "Errores" not in texto and texto.count("figuras desactivadas por opción") == 1
+
+    assert grafo.main([str(corpus), "--sin-figuras", "--sin-auditor"]) == 0  # solo reglas
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+    texto = capsys.readouterr().out
+    assert "Errores" not in texto and "figuras desactivadas" in texto and "auditor desactivado" in texto
+
+    assert grafo.main([str(corpus)]) == 0  # sin la opción, una visión que falla sí se apunta como error
+    assert "Errores (1)" in capsys.readouterr().out
 
 
 def test_sin_auditor_tampoco_se_reevalua_y_el_bucle_termina(simular, salida, monkeypatch):
