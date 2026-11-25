@@ -10,3 +10,9 @@ Apuntar la respuesta debajo de cada pregunta y pasar lo que cambie algo a decisi
 6. Herramientas: ¿podemos usar asistentes de programación como Claude Code? Traemos la estructura del repo preparada: ¿algún problema?
 7. Entregables: ¿cuánto dura la exposición? ¿La documentación va en el repo (Markdown) o en otro formato?
 8. Prioridades: si tuvieran que elegir, ¿valoran más la auditoría de cumplimiento o la consistencia del documento?
+
+## Tras el dataset nuevo (25/11 tarde)
+9. ¿El corpus de la nota final tiene los mismos códigos de documento y patrones de ID (C2L-SEC-nnn, VUL-…), o cambian los sistemas?
+10. ¿Cómo se ejecuta nuestra solución sobre el corpus oculto: en nuestra plataforma, con qué tiempo máximo y con qué cuota de Azure OpenAI?
+11. La cláusula se compara como texto exacto: ¿para un defecto sin cláusula hay que poner «—» (guion largo)? ¿Y las compuestas como «IS.I.OR.205/.210»?
+12. ¿Cuenta algo la columna `tipo` en la nota, o solo documento + ubicación + cláusula?

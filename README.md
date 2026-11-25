@@ -13,11 +13,23 @@ cp .env.example .env               # rellenar el miércoles con las claves del P
 
 python -m pytest -q                # todos los tests en verde
 python -m src.grafo --demo         # grafo de principio a fin con datos de ejemplo
-python -m evaluacion.evaluar       # F1 del demo frente al gold de ejemplo
 streamlit run app.py               # panel en http://localhost:8501
 ```
 
 Si todo eso funciona en tu portátil, estás listo para el miércoles.
+
+## Datos del reto (no se suben)
+
+Del Drive del hackathon ("Dataset-airbus-NUEVA") copia a `datos/` (ignorado por git):
+
+```
+datos/corpus/   ← contenido de 03_corpus_trabajo_NIMBUS (75 PDF en 00_nucleo … 10_cumplimiento_normativo)
+datos/kit/      ← puntuar.py y clave_desarrollo.csv de 06_kit_desarrollo_equipos
+datos/normativa.json  (python -m src.normativa.cargar datos/<xml de las Easy Access Rules>)
+```
+
+Auditoría: `python -m src.grafo datos/corpus` → `salidas/respuestas.csv`.
+Nota: `python -m evaluacion.evaluar --sin-nucleo` (puntuador oficial).
 
 ## Qué hay ya y qué falta
 
@@ -28,7 +40,9 @@ Si todo eso funciona en tu portátil, estás listo para el miércoles.
 | Verificación de citas y cobertura | Hecho (código determinista) | `src/agentes/trazabilidad.py` |
 | Extractor, Auditor, Crítico reales (Azure) | Se programan en el hackathon | `src/agentes/*.py` (ver docstrings) |
 | Normativa: XML de la EASA → índice de Azure AI Search | Se programa en el hackathon | `src/normativa/` |
-| Evaluación contra el gold (F1, enlazado, lista de fallos) | Hecho; adaptar al formato real | `evaluacion/evaluar.py` |
+| Evaluación con el puntuador oficial + lista de fallos | Hecho (necesita `datos/kit/`) | `evaluacion/evaluar.py` |
+| Reglas en código (recomendación, ID duplicado, referencia rota, P × I, residual) | Hechas; faltan las de registros | `src/agentes/reglas.py` |
+| CSV de entrega oficial | Hecho | `salidas/respuestas.csv` (`src/informe`) |
 | Panel (totales, filtros, resaltado, citas, revisión, exportar) | Base hecha | `app.py` |
 | Memoria | Plantilla | `docs/memoria.md` |
 

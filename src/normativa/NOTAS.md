@@ -62,7 +62,7 @@
     se audita a una autoridad.
 
 ## Pendiente
-- `indexar.py`: índice de Azure AI Search.
+- `indexar.py` (puesto 2): índice de Azure AI Search. Por defecto se filtra IS.I.OR (`config.filtro_busqueda()`): los 5 documentos del reto son Reg. 2023/203.
 - Si el gold cita los artículos sin reglamento (`Article 3`), habrá que mapearlo al evaluar.
 - Viñetas automáticas (ver "Numeración automática"): de momento no se reconstruyen.
 - El fixture se regenera con `python -m src.normativa.extracto datos/<archivo>.xml` (los temas están en

@@ -1,7 +1,7 @@
 """Grafo de agentes en LangGraph · puesto 5.
 
-Supervisor → Extractor → Auditor → Trazabilidad → Crítico ⇄ Auditor (reflexión)
-→ Revisión humana (interrupt) → Informe.
+Supervisor → Extractor → Auditor (LLM) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
+(reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
 El supervisor es determinista: mira el estado y decide el siguiente paso.
 Uso: `python -m src.grafo --demo` (datos de fixtures/, aprueba todo automáticamente).
@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import argparse
 import uuid
+from pathlib import Path
 from typing import Any, TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from src.agentes import auditor, critico, extractor, trazabilidad
+from src.agentes import auditor, critico, extractor, reglas, trazabilidad
+from src.config import PARTE_POR_DEFECTO
 from src.esquemas import Clausula, Hallazgo, Requisito
 from src.informe import generar
 
@@ -26,7 +28,9 @@ class Estado(TypedDict, total=False):
     # Configuración
     demo: bool
     auto_aprobar: bool
-    documento: str | None
+    documento: str | None  # un documento (compatibilidad)
+    documentos: list[str]  # los 5 documentos del reto se auditan juntos (cruce entre documentos)
+    parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
     # Datos
     requisitos: list[Requisito]
     clausulas: list[Clausula]
@@ -36,6 +40,8 @@ class Estado(TypedDict, total=False):
     siguiente: str
     reevaluar: list[str]
     argumentos_critico: dict[str, str]
+    auditor_hecho: bool
+    reglas_hechas: bool
     trazabilidad_hecha: bool
     critica_hecha: bool
     revision_hecha: bool
@@ -45,8 +51,10 @@ class Estado(TypedDict, total=False):
 def supervisor(estado: Estado) -> dict:
     if not estado.get("requisitos"):
         paso = "extractor"
-    elif not estado.get("hallazgos") or estado.get("reevaluar"):
+    elif not estado.get("auditor_hecho") or estado.get("reevaluar"):
         paso = "auditor"
+    elif not estado.get("reglas_hechas"):
+        paso = "reglas"
     elif not estado.get("trazabilidad_hecha"):
         paso = "trazabilidad"
     elif not estado.get("critica_hecha"):
@@ -87,23 +95,33 @@ def construir():
     g.add_node("supervisor", supervisor)
     g.add_node("extractor", extractor.nodo)
     g.add_node("auditor", auditor.nodo)
+    g.add_node("reglas", reglas.nodo)
     g.add_node("trazabilidad", trazabilidad.nodo)
     g.add_node("critico", critico.nodo)
     g.add_node("revision_humana", revision_humana)
     g.add_node("informe", informe)
 
     g.add_edge(START, "supervisor")
-    destinos = ["extractor", "auditor", "trazabilidad", "critico", "revision_humana", "informe"]
+    destinos = ["extractor", "auditor", "reglas", "trazabilidad", "critico", "revision_humana", "informe"]
     g.add_conditional_edges("supervisor", lambda e: e["siguiente"], destinos + [END])
     for nodo in destinos:
         g.add_edge(nodo, "supervisor")
     return g.compile(checkpointer=InMemorySaver())
 
 
-def ejecutar(documento: str | None = None, demo: bool = False, auto_aprobar: bool = False) -> tuple[dict, dict]:
+def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
+             parte: str = PARTE_POR_DEFECTO) -> tuple[dict, dict]:
+    if isinstance(documentos, str):
+        documentos = [documentos]
+    # Una carpeta = todos sus PDF (así funciona igual en Windows, sin comodines)
+    rutas = []
+    for d in documentos or []:
+        rutas += sorted(str(x) for x in Path(d).rglob("*.pdf")) if Path(d).is_dir() else [d]
+    documentos = rutas
     grafo = construir()
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    estado = grafo.invoke({"documento": documento, "demo": demo, "auto_aprobar": auto_aprobar}, config)
+    entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "auto_aprobar": auto_aprobar}
+    estado = grafo.invoke(entrada, config)
     return estado, config
 
 
@@ -113,11 +131,16 @@ def reanudar(grafo, config: dict, decisiones: dict) -> dict:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Auditoría de cumplimiento")
-    p.add_argument("documento", nargs="?", help="Ruta del documento a auditar")
+    p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
     p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure y aprobar todo")
+    p.add_argument("--parte", default=PARTE_POR_DEFECTO, help="Part aplicable (IS.I.OR por defecto)")
     args = p.parse_args()
-    final, _ = ejecutar(args.documento, demo=args.demo, auto_aprobar=args.demo)
+    final, _ = ejecutar(args.documentos, demo=args.demo, auto_aprobar=args.demo, parte=args.parte)
     resumen = final["informe"]["resumen"]
     print(f"Requisitos: {len(final['requisitos'])} · Hallazgos: {len(final['hallazgos'])} · {resumen}")
     print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
-    print(f"Informe: {final['informe']['html']}")
+    print(f"Informe: {final['informe']['html']} · Entrega (CSV oficial): {final['informe']['entrega']}")
+    from src.informe import validar_csv
+
+    problemas = validar_csv(final["informe"]["entrega"])
+    print("Formato del CSV: OK" if not problemas else "Formato del CSV con problemas:\n  " + "\n  ".join(problemas))

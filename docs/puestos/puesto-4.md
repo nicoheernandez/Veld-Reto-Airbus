@@ -1,18 +1,19 @@
-# Puesto 4 · Evaluación y documentación
+# Puesto 4 · Evaluación y multimodal (nivel 4)
 
-Eres el puesto 4. Lo tuyo es medir: cada cambio de los demás se acepta o no según tus números.
+Eres el puesto 4. Lo tuyo es medir (cada cambio se acepta o no según tus números) y la visión: figuras y escaneados.
 
 ## Tus archivos
-`evaluacion/`, `docs/memoria.md`, `fixtures/gold_*`, `tests/test_grafo_y_evaluacion.py`.
+`evaluacion/`, `src/agentes/figuras.py`, `docs/memoria.md`, `fixtures/clave_ejemplo.json`, `tests/test_grafo_y_evaluacion.py`, tests nuevos en `tests/test_figuras.py`.
 
-## Entradas y salidas
-- Recibes `salidas/hallazgos.json` (del grafo) y el gold real (en `datos/`, adaptar `cargar_gold` a su formato).
-- Entregas F1, precisión, recall y % de enlazado correcto, y la lista de fallos convertida en issues para cada puesto.
-- Tras cada integración en `main`, anota la medición de referencia en `evaluacion/NOTAS.md` (fecha, versión, F1, enlazado): es la que usa todo el equipo para comparar.
-- Mantienes `docs/memoria.md` al día con las decisiones de `docs/decisiones.md`.
+## Evaluación
+- Copia el kit a `datos/kit/` (`puntuar.py`, `clave_desarrollo.csv`). `python -m evaluacion.evaluar --sin-nucleo` da P, R, F1, % de cláusula correcta, recall por canal/dificultad/familia y la lista de fallos.
+- Script para el puesto 1: % de ubicaciones de la clave que aparecen en la extracción.
+- Tras cada integración en `main`, anota la referencia en `evaluacion/NOTAS.md` (fecha, versión, F1, cláusula correcta) con y sin núcleo. Convierte los fallos en issues para su dueño.
+- Vigila el sobreajuste: mide también sobre familias sin clave (los 56 documentos restantes) mirando cuántos hallazgos salen y si tienen sentido.
 
-## Cómo se comprueba
-- `python -m pytest -q tests/test_grafo_y_evaluacion.py` y `/evaluar`.
+## Multimodal
+- `figuras.py` (plan en el docstring): diagramas → pasos y conexiones → comparación con la prosa o el requisito. Patrones de la clave: conexión directa sin DMZ/cortafuegos, paso omitido (aprobación, recuperación, autenticación mutua), flujo sin protección.
+- Escaneados (declaraciones, auditorías, actas): coordina con el puesto 1 el OCR.
 
 ## No es tuyo
-Los agentes y prompts (puestos 1–3): si ves un fallo, abre una issue para su dueño.
+Los agentes y reglas (1–3): si ves un fallo, abre una issue para su dueño.

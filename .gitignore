@@ -41,3 +41,15 @@ evaluacion/registro.jsonl
 **/*.tar.gz
 **/*.zip
 **/*.test
+
+# Dataset oficial (25/11): los documentos del reto van en datos/ (ignorado) y nunca se suben.
+# El GOLD_SET del jurado no se usa ni se sube (llegó por error a los equipos).
+**/GOLD_SET*
+**/clave/
+**/dataset_NIMBUS/
+**/*NIMBUS_SINTETICO*
+**/*SINTETICO*.docx
+# Dataset nuevo (25/11 tarde): corpus y kit en datos/ (ya ignorado); por si alguien los copia fuera
+**/03_corpus_trabajo_NIMBUS/
+**/06_kit_desarrollo_equipos/
+**/clave_desarrollo*

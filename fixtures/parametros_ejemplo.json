@@ -1,0 +1,20 @@
+[
+  {
+    "clave": "revocacion_accesos",
+    "valor": 24,
+    "unidad": "horas",
+    "texto": "Los accesos se revocarán en un máximo de 24 horas tras la baja.",
+    "fuente": "STD-DEMO §4.1",
+    "clausula": "IS.I.OR.210",
+    "comparacion": "max"
+  },
+  {
+    "clave": "revision_accesos",
+    "valor": 6,
+    "unidad": "meses",
+    "texto": "Los derechos de acceso se revisarán cada 6 meses.",
+    "fuente": "STD-DEMO §4.1",
+    "clausula": "IS.I.OR.210",
+    "comparacion": "max"
+  }
+]

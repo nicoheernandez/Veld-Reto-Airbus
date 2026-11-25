@@ -1,17 +1,23 @@
-# Puesto 3 · Trazabilidad y crítico
+# Puesto 3 · Reglas en código y registros (nivel 3)
 
-Eres el puesto 3. Lo tuyo es que ninguna cita sea inventada y que los veredictos dudosos se revisen.
+Eres el puesto 3. Lo tuyo es todo lo que se **calcula**: plazos, fechas, recuentos, P × I y cruces entre registros. El enunciado lo dice: "haced que el agente calcule con código en lugar de «leer» la tabla". En la clave de desarrollo es el bloque más grande y el más fácil de generalizar.
 
 ## Tus archivos
-`src/agentes/trazabilidad.py`, `src/agentes/critico.py`, `fixtures/hallazgos_ejemplo.json`, `tests/test_trazabilidad.py`, tests nuevos en `tests/test_critico.py`.
+`src/agentes/reglas.py`, `tests/test_reglas.py`.
 
 ## Entradas y salidas
-- Recibes los `Hallazgo` del auditor (puesto 2) y las `Clausula` (puesto 1).
-- Trazabilidad: verifica en código que la cláusula existe y que la cita está literalmente en su texto (`Cita.verificada`), y calcula la cobertura.
-- Crítico: reflexión sobre veredictos de baja confianza (devuelve al auditor, máximo `MAX_RONDAS`) y consistencia (contradicción, ambigüedad, detalle desigual).
+- Recibes `Requisito` con `columnas` (filas de tabla, del puesto 1), `Documento` (fecha de corte) y `Parametro` de STD-SEC-001.
+- Entregas `Hallazgo` con `origen="regla"`, ubicación exacta de la fila y una cita literal de la celda.
+- Hechas: recomendación («se recomienda/debería»), referencia rota, ID duplicado, P × I mal calculado, residual > inherente, `comparar_parametro`.
+- Pendientes (por orden de rendimiento):
+  1. Valores de requisitos frente a STD-SEC-001 (revocación, bloqueo de sesión, revisión de accesos, parcheo, retención, rotación de claves, TLS…).
+  2. Registros con fecha de corte: vulnerabilidades fuera de plazo o vencidas, copias y pruebas de restauración, revisiones de acceso, hallazgos de auditoría vencidos o cerrados sin evidencia.
+  3. Cruces: REG-PER ↔ REG-ACC (bajas sin revocar, cuentas de personas que no existen), REG-ACC ↔ REG-FOR (acceso antes de la formación, sin formación), REG-VUL ↔ REG-EXC / REG-CAM (excepción vencida o inexistente, RFC inexistente o con otra fecha).
+  4. Resumen que no cuadra con la tabla de detalle (recuentos), fechas imposibles (corrección antes de detección), versiones de referencias frente a LISTA-DOC.
+- Reglas **generales** (por cabecera de columna y tipo de registro), nunca por nombre de documento: la nota final es sobre otro corpus.
 
 ## Cómo se comprueba
-- `python -m pytest -q tests/test_trazabilidad.py` y `/evaluar` (enlazado correcto ≥ 97 %).
+- `python -m pytest -q tests/test_reglas.py` y `/evaluar --sin-nucleo` mirando el recall por canal "tabla" y "cruzado".
 
 ## No es tuyo
-La búsqueda y el prompt del auditor (puesto 2), `src/esquemas.py` (puesto 5).
+La extracción de tablas (1), el juicio en prosa (2), `src/esquemas.py` (5).

@@ -52,5 +52,23 @@
     "padre": null,
     "parte": "IS.I.OR",
     "fuente": "Ejemplo para pruebas (sustituir por las EAR de la EASA)"
+  },
+  {
+    "id": "IS.I.OR.210",
+    "titulo": "Tratamiento de riesgos (ejemplo)",
+    "texto": "TEXTO DE EJEMPLO, NO ES LA NORMA. La organización aplicará medidas de tratamiento proporcionadas a los riesgos identificados y verificará su eficacia.",
+    "tipo": "norma",
+    "padre": null,
+    "parte": "IS.I.OR",
+    "fuente": "Fixture de ejemplo"
+  },
+  {
+    "id": "STD-DEMO §4.1",
+    "titulo": "Gestión de accesos (ejemplo)",
+    "texto": "TEXTO DE EJEMPLO. Los accesos se revocarán en un máximo de 24 horas tras la baja. Los derechos de acceso se revisarán cada 6 meses.",
+    "tipo": "estandar",
+    "padre": null,
+    "parte": "STD",
+    "fuente": "Fixture de ejemplo"
   }
 ]

@@ -51,3 +51,18 @@ def cliente_busqueda():
 def despliegue(tipo: str) -> str:
     """Nombre del despliegue de Azure OpenAI: 'chat', 'embeddings' o 'vision'."""
     return var(f"AZURE_OPENAI_DEPLOYMENT_{tipo.upper()}")
+
+
+# ---------------------------------------------------------------- Normativa aplicable (dataset oficial, 25/11)
+# Los 5 documentos del reto se auditan contra Part-IS.I.OR (Reglamento 2023/203). Valores de Clausula.parte
+# que entran en la búsqueda según la Part del documento (ver src/normativa/NOTAS.md).
+PARTE_POR_DEFECTO = "IS.I.OR"
+PARTES_FILTRO = {
+    "IS.I.OR": ("IS.I.OR", "2023/203"),
+    "IS.D.OR": ("IS.D.OR", "2022/1645"),
+}
+
+
+def filtro_busqueda(parte: str = PARTE_POR_DEFECTO) -> str:
+    """Filtro OData de Azure AI Search para la Part del documento, p. ej. "parte eq 'IS.I.OR' or parte eq '2023/203'"."""
+    return " or ".join(f"parte eq '{p}'" for p in PARTES_FILTRO[parte])

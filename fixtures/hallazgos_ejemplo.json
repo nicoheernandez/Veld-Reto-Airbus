@@ -1,41 +1,79 @@
 [
   {
     "id": "H-001",
-    "tipo": "cumplimiento",
-    "requisito_ids": ["REQ-014"],
+    "tipo": "No cumple",
+    "requisito_ids": [
+      "DEM-SEC-001"
+    ],
     "veredicto": "Cumple",
-    "justificacion": "Define formación anual y registro de la competencia del personal.",
-    "citas": [{"clausula_id": "IS.I.OR.240", "texto_literal": "tiene la competencia y la formación necesarias en seguridad de la información", "tipo": "norma"}],
-    "confianza": 0.92
+    "justificacion": "Define formación anual y registro de la competencia.",
+    "citas": [
+      {
+        "clausula_id": "IS.I.OR.240",
+        "texto_literal": "tiene la competencia y la formación necesarias en seguridad de la información",
+        "tipo": "norma"
+      }
+    ],
+    "confianza": 0.92,
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   },
   {
     "id": "H-002",
-    "tipo": "cumplimiento",
-    "requisito_ids": ["REQ-021"],
+    "tipo": "Cobertura faltante",
+    "requisito_ids": [
+      "DEM-SEC-002"
+    ],
     "veredicto": "No cumple",
-    "justificacion": "Registra los eventos pero no define el periodo de retención de los registros.",
-    "citas": [{"clausula_id": "IS.I.OR.245", "texto_literal": "durante un periodo de retención definido", "tipo": "norma"}],
+    "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
+    "citas": [
+      {
+        "clausula_id": "IS.I.OR.245",
+        "texto_literal": "durante un periodo de retención definido",
+        "tipo": "norma"
+      }
+    ],
     "confianza": 0.88,
-    "recomendacion": "Añadir: 'Los registros de auditoría se conservarán durante al menos N años y se protegerán frente a modificaciones no autorizadas.'",
-    "texto_resaltado": "registrará los eventos de auditoría"
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor",
+    "texto_resaltado": "registrar los eventos de auditoría"
   },
   {
     "id": "H-003",
-    "tipo": "cumplimiento",
-    "requisito_ids": ["REQ-032"],
+    "tipo": "No cumple",
+    "requisito_ids": [
+      "DEM-SEC-003"
+    ],
     "veredicto": "No cumple",
     "justificacion": "Prevé la evaluación de riesgos pero no fija criterios de severidad ni probabilidad.",
-    "citas": [{"clausula_id": "IS.I.OR.205", "texto_literal": "evaluará su severidad y probabilidad con criterios definidos", "tipo": "norma"}],
+    "citas": [
+      {
+        "clausula_id": "IS.I.OR.205",
+        "texto_literal": "evaluará su severidad y probabilidad con criterios definidos",
+        "tipo": "norma"
+      }
+    ],
     "confianza": 0.55,
-    "texto_resaltado": "Se realizará una evaluación de riesgos"
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   },
   {
     "id": "H-004",
-    "tipo": "cumplimiento",
-    "requisito_ids": ["REQ-047"],
+    "tipo": "No cumple",
+    "requisito_ids": [
+      "DEM-SEC-004"
+    ],
     "veredicto": "Cumple",
     "justificacion": "Define plazo (72 h) y canal (portal de notificación).",
-    "citas": [{"clausula_id": "IS.I.OR.230", "texto_literal": "en un plazo definido y por un canal establecido", "tipo": "norma"}],
-    "confianza": 0.9
+    "citas": [
+      {
+        "clausula_id": "IS.I.OR.230",
+        "texto_literal": "en un plazo definido y por un canal establecido",
+        "tipo": "norma"
+      }
+    ],
+    "confianza": 0.9,
+    "documento": "SRS-SEC-DEMO",
+    "origen": "auditor"
   }
 ]
