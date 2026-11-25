@@ -7,8 +7,9 @@ import shutil
 import pytest
 
 from src.agentes import figuras
-from src.agentes.figuras import FiguraDescrita, describir
+from src.agentes.figuras import FiguraDescrita, completar, describir
 from src.config import FIXTURES
+from src.esquemas import Documento, Requisito
 
 
 @pytest.fixture
@@ -39,9 +40,9 @@ def test_cada_figura_es_un_requisito_con_su_ubicacion(carpeta, tmp_path):
     assert set(reqs) == {"Figura 1 (§2.3)", "Figura 2 (§3.1)"}
     flujo = reqs["Figura 2 (§3.1)"]
     assert flujo.canal == "figura" and flujo.documento == "SRS-SEC-DEMO" and flujo.tabla == "Figura 2"
-    assert flujo.texto == "Pasos: Solicitud → Alta → Registro"
+    assert flujo.texto == "Figura 2. Flujo de alta y aprobación de accesos — Pasos: Solicitud → Alta → Registro"
     assert flujo.seccion == "§3.1" and flujo.pagina == 7
-    assert reqs["Figura 1 (§2.3)"].texto.startswith("Elementos: Red externa")  # sin pasos: elementos
+    assert "— Elementos: Red externa" in reqs["Figura 1 (§2.3)"].texto  # sin pasos: elementos
     assert sorted(png for png, _ in vision.llamadas) == [b"figura-demo-1", b"figura-demo-2"]  # su PNG, por sha256
 
 
@@ -88,9 +89,85 @@ def test_modo_demo_sin_red(monkeypatch):
         raise AssertionError("el modo demo no debe llamar a Azure")
     monkeypatch.setattr(figuras, "vision_azure", sin_azure)
     reqs = describir(demo=True)
-    assert len(reqs) == 2 and all(r.canal == "figura" and r.texto.startswith("Pasos:") for r in reqs)
+    assert len(reqs) == 2 and all(r.canal == "figura" and "— Pasos:" in r.texto for r in reqs)
     assert figuras.nodo({"demo": True, "requisitos": []})["requisitos"] == reqs
 
 
 def test_el_prompt_lleva_dos_ejemplos_inventados():
     assert figuras.PROMPT_SISTEMA.count("(inventado)") == 2
+
+
+# ---------------------------------------------------------------- Encaje con el extractor (puesto 1)
+
+def req_extractor(numero: int, seccion: str, documento: str = "SRS-SEC-DEMO") -> Requisito:
+    """Como `_figuras_requisitos` del extractor: un Requisito por pie, con el texto del pie."""
+    return Requisito(id=f"Figura {numero}", texto=f"Figura {numero}. Pie del extractor", documento=documento,
+                     ubicacion=f"Figura {numero} (§{seccion})", canal="figura", tabla=f"Figura {numero}",
+                     seccion=seccion, referencias=["REF-01"])
+
+
+def test_completar_no_duplica_y_conserva_lo_del_extractor(carpeta, tmp_path):
+    descritas = describir(carpeta / "figuras.json", vision=VisionSimulada(), cache=None)
+    prosa = Requisito(id="SRS-01", texto="El acceso requiere aprobación.", documento="SRS-SEC-DEMO")
+    otra = req_extractor(2, "3.1", documento="OTRO-DOC")  # misma figura en otro documento: no se toca
+    reqs = completar([prosa, req_extractor(2, "3.1"), otra], descritas)
+    claves = [(r.documento, r.id) for r in reqs]
+    assert len(claves) == len(set(claves))  # el informe indexa por (documento, id)
+    figura2 = next(r for r in reqs if (r.documento, r.id) == ("SRS-SEC-DEMO", "Figura 2"))
+    assert figura2.texto.endswith("Pasos: Solicitud → Alta → Registro") and figura2.figuras
+    assert figura2.referencias == ["REF-01"]  # lo que puso el extractor se queda
+    assert next(r for r in reqs if r.documento == "OTRO-DOC").texto == "Figura 2. Pie del extractor"
+    # La Figura 1 no la tenía el extractor: se añade al final
+    assert reqs[-1].ubicacion == "Figura 1 (§2.3)" and reqs[:2] == [prosa, reqs[1]]
+
+
+def test_completar_empareja_por_id_si_la_ubicacion_difiere(carpeta):
+    descritas = describir(carpeta / "figuras.json", vision=VisionSimulada(), cache=None)
+    sin_apartado = req_extractor(2, "3.1").model_copy(update={"ubicacion": "Figura 2"})
+    reqs = completar([sin_apartado], descritas)
+    assert [r.id for r in reqs] == ["Figura 2", "Figura 1"] and "Pasos:" in reqs[0].texto
+
+
+def test_solo_las_figuras_de_los_documentos_de_esta_ejecucion(carpeta):
+    assert describir(carpeta / "figuras.json", vision=VisionSimulada(), cache=None, documentos={"OTRO"}) == []
+    assert len(describir(carpeta / "figuras.json", vision=VisionSimulada(), cache=None, documentos={"SRS-SEC-DEMO"})) == 2
+
+
+def test_las_llamadas_a_la_vision_van_en_paralelo(carpeta):
+    import threading
+    juntas = threading.Barrier(2, timeout=5)  # en serie, la primera llamada esperaría a la segunda para siempre
+
+    def vision(png, figura):
+        juntas.wait()
+        return FiguraDescrita(tipo="otro", elementos=["x"])
+
+    reqs = describir(carpeta / "figuras.json", vision=vision, cache=None, paralelo=2)
+    assert [r.ubicacion for r in reqs] == ["Figura 1 (§2.3)", "Figura 2 (§3.1)"]  # y en el orden de figuras.json
+
+
+def test_nodo_genera_figuras_json_con_la_funcion_del_extractor(carpeta, tmp_path, monkeypatch):
+    from src.agentes import extractor
+    llamada = {}
+
+    def exportar_figuras(docs, destino):  # simula la del puesto 1: escribe figuras.json y los PNG
+        llamada["docs"] = [d.codigo for d in docs]
+        shutil.copytree(carpeta, destino)
+        return json.loads((destino / "figuras.json").read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(extractor, "exportar_figuras", exportar_figuras, raising=False)
+    monkeypatch.setattr(figuras, "vision_azure", VisionSimulada())
+    monkeypatch.setattr(figuras, "CACHE", tmp_path / "cache.json")
+    estado = {"salida": str(tmp_path / "salidas"), "requisitos": [req_extractor(2, "3.1")],
+              "documentos_info": [Documento(codigo="SRS-SEC-DEMO", ruta="demo.pdf"), Documento(codigo="SIN-RUTA")]}
+    reqs = figuras.nodo(estado)["requisitos"]
+    assert llamada["docs"] == ["SRS-SEC-DEMO"]  # solo los que tienen PDF
+    assert (tmp_path / "salidas" / "figuras" / "figuras.json").exists()
+    assert [r.id for r in reqs] == ["Figura 2", "Figura 1"] and "Pasos:" in reqs[0].texto
+
+
+def test_nodo_sin_exportar_figuras_ni_figuras_json_no_cambia_nada(tmp_path, monkeypatch):
+    from src.agentes import extractor
+    monkeypatch.delattr(extractor, "exportar_figuras", raising=False)
+    monkeypatch.setattr(figuras, "FIGURAS_JSON", tmp_path / "no_existe.json")
+    estado = {"requisitos": [req_extractor(1, "2.3")], "documentos_info": [Documento(codigo="X", ruta="x.pdf")]}
+    assert figuras.nodo(estado) == {}

@@ -6,16 +6,24 @@ directamente a la zona operativa sin DMZ ni cortafuegos; omite un paso que el te
 se detectan contrastando la figura con la prosa o con un requisito. Este módulo solo describe la
 figura de forma estructurada; la comparación la hacen el auditor o el crítico.
 
-Entrada (la produce el puesto 1, formato acordado el 25/11):
-  salidas/extraccion/figuras/figuras.json · lista de {documento, pagina, pie, apartado, ubicacion, sha256}
-  salidas/extraccion/figuras/*.png        · un PNG por figura
+Entrada (la produce el puesto 1 con `extractor.exportar_figuras(docs, carpeta)`, formato acordado el 25/11):
+  figuras.json · lista de {documento, pagina, pie, apartado, ubicacion, sha256} (+ archivo, bbox, que aquí no se usan)
+  *.png        · un PNG recortado por figura, en la misma carpeta
 El PNG de cada entrada se localiza por su sha256 (no depende del nombre del archivo).
 
-Salida: un `Requisito` por figura, con canal="figura", tabla="Figura N", la ubicación del JSON
-('Figura 1 (§2.3)') y el texto 'Pasos: a → b → c' (o 'Elementos: …' si no es un flujo).
+En el grafo (`nodo`), figuras.json se genera en cada ejecución en `<salida>/figuras/` llamando a la función del
+puesto 1 con los `documentos_info` del estado: así nunca se describe un figuras.json de otro corpus. Si el extractor
+aún no tiene esa función, se usa `salidas/extraccion/figuras/figuras.json` (lo deja `extractor.guardar()`), solo con
+los documentos de esta ejecución.
+
+Salida: el extractor ya crea un `Requisito` por pie «Figura N.» (canal="figura", con el texto del pie). Este módulo
+lo COMPLETA, emparejando por documento y ubicación (o, si no, por documento e id): texto 'pie — Pasos: a → b → c'
+(o 'pie — Elementos: …' si no es un flujo) y `figuras` con el tipo. No se duplica: el informe indexa por
+(documento, id). Una figura descrita que el extractor no tenga se añade como requisito nuevo.
 
 - La visión es una función sustituible (`Vision`): en los tests y en demo se pasa una simulada.
   La real (`vision_azure`) crea el cliente solo con `src/config.py` y usa `despliegue("vision")`.
+- Hasta PARALELO llamadas a la vez: la latencia es el cuello de botella, no la cuota (evaluacion/NOTAS.md).
 - Caché en cache/figuras.json por sha256 de la imagen: el VLM es lento y caro.
 - Si la visión falla con una figura, se apunta en el log y se sigue con las demás.
 
@@ -29,6 +37,7 @@ import hashlib
 import json
 import logging
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
@@ -41,6 +50,7 @@ log = logging.getLogger(__name__)
 
 FIGURAS_JSON = SALIDAS / "extraccion" / "figuras" / "figuras.json"
 CACHE = RAIZ / "cache" / "figuras.json"
+PARALELO = 8  # llamadas de visión a la vez
 
 # ---------------------------------------------------------------- Prompt (ejemplos inventados, nunca de la clave)
 PROMPT_SISTEMA = """Eres un analista de ciberseguridad que describe diagramas de documentación técnica aeronáutica.
@@ -127,9 +137,10 @@ def vision_demo(png: bytes, figura: EntradaFigura) -> FiguraDescrita:
 def a_requisito(figura: EntradaFigura, descrita: FiguraDescrita) -> Requisito:
     nombre = figura.pie.split(".")[0].strip() or figura.ubicacion.split("(")[0].strip()  # 'Figura 1'
     if descrita.pasos:
-        texto = "Pasos: " + " → ".join(descrita.pasos)
+        descripcion = "Pasos: " + " → ".join(descrita.pasos)
     else:
-        texto = "Elementos: " + ", ".join(descrita.elementos)
+        descripcion = "Elementos: " + ", ".join(descrita.elementos)
+    texto = f"{figura.pie} — {descripcion}"  # el pie dice qué debería mostrar; la descripción, qué muestra
     return Requisito(
         id=nombre, texto=texto, documento=figura.documento, ubicacion=figura.ubicacion, canal="figura",
         tabla=nombre, seccion=figura.apartado, pagina=figura.pagina,
@@ -164,8 +175,10 @@ def _cache(ruta: Path) -> dict[str, dict]:
 
 
 def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, vision: Vision | None = None,
-              cache: str | Path | None = CACHE) -> list[Requisito]:
-    """Un Requisito por figura de figuras.json. Las figuras sin PNG o en las que falla la visión se saltan."""
+              cache: str | Path | None = CACHE, documentos: set[str] | None = None,
+              paralelo: int = PARALELO) -> list[Requisito]:
+    """Un Requisito por figura de figuras.json, en su orden. Las figuras sin PNG o en las que falla la visión se
+    saltan. Con `documentos`, solo las de esos documentos (las demás son de otra ejecución)."""
     if demo:
         figuras_json, vision, cache = FIXTURES / "figuras_ejemplo.json", vision or vision_demo, None
     vision = vision or vision_azure
@@ -175,23 +188,40 @@ def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, visio
         return []
 
     entradas = cargar_entradas(figuras_json)
+    if documentos is not None:
+        ajenas = [f for f in entradas if f.documento not in documentos]
+        if ajenas:
+            log.warning("figuras: %d figuras de documentos que no están en esta ejecución, se ignoran", len(ajenas))
+        entradas = [f for f in entradas if f.documento in documentos]
     pngs = {_sha256(p.read_bytes()): p for p in figuras_json.parent.glob("*.png")}
     guardado = _cache(Path(cache)) if cache else {}
-    requisitos = []
-    for f in entradas:
-        try:
-            if f.sha256 in guardado:
-                descrita = FiguraDescrita.model_validate(guardado[f.sha256])
-            else:
-                png = pngs.get(f.sha256)
-                if png is None and not demo:
-                    log.error("figuras: no hay PNG con sha256 %s… (%s · %s)", f.sha256[:12], f.documento, f.ubicacion)
-                    continue
-                descrita = vision(png.read_bytes() if png else b"", f)
-                guardado[f.sha256] = descrita.model_dump()
-            requisitos.append(a_requisito(f, descrita))
-        except Exception as e:  # una figura que falla no para las demás
-            log.error("figuras: falla la visión en %s · %s: %s: %s", f.documento, f.ubicacion, type(e).__name__, e)
+    descritas: dict[int, FiguraDescrita] = {}
+    pendientes: list[tuple[int, EntradaFigura, bytes]] = []
+    for i, f in enumerate(entradas):
+        if f.sha256 in guardado:
+            try:
+                descritas[i] = FiguraDescrita.model_validate(guardado[f.sha256])
+                continue
+            except ValidationError:
+                log.warning("figuras: caché no válida para %s · %s, se vuelve a describir", f.documento, f.ubicacion)
+        png = pngs.get(f.sha256)
+        if png is None and not demo:
+            log.error("figuras: no hay PNG con sha256 %s… (%s · %s)", f.sha256[:12], f.documento, f.ubicacion)
+            continue
+        pendientes.append((i, f, png.read_bytes() if png else b""))
+
+    if pendientes:
+        with ThreadPoolExecutor(max_workers=max(1, min(paralelo, len(pendientes)))) as hilos:
+            futuros = {hilos.submit(vision, png, f): (i, f) for i, f, png in pendientes}
+            for futuro in as_completed(futuros):
+                i, f = futuros[futuro]
+                try:
+                    descritas[i] = futuro.result()
+                    guardado[f.sha256] = descritas[i].model_dump()
+                except Exception as e:  # una figura que falla no para las demás
+                    log.error("figuras: falla la visión en %s · %s: %s: %s",
+                              f.documento, f.ubicacion, type(e).__name__, e)
+    requisitos = [a_requisito(f, descritas[i]) for i, f in enumerate(entradas) if i in descritas]
     if cache:
         Path(cache).parent.mkdir(parents=True, exist_ok=True)
         Path(cache).write_text(json.dumps(guardado, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -199,10 +229,59 @@ def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, visio
     return requisitos
 
 
+def completar(requisitos: list[Requisito], descritas: list[Requisito]) -> list[Requisito]:
+    """Completa los requisitos de figura del extractor con su descripción, sin duplicarlos.
+
+    Empareja por (documento, ubicación) y, si no, por (documento, id); del requisito del extractor solo cambian
+    `texto` y `figuras` (el resto, como sus referencias, se queda). Lo descrito que no empareja se añade al final.
+    """
+    por_ubicacion = {(d.documento, d.ubicacion): n for n, d in enumerate(descritas)}
+    por_id = {(d.documento, d.id): n for n, d in enumerate(descritas)}
+    usadas: set[int] = set()
+    salida = []
+    for r in requisitos:
+        if r.canal == "figura":
+            n = por_ubicacion.get((r.documento, r.ubicacion), por_id.get((r.documento, r.id)))
+            if n is not None and n not in usadas:
+                usadas.add(n)
+                r = r.model_copy(update={"texto": descritas[n].texto, "figuras": descritas[n].figuras})
+        salida.append(r)
+    return salida + [d for n, d in enumerate(descritas) if n not in usadas]
+
+
+def exportar(estado: dict) -> Path | None:
+    """figuras.json + PNG de esta ejecución, con la función del puesto 1 (no se toca su archivo).
+
+    None si no hay documentos con ruta, si el extractor aún no tiene `exportar_figuras` o si falla.
+    """
+    docs = [d for d in estado.get("documentos_info") or [] if getattr(d, "ruta", None)]
+    if not docs:
+        return None
+    try:
+        from src.agentes import extractor
+        exportar_figuras = extractor.exportar_figuras
+    except (ImportError, AttributeError):
+        log.warning("figuras: el extractor aún no tiene exportar_figuras(); se usa %s si existe", FIGURAS_JSON)
+        return None
+    carpeta = Path(estado.get("salida") or SALIDAS) / "figuras"
+    try:
+        exportar_figuras(docs, carpeta)
+    except Exception as e:  # noqa: BLE001 - sin figuras se sigue: es la parte que menos recall aporta
+        log.error("figuras: falla exportar_figuras: %s: %s", type(e).__name__, e)
+        return None
+    return carpeta / "figuras.json"
+
+
 def nodo(estado: dict) -> dict:
-    """Para el grafo (lo conecta el puesto 5): añade las figuras a los requisitos."""
-    nuevos = describir(demo=estado.get("demo", False))
-    return {"requisitos": list(estado.get("requisitos", [])) + nuevos} if nuevos else {}
+    """Para el grafo (lo conecta el puesto 5, después del extractor): completa los requisitos de figura."""
+    requisitos = list(estado.get("requisitos", []))
+    if estado.get("demo", False):
+        descritas = describir(demo=True)
+    else:
+        documentos = ({d.codigo for d in estado.get("documentos_info") or [] if getattr(d, "codigo", None)}
+                      | {r.documento for r in requisitos if r.documento})
+        descritas = describir(exportar(estado) or FIGURAS_JSON, cache=CACHE, documentos=documentos or None)
+    return {"requisitos": completar(requisitos, descritas)} if descritas else {}
 
 
 if __name__ == "__main__":

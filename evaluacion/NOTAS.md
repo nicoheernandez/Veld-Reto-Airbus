@@ -63,6 +63,7 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 - 25/11 · `latencia.py`: cuota y latencia medidas a las 20:40 (tabla arriba). Los dos gpt-6.x aceptan imagen y salida estructurada.
 - 25/11 · `src/agentes/figuras.py` con visión sustituible y caché; `inventario_figuras.py` y su tabla arriba.
 - 25/11 noche · Adaptado al `main` con red de seguridad por etapa: `medir` detecta etapas caídas en el log (el grafo sale con 0 aunque caiga una) y `evaluar` atribuye el origen solo con los hallazgos que salen en el CSV y el de más confianza, como el informe.
+- 25/11 noche · `figuras.py` adaptado al extractor de `issue-11` sin tocarlo: completa el requisito de figura del extractor (por documento y ubicación) en vez de duplicarlo, genera `figuras.json` en `<salida>/figuras/` con `extractor.exportar_figuras()` en cada ejecución y llama a la visión con 8 a la vez. Probado con el código real de `issue-11` en 3 PDF: 7 de 7 figuras completadas, 0 requisitos de más. Falta que el puesto 5 añada la etapa `figuras` al grafo, después del extractor.
 
 ## Pendiente
 - Medir la cobertura real en cuanto el puesto 1 genere `salidas/extraccion/requisitos.json`.
