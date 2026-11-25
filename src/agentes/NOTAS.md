@@ -39,3 +39,19 @@
   necesitan otra vía (estrategia `text`): ver el paso 3 del extractor.
 - `find_tables().extract()` desordena caracteres en los PDF de LibreOffice ('30\n.' por '3.0'): el texto de cada celda
   se lee con `page.get_text(clip=bbox)`.
+
+## Auditor (puesto 2)
+- `auditar()` juzga solo la prosa (`canal="prosa"`): No cumple frente a Part-IS/STD e Inconsistencia entre pares
+  ('A (§x) ↔ B (§y)'). Lotes de 10 requisitos por documento + una llamada de contradicciones por documento.
+- Prefijo fijo en el mensaje de sistema: prompt + los 13 puntos IS.I.OR.200-260 enteros (`normas_isior()`, de
+  `datos/normativa.json`) + STD-SEC-001 por apartados (`Clausula` tipo estandar de `estado["clausulas"]`; si no hay,
+  los `Parametro`). Azure cachea ~83 % de la entrada.
+- En documentos con requisitos con ID no se juzgan los apartados sin ID ('§1.1', 'Capítulo 6'): son contexto.
+- La ubicación y la cláusula las rehace y valida el código; el LLM solo elige el ID. Un requisito, un defecto.
+- Confianza = la del LLM + 0,05 si las dos citas son literales (`BONO_CITAS`): lo explícito (0,95) gana a las reglas
+  (0,9) en la deduplicación de `a_filas`; lo interpretativo (0,65), no.
+- `reasoning_effort=low` (con `medium`, mismos hallazgos y 1,7× más lento); `temperature` no la acepta el despliegue.
+  4 llamadas en paralelo, un reintento, caché por hash en `datos/cache/auditor/`, uso en `auditor.consumo`.
+- Medición (C2L/MPS/MDR, extractor de main): auditor solo 14/14, P 1,00 · R 0,24 · F1 0,39, cláusula 100 %;
+  combinado con reglas F1 0,69. Corpus completo: 1 635 unidades → 259 llamadas, ~8 min.
+- Pendiente: No verificable, Trazabilidad incorrecta (cláusula declarada que no corresponde) y Cobertura faltante.
