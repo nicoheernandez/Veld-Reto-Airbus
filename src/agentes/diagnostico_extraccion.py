@@ -24,6 +24,7 @@ import argparse
 import csv
 import importlib.util
 import json
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -189,6 +190,199 @@ def cobertura(requisitos: list[Requisito], documentos, clave: Path = KIT / "clav
     return sum(r.estado == "exacta" for r in validas), len(validas), [r for r in res if r.estado != "exacta"]
 
 
+# ---------------------------------------------------------------- Cobertura sin clave (generalización)
+#
+# Sin mirar la clave: en el texto de cada PDF se busca todo lo que tiene forma de ubicación y se comprueba que algún
+# Requisito lo cubre. Sirve para el corpus oculto, que tiene la misma estructura y otros defectos.
+#   - ID de requisito al principio de una línea de prosa ('C2L-SEC-025 — …') → Requisito con ese id (canal prosa).
+#   - ID en una celda de tabla ('RSK-C2L-01', 'P-07') → Requisito de fila con ese id o con él en la ubicación.
+#   - Pie «Tabla N.» / «Figura N.» → Requisito de esa tabla / figura.
+#   - Título de apartado numerado (línea en negrita y más grande que el cuerpo) → Requisito '§n.m'.
+#   - Fila de tabla → Requisito de fila cuyas columnas contienen sus celdas.
+
+RE_ID_GENERICO = re.compile(r"(?<![A-Za-z0-9-])([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{1,5}[A-Z]?)(?![A-Za-z0-9-])")
+
+
+@dataclass
+class Candidato:
+    documento: str
+    tipo: str  # id_prosa | id_tabla | tabla | figura | apartado | fila
+    valor: str
+    pagina: int | None
+    cubierto: bool = False
+    motivo: str = ""
+
+
+def _norm(v: str) -> str:
+    return " ".join((v or "").split()).lower()
+
+
+def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> list[Candidato]:
+    """Ubicaciones que se ven en el PDF (texto y tablas leídos por el extractor) y si algún Requisito las cubre."""
+    from src.agentes import extractor as ex
+
+    out: list[Candidato] = []
+    ids = {r.id for r in reqs}
+    ubics = [r.ubicacion or r.id for r in reqs]
+    prosa_ids = {r.id for r in reqs if r.canal == "prosa"}
+    tablas = {r.tabla for r in reqs if r.tabla}
+    secciones = {r.id for r in reqs if r.id.startswith("§")}
+
+    def es_codigo_doc(x: str) -> bool:
+        return x in codigos or ex.RE_SUFIJO_VERSION.sub("", x) in codigos
+
+    def donde_esta(x: str) -> str:
+        dentro = next((r.ubicacion or r.id for r in reqs if x in (r.texto or "")), None)
+        return f"aparece dentro del texto de «{dentro}»" if dentro else "no está en ningún Requisito"
+
+    vistos: set[tuple[str, str]] = set()
+
+    def anadir(tipo: str, valor: str, pagina, cubierto: bool, motivo: str = ""):
+        if (tipo, valor) in vistos:
+            return
+        vistos.add((tipo, valor))
+        out.append(Candidato(doc.codigo, tipo, valor, pagina, cubierto, "" if cubierto else motivo))
+
+    cuerpo = ex._tam_cuerpo(pdf.lineas) if pdf.lineas else 10.0
+    nivel_actual = 0  # primer nivel del último apartado: una numeración que retrocede es una lista, no un apartado
+    for l in pdf.lineas:
+        t = l.texto.strip()
+        if m := re.match(rf"^[•·▪–-]?\s*({RE_ID_GENERICO.pattern})\s*[—–:]\s", t):
+            x = m.group(1)
+            if not es_codigo_doc(x):
+                anadir("id_prosa", x, l.pagina, x in prosa_ids, donde_esta(x))
+        if m := ex.RE_PIE.match(t):
+            nombre = f"{m.group(1)} {m.group(2)}"
+            anadir(m.group(1).lower(), nombre, l.pagina, nombre in tablas or any(nombre in u for u in ubics),
+                   f"hay un pie «{nombre}» pero ningún Requisito de esa {m.group(1).lower()}")
+        if (m := ex.RE_APARTADO.match(t)) and (l.negrita or pdf.ocr) and l.tam >= cuerpo and len(t) < 120 \
+                and not t.endswith(".") and not ex.RE_PIE.match(t):
+            num = f"§{m.group(1)}"
+            primero = int(m.group(1).split(".")[0])
+            if "." not in m.group(1) and primero < nivel_actual:
+                continue
+            nivel_actual = max(nivel_actual, primero)
+            anadir("apartado", num, l.pagina, num in secciones, f"título «{t[:60]}» sin Requisito {num}")
+    apartados = ex.recorrer(pdf)[0]
+    inicio = (apartados[0].pagina, apartados[0].y0) if apartados else (0, 0.0)
+    for tabla in pdf.tablas:
+        if len(tabla.filas) < 2 or (tabla.pagina, tabla.bbox[1]) < inicio or es_preliminar(tabla.filas):
+            continue  # portada, historial y aprobaciones: no son ubicaciones
+        cab = [_norm(c) for c in tabla.filas[0]]
+        # Columnas con identificadores propios: la primera y las de cabecera «ID», «Código», «Nº», «#» (una «Ref.»
+        # apunta a otro registro: no es ubicación de esta fila).
+        cols_id = {0} | {j for j, c in enumerate(cab) if re.fullmatch(r"(id|c[oó]digo|n[ºo°]\.?|#)( .*)?", c)}
+        for fila in tabla.filas[1:]:
+            for j, celda in enumerate(fila):
+                if j not in cols_id:
+                    continue
+                for x in RE_ID_GENERICO.findall(celda):
+                    if celda.strip() == x and not es_codigo_doc(x):
+                        anadir("id_tabla", x, tabla.pagina, x in ids or any(x in u for u in ubics), donde_esta(x))
+            celdas = [_norm(c) for c in fila if c.strip()]
+            if not celdas:
+                continue
+            clave = " · ".join(celdas)[:80]
+            cubre = any(r.columnas and all(any(c in _norm(v) for v in r.columnas.values()) for c in celdas) for r in reqs)
+            # La fila de cabecera repetida en cada página no es una fila.
+            es_cabecera = [_norm(c) for c in fila] == [_norm(c) for c in tabla.filas[0]]
+            if not es_cabecera:
+                anadir("fila", clave, tabla.pagina, cubre, "ninguna fila extraída contiene todas sus celdas")
+    # Comprobaciones independientes del montaje: sobre el texto crudo del PDF (o del OCR), no sobre lo que leyó el
+    # extractor. Cada ID del texto debe estar en algún Requisito (id, ubicación, valor de una fila o dentro de un
+    # texto, si es una cita); cada título «n.m Título» (con subnúmero, para no confundirlo con una lista), en su §.
+    valores = {_norm(v) for r in reqs for v in r.columnas.values()}
+    textos = " ".join(r.texto or "" for r in reqs if r.canal != "tabla")  # la tabla entera copia filas: no cuenta
+    for n, linea in lineas_crudas(doc.ruta):
+        t = linea.strip()
+        if t in pdf.margenes:
+            continue
+        for x in RE_ID_GENERICO.findall(t):
+            if es_codigo_doc(x):
+                continue
+            anadir("id_texto", x, n, x in ids or any(x in u for u in ubics) or any(x.lower() in v for v in valores)
+                   or x in textos, "está en el PDF pero en ningún Requisito (¿tabla o párrafo perdido?)")
+        if (m := re.match(r"^(\d{1,2}(?:\.\d{1,2}){1,4})\.?\s+([A-ZÁÉÍÓÚÑ][^.]{2,100})$", t)) and not ex.RE_PIE.match(t):
+            num = f"§{m.group(1)}"
+            if num not in secciones and not any(num in u for u in ubics):
+                anadir("titulo_texto", num, n, False, f"línea «{t[:60]}» con forma de título sin Requisito {num}")
+            else:
+                anadir("titulo_texto", num, n, True)
+    return out
+
+
+def es_preliminar(filas: list[list[str]]) -> bool:
+    """Tabla de la portada (clave–valor), historial de revisiones o aprobaciones, por su contenido."""
+    from src.agentes import extractor as ex
+
+    cab = {ex._sin_tildes(c).strip() for c in filas[0]}
+    if {"version", "fecha"} <= cab and cab & {"autor", "cambios"} and len(cab) <= 5:  # historial de revisiones
+        return True
+    if {"rol", "nombre", "fecha"} <= cab and len(cab) <= 4:  # aprobaciones (no un registro de personal)
+        return True
+    claves = {ex._sin_tildes(c) for c in ex.CLAVES_CABECERA}
+    primera = [ex._sin_tildes(f[0]).strip() for f in filas if f]
+    return sum(c in claves for c in primera) * 2 > len(primera)
+
+
+def lineas_crudas(ruta) -> list[tuple[int, str]]:
+    """(página, línea) del PDF tal cual: capa de texto de PyMuPDF o, en un escaneado, las líneas de su caché de OCR."""
+    import pymupdf
+
+    from src.agentes import extractor as ex
+
+    if ex.es_escaneado(ruta):
+        f = ex._cache_ocr(ex.sha256_archivo(ruta))
+        if not f.exists():
+            return []
+        res = json.loads(f.read_text(encoding="utf-8"))["resultado"]
+        return [(p["pageNumber"], l["content"]) for p in res.get("pages", []) for l in p.get("lines", [])]
+    with pymupdf.open(ruta) as doc:
+        return [(i, l) for i, page in enumerate(doc, start=1) for l in page.get_text().splitlines()]
+
+
+def sin_clave(rutas) -> list[Candidato]:
+    from src.agentes import extractor as ex
+
+    docs = ex.documentos(rutas)
+    codigos = {d.codigo for d in docs if d.codigo}
+    out: list[Candidato] = []
+    for d in docs:
+        if not d.codigo:
+            continue
+        try:
+            pdf = ex.leer(d.ruta)
+            out += candidatos_documento(pdf, d, ex.requisitos_documento(d.ruta, d), codigos)
+        except Exception as e:  # noqa: BLE001 - un diagnóstico no se para
+            out.append(Candidato(d.codigo, "documento", Path(d.ruta).name, None, False, ex.motivo_error(e, d.ruta)))
+    return out
+
+
+def informe_sin_clave(cands: list[Candidato], detalle: bool = True, max_por_doc: int = 15) -> str:
+    total, ok = len(cands), sum(c.cubierto for c in cands)
+    lineas = [f"Ubicaciones vistas en los PDF: {total} · cubiertas: {ok} ({_pct(ok, total).strip()}) · faltan: {total - ok}"]
+    por_tipo: dict[str, list[Candidato]] = defaultdict(list)
+    por_doc: dict[str, list[Candidato]] = defaultdict(list)
+    for c in cands:
+        por_tipo[c.tipo].append(c)
+        por_doc[c.documento].append(c)
+    lineas.append("\nPor tipo:")
+    for t, cs in sorted(por_tipo.items()):
+        e = sum(c.cubierto for c in cs)
+        lineas.append(f"  {t:12} {e:5}/{len(cs):<5} {_pct(e, len(cs))}")
+    lineas.append("\nPor documento (solo los que tienen algo sin cubrir):")
+    for d, cs in sorted(por_doc.items(), key=lambda kv: sum(c.cubierto for c in kv[1]) / len(kv[1])):
+        faltan = [c for c in cs if not c.cubierto]
+        if not faltan:
+            continue
+        lineas.append(f"  {d:22} {len(cs) - len(faltan):5}/{len(cs):<5} {_pct(len(cs) - len(faltan), len(cs))}")
+        if detalle:
+            for c in faltan[:max_por_doc]:
+                lineas.append(f"      {c.tipo:9} p.{c.pagina or '?':<3} {c.valor[:70]}  · {c.motivo}")
+            if len(faltan) > max_por_doc:
+                lineas.append(f"      … y {len(faltan) - max_por_doc} más")
+    return "\n".join(lineas)
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sin-nucleo", action="store_true", help="Excluye los 5 documentos de 00_nucleo (evaluación final)")
@@ -197,8 +391,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--clave", type=Path, default=KIT / "clave_desarrollo.csv")
     ap.add_argument("--solo-extraidos", action="store_true", help="Solo los documentos presentes en la extracción")
     ap.add_argument("--resumen", action="store_true", help="Sin la lista de ubicaciones que faltan")
+    ap.add_argument("--sin-clave", nargs="*", default=None, metavar="RUTA",
+                    help="Sin la clave: busca en el texto de cada PDF lo que parece una ubicación y si algún Requisito lo cubre")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
+    if a.sin_clave is not None:
+        print(informe_sin_clave(sin_clave(a.sin_clave or ["datos/corpus"]), detalle=not a.resumen))
+        return 0
     textos, solo = None, None
     if a.extraer is not None:
         from src.agentes import extractor

@@ -1162,6 +1162,41 @@ def test_parametros_del_estandar_cita_del_subapartado_frente_al_tema(tmp_path):
     assert por_clave["conservacion_de_copias"] == ("IS.I.OR.245", "cita en la columna «Origen»")  # la fila manda
     assert [p.clausula for p in ex.parametros_documento(doc)] == ["IS.I.OR.220", "IS.I.OR.245"]
 
+# ---------------------------------------------------------------- Cobertura sin clave (diagnóstico de generalización)
+
+
+def _sin_clave(ruta: Path, quitar=lambda r: False):
+    from src.agentes import diagnostico_extraccion as dg
+
+    doc = ex.documentos([ruta])[0]
+    reqs = [r for r in ex.requisitos_documento(ruta, doc) if not quitar(r)]
+    return [c for c in dg.candidatos_documento(ex.leer(ruta), doc, reqs, {doc.codigo}) if not c.cubierto]
+
+
+def test_sin_clave_todo_cubierto_en_prosa_y_tablas(tmp_path):
+    assert _sin_clave(prosa_copia(tmp_path / "Doc_970_QRX-DOC-77_x.pdf")) == []
+    assert _sin_clave(pdf_tablas(tmp_path / "05_registros" / "Doc_971_TAB-SEC-1_x.pdf")) == []
+
+
+def test_sin_clave_detecta_un_requisito_de_prosa_perdido(tmp_path):
+    falta = _sin_clave(prosa_copia(tmp_path / "Doc_972_QRX-DOC-77_x.pdf"), lambda r: r.id == "PAU-07")
+    assert {(c.tipo, c.valor) for c in falta} >= {("id_prosa", "PAU-07"), ("id_texto", "PAU-07")}
+    assert all(c.motivo for c in falta)
+
+
+def test_sin_clave_detecta_filas_y_apartados_perdidos(tmp_path):
+    ruta = pdf_tablas(tmp_path / "05_registros" / "Doc_973_TAB-SEC-1_x.pdf")
+    falta = _sin_clave(ruta, lambda r: r.columnas.get("Código") == "EQ-007" or r.id == "§3")
+    tipos = {(c.tipo, c.valor) for c in falta}
+    assert ("id_tabla", "EQ-007") in tipos and any(t == "fila" and v.startswith("eq-007") for t, v in tipos)
+    assert ("apartado", "§3") in tipos
+
+
+def test_sin_clave_no_cuenta_portada_ni_referencias(tmp_path):
+    """La cabecera y el historial (antes del primer apartado) no son ubicaciones, ni el código del propio documento."""
+    falta = _sin_clave(pdf_con_texto(tmp_path / "Doc_974_SRS-SEC-ABC_x.pdf"))
+    assert falta == []
+
 # ---------------------------------------------------------------- No regresión de la cobertura (corpus real)
 
 

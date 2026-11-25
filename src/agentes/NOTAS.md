@@ -16,6 +16,11 @@
 - Diagnóstico (mismo emparejamiento que `puntuar.py`, con el motivo de cada ubicación que falta):
   `python -m src.agentes.diagnostico_extraccion --sin-nucleo`. Hoy **171/171 sin núcleo** y 211/211 con núcleo (las 2
   restantes no tienen clave reconocible: solo un agente).
+- **Cobertura sin clave** (generalización): `python -m src.agentes.diagnostico_extraccion --sin-clave [rutas]` busca en
+  cada PDF lo que tiene forma de ubicación y si algún Requisito lo cubre: IDs al principio de una línea de prosa, IDs de la
+  primera columna (o de cabecera ID/Código/Nº/#) de una tabla, pies «Tabla N»/«Figura N», títulos de apartado y cada fila;
+  y, sobre el texto crudo (PyMuPDF u OCR), cada ID y cada título «n.m Título». No cuentan la portada, el historial ni las
+  aprobaciones, ni las columnas «Ref.» (apuntan a otro registro). 26/11: 16 112/16 112 en los 75 PDF (~1,5 min).
 - Test de no regresión contra `tests/umbral_cobertura.json`, opcional: `COBERTURA=1 python -m pytest -q -k cobertura`.
 - `nodo` devuelve `requisitos` y solo los `avisos` nuevos (el `Estado` los acumula con operator.add).
 - **Robustez por PDF**: un PDF ilegible (dañado, truncado, cifrado, sin páginas, no es un PDF) no tumba `extraer`,
