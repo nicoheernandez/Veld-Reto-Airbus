@@ -4,10 +4,12 @@ Sin red: el extractor y el auditor reales se simulan con monkeypatch y las salid
 """
 
 import csv
+import json
 import uuid
 
 import pytest
 
+import src.grafo as grafo
 import src.informe as informe
 from src.agentes import auditor, critico, extractor
 from src.agentes.comun import cargar_fixture
@@ -30,14 +32,22 @@ def salida(tmp_path, monkeypatch):
 
 @pytest.fixture
 def simular(monkeypatch):
-    """Sustituye el extractor y el auditor reales (y la consistencia del crítico) por datos fijos."""
+    """Sustituye el extractor y el auditor reales por datos fijos."""
 
     def _simular(requisitos=(), hallazgos=()):
         monkeypatch.setattr(extractor, "extraer", lambda rutas, demo=False: list(requisitos))
         monkeypatch.setattr(auditor, "auditar", lambda reqs, demo=False: [h.model_copy(deep=True) for h in hallazgos])
-        monkeypatch.setattr(critico, "consistencia", lambda reqs, demo=False: [])
 
     return _simular
+
+
+@pytest.fixture
+def normativa(tmp_path, monkeypatch):
+    """Normativa «real» de mentira: la de los fixtures, en el sitio de datos/normativa.json."""
+    ruta = tmp_path / "normativa.json"
+    ruta.write_text(json.dumps([c.model_dump(mode="json") for c in CLAUSULAS]), encoding="utf-8")
+    monkeypatch.setattr(grafo, "NORMATIVA", ruta)
+    return ruta
 
 
 def hallazgo(**kw):
@@ -113,8 +123,8 @@ def test_modo_lote_no_para_ni_aprueba_nada(salida, bandera):
 
 
 def test_revisar_para_el_grafo_y_lo_rechazado_no_sale_en_el_csv(salida):
-    grafo = construir()
-    parcial, config = ejecutar(demo=True, grafo=grafo)
+    g = construir()
+    parcial, config = ejecutar(demo=True, grafo=g)
     pendientes = parcial["__interrupt__"][0].value["hallazgos"]
     respuestas = iter(["r", "falso positivo", "a", ""])  # 1.º rechazado, 2.º aprobado; después se acaba la entrada
 
@@ -125,7 +135,7 @@ def test_revisar_para_el_grafo_y_lo_rechazado_no_sale_en_el_csv(salida):
             raise EOFError from None
 
     decisiones = revisar_en_consola(pendientes, leer)
-    final = reanudar(grafo, config, decisiones)
+    final = reanudar(g, config, decisiones)
     estados = [h.revision_humana for h in final["hallazgos"] if h.veredicto != "Cumple"]
     assert estados[:2] == ["rechazado", "aprobado"] and set(estados[2:]) == {"pendiente"}
     rechazado = next(h for h in final["hallazgos"] if h.revision_humana == "rechazado")
@@ -135,9 +145,9 @@ def test_revisar_para_el_grafo_y_lo_rechazado_no_sale_en_el_csv(salida):
 
 
 def test_reanudar_sin_ninguna_decision_termina_con_todo_pendiente(salida):
-    grafo = construir()
-    _, config = ejecutar(demo=True, grafo=grafo)
-    final = reanudar(grafo, config, {})
+    g = construir()
+    _, config = ejecutar(demo=True, grafo=g)
+    final = reanudar(g, config, {})
     assert final["informe"] and {h.revision_humana for h in final["hallazgos"]} == {"pendiente"}
 
 
@@ -145,3 +155,38 @@ def test_sin_hallazgos_no_se_espera_al_humano(simular, salida):
     simular([REQ])
     final = correr(modo_lote=False)
     assert "__interrupt__" not in final and final["informe"]
+
+
+# ---------------------------------------------------------------- Ningún fixture fuera de demo
+
+
+def test_fuera_de_demo_se_usa_la_normativa_real_y_ningun_documento_de_ejemplo(simular, salida, normativa):
+    otra = Clausula(id="IS.I.OR.245", titulo="t", texto="Texto real de la norma.", tipo="norma", parte="IS.I.OR", fuente="EASA")
+    normativa.write_text(json.dumps([otra.model_dump(mode="json")]), encoding="utf-8")
+    simular([REQ], [hallazgo(citas=[Cita(clausula_id="IS.I.OR.245", texto_literal="texto real de la norma")])])
+    final, _ = ejecutar(modo_lote=True)
+    assert [c.fuente for c in final["clausulas"]] == ["EASA"] and final["hallazgos"][0].citas[0].verificada
+    guardado = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert (guardado["documento"], guardado["sha256_documento"], guardado["normativa"]) == ("", "", "EASA")
+
+
+@pytest.mark.parametrize("contenido", [None, "[{]", '[{"id": "IS.I.OR.200"}]'])
+def test_sin_normativa_valida_el_error_dice_como_generarla(salida, normativa, contenido):
+    normativa.unlink() if contenido is None else normativa.write_text(contenido, encoding="utf-8")
+    with pytest.raises((FileNotFoundError, ValueError), match="python -m src.normativa.cargar"):
+        ejecutar(modo_lote=True)
+
+
+def falla(error):
+    def _falla(*args, **kwargs):
+        raise error
+
+    return _falla
+
+
+def test_reevaluar_sin_implementar_se_anota_y_no_se_vuelve_a_pedir(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", falla(NotImplementedError("pendiente")))
+    final = correr()
+    assert final["rondas_critico"] == 1 and final["informe"]
+    assert "auditor: reevaluación no disponible, se mantiene el veredicto" in final["hallazgos"][0].traza

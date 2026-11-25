@@ -21,12 +21,15 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from pydantic import TypeAdapter, ValidationError
 
 from src import esquemas
 from src.agentes import auditor, critico, extractor, reglas, trazabilidad
-from src.config import PARTE_POR_DEFECTO
+from src.config import DATOS, PARTE_POR_DEFECTO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
 from src.informe import generar
+
+NORMATIVA = DATOS / "normativa.json"
 
 
 def _sumar(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:
@@ -97,17 +100,25 @@ def paso_extractor(estado: Estado) -> dict:
 def paso_auditor(estado: Estado) -> dict:
     """Auditor. En las reevaluaciones cuenta las rondas: el bucle con el crítico termina siempre."""
     pendientes = set(estado.get("reevaluar") or [])
-    rondas = {h.id: h.rondas_reflexion for h in estado.get("hallazgos", [])}
-    res = {**auditor.nodo(estado), "auditor_hecho": True}
-    if pendientes:
-        hallazgos = []
-        for h in res["hallazgos"]:
-            if h.id in pendientes and h.rondas_reflexion <= rondas[h.id]:
-                h = h.model_copy(update={"rondas_reflexion": rondas[h.id] + 1})
-            hallazgos.append(h)
-        res.update(hallazgos=hallazgos, reevaluar=[], trazabilidad_hecha=False, critica_hecha=False,
-                   rondas_critico=estado.get("rondas_critico", 0) + 1)
-    return res
+    if not pendientes:
+        return {**auditor.nodo(estado), "auditor_hecho": True}
+    antes, nota = estado.get("hallazgos", []), None
+    rondas = {h.id: h.rondas_reflexion for h in antes}
+    try:
+        despues = auditor.nodo(estado)["hallazgos"]
+    except NotImplementedError:
+        despues, nota = antes, "auditor: reevaluación no disponible, se mantiene el veredicto"
+    hallazgos = []
+    for h in despues:
+        if h.id in pendientes:
+            h = h.model_copy(deep=True)
+            h.rondas_reflexion = max(h.rondas_reflexion, rondas.get(h.id, 0) + 1)
+            if nota:
+                h.rondas_reflexion = critico.MAX_RONDAS  # el crítico no lo vuelve a pedir
+                h.traza.append(nota)
+        hallazgos.append(h)
+    return {"hallazgos": hallazgos, "reevaluar": [], "trazabilidad_hecha": False, "critica_hecha": False,
+            "rondas_critico": estado.get("rondas_critico", 0) + 1}
 
 
 def revision_humana(estado: Estado) -> dict:
@@ -165,9 +176,23 @@ def construir():
     return g.compile(checkpointer=_memoria())
 
 
+def cargar_normativa() -> list[Clausula]:
+    """Part-IS real (datos/normativa.json). Sin ella no se puede verificar ninguna cita: error antes de empezar."""
+    orden = "genera la normativa con `python -m src.normativa.cargar <xml>`"
+    if not NORMATIVA.exists():
+        raise FileNotFoundError(f"No está {NORMATIVA}: {orden}")
+    try:
+        return TypeAdapter(list[Clausula]).validate_json(NORMATIVA.read_bytes())
+    except ValidationError as e:
+        raise ValueError(f"{NORMATIVA} no es válida ({e.error_count()} errores): {orden}") from e
+
+
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
              parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, grafo=None) -> tuple[dict, dict]:
-    """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`."""
+    """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
+
+    Fuera de `demo` trabaja con la normativa real y ningún fixture.
+    """
     if isinstance(documentos, str):
         documentos = [documentos]
     # Una carpeta = todos sus PDF (así funciona igual en Windows, sin comodines)
@@ -178,6 +203,8 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
     grafo = construir() if grafo is None else grafo
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
     entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar}
+    if not demo:
+        entrada["clausulas"] = cargar_normativa()
     estado = grafo.invoke(entrada, config)
     return estado, config
 

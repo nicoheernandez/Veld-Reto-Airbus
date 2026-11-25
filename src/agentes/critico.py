@@ -45,7 +45,7 @@ def consistencia(requisitos, demo: bool = False) -> list[Hallazgo]:
                 traza=["crítico: requisito no verificable"],
             ),
         ]
-    raise NotImplementedError("Consistencia real: se implementa en el hackathon (ver docstring)")
+    return []  # la consistencia real con LLM (paso 9 del plan) todavía no está
 
 
 def nodo(estado: dict) -> dict:

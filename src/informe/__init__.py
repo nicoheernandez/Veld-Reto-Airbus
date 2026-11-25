@@ -100,12 +100,13 @@ def validar_csv(ruta) -> list[str]:
 
 def generar(estado: dict) -> dict:
     rutas = estado.get("documentos") or ([estado["documento"]] if estado.get("documento") else [])
-    rutas = rutas or [str(FIXTURES / "requisitos_ejemplo.json")]
+    if not rutas and estado.get("demo"):
+        rutas = [str(FIXTURES / "requisitos_ejemplo.json")]
     documentos = sorted({r.documento for r in estado["requisitos"] if r.documento})
+    huellas = [sha256(r) for r in rutas]
     inf = InformeAuditoria(
         documento=" · ".join(rutas),
-        sha256_documento=sha256(rutas[0]) if len(rutas) == 1 else hashlib.sha256(
-            "".join(sha256(r) for r in rutas).encode()).hexdigest(),
+        sha256_documento="".join(huellas) if len(huellas) < 2 else hashlib.sha256("".join(huellas).encode()).hexdigest(),
         documentos=documentos,
         normativa=(estado.get("clausulas") or [None])[0].fuente if estado.get("clausulas") else "desconocida",
         requisitos=estado["requisitos"],
