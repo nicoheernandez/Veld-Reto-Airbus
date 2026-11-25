@@ -45,6 +45,8 @@ Hechas (con tests):
 - `limite_vencido_con_estado_activo` (fase B, REG-KEY): una fila con un límite ya calculado por el
   propio documento (p. ej. "Límite de rotación") anterior a la fecha de corte, con "Estado" que
   sigue diciendo activa/activo.
+- `cuenta_privilegiada_insegura` (REG-ACC): cuenta de Tipo "Privilegiada" sin MFA, o compartida
+  sin titular individual.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
@@ -1154,6 +1156,46 @@ def limite_vencido_con_estado_activo(
     return out
 
 
+_TIPO_PALABRAS = {"tipo"}
+_MFA_PALABRAS = {"mfa"}
+_PRIVILEGIADA = {"privilegiada", "privilegiado"}
+
+
+def cuenta_privilegiada_insegura(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de cuenta ("Cuenta" + "Empleado") cuyo "Tipo" es privilegiada: dos defectos, sin
+
+    necesitar ningún `Parametro` (son controles categóricos, no un plazo):
+    - "MFA" no es "Sí" (una cuenta privilegiada sin autenticación multifactor);
+    - el "Empleado" no es una persona individual (p. ej. "— (turno de operación)"): una cuenta
+      privilegiada compartida, sin titular, no es aceptable aunque tenga MFA.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        tipo = _col_por_palabras(r, _TIPO_PALABRAS)
+        if not (cuenta and empleado and tipo):
+            continue
+        if _sin_acentos(tipo[1].strip().lower()) not in _PRIVILEGIADA:
+            continue  # no es una cuenta privilegiada: no aplica ninguno de los dos controles
+        mfa = _col_por_palabras(r, _MFA_PALABRAS)
+        if mfa and mfa[1] and _sin_acentos(mfa[1].strip().lower()) not in {"si", "sí"}:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Cuenta privilegiada ({cuenta[1]}) sin autenticación multifactor ({mfa[0]}: {mfa[1]}).",
+                f"{mfa[0]}: {mfa[1]}", "cuenta_privilegiada",
+            ))
+        if empleado[1].strip().startswith(("—", "-")):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Cuenta privilegiada ({cuenta[1]}) compartida ({empleado[0]}: {empleado[1]}), sin titular individual.",
+                f"{empleado[0]}: {empleado[1]}", "cuenta_privilegiada",
+            ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1286,6 +1328,7 @@ def aplicar(
     out += cruce_version_lista_doc(requisitos, documentos)
     out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
     out += limite_vencido_con_estado_activo(requisitos, documentos)
+    out += cuenta_privilegiada_insegura(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)

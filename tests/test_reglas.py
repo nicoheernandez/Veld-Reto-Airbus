@@ -857,3 +857,66 @@ def test_limite_vencido_con_estado_activo_cita_texto_real():
     for h in reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO]):
         r = next(x for x in [FILA_KEY_VENCIDA] if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# REG-ACC (issue-32, familia registros_operativos): cuentas privilegiadas inseguras.
+FILA_ACC_SIN_MFA = Requisito(
+    id="ACC-SIN-MFA", texto="Cuenta: admX · Empleado: E-2000 · Sistema: MPS · Tipo: Privilegiada · MFA: No · "
+                            "Alta de la cuenta: 2021-06-23 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta admX", tabla="Tabla 1",
+    columnas={"Cuenta": "admX", "Empleado": "E-2000", "Sistema": "MPS", "Tipo": "Privilegiada", "MFA": "No",
+              "Alta de la cuenta": "2021-06-23", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_COMPARTIDA = Requisito(
+    id="ACC-COMPARTIDA", texto="Cuenta: adm-turno-x · Empleado: — (turno de operación) · Sistema: OPC · "
+                                "Tipo: Privilegiada · MFA: Sí · Alta de la cuenta: 2025-09-17 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta adm-turno-x", tabla="Tabla 1",
+    columnas={"Cuenta": "adm-turno-x", "Empleado": "— (turno de operación)", "Sistema": "OPC",
+              "Tipo": "Privilegiada", "MFA": "Sí", "Alta de la cuenta": "2025-09-17", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_OK = Requisito(
+    id="ACC-OK", texto="Cuenta: admY · Empleado: E-2001 · Sistema: SLM · Tipo: Privilegiada · MFA: Sí · "
+                       "Alta de la cuenta: 2023-05-02 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta admY", tabla="Tabla 1",
+    columnas={"Cuenta": "admY", "Empleado": "E-2001", "Sistema": "SLM", "Tipo": "Privilegiada", "MFA": "Sí",
+              "Alta de la cuenta": "2023-05-02", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_ORDINARIA_SIN_MFA = Requisito(
+    id="ACC-ORD-SIN-MFA", texto="Cuenta: u2002 · Empleado: E-2002 · Sistema: TLM · Tipo: Ordinaria · MFA: No · "
+                                 "Alta de la cuenta: 2024-01-01 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta u2002", tabla="Tabla 1",
+    columnas={"Cuenta": "u2002", "Empleado": "E-2002", "Sistema": "TLM", "Tipo": "Ordinaria", "MFA": "No",
+              "Alta de la cuenta": "2024-01-01", "Revocación": "—", "Estado": "Activa"},
+)
+
+
+def test_cuenta_privilegiada_insegura_sin_mfa():
+    hs = reglas.cuenta_privilegiada_insegura([FILA_ACC_SIN_MFA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "MFA" in hs[0].justificacion
+
+
+def test_cuenta_privilegiada_insegura_compartida_sin_titular():
+    hs = reglas.cuenta_privilegiada_insegura([FILA_ACC_COMPARTIDA])
+    assert len(hs) == 1
+    assert "sin titular individual" in hs[0].justificacion
+
+
+def test_cuenta_privilegiada_insegura_con_mfa_y_titular_no_es_defecto():
+    assert reglas.cuenta_privilegiada_insegura([FILA_ACC_OK]) == []
+
+
+def test_cuenta_privilegiada_insegura_ordinaria_sin_mfa_no_es_defecto():
+    """Falso positivo evitado: el control de MFA aquí es solo para cuentas privilegiadas; una
+
+    cuenta ordinaria sin MFA puede ser un defecto de otra regla, pero no de esta.
+    """
+    assert reglas.cuenta_privilegiada_insegura([FILA_ACC_ORDINARIA_SIN_MFA]) == []
+
+
+def test_cuenta_privilegiada_insegura_cita_texto_real():
+    filas = [FILA_ACC_SIN_MFA, FILA_ACC_COMPARTIDA]
+    for h in reglas.cuenta_privilegiada_insegura(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
