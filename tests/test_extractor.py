@@ -10,6 +10,9 @@ import pytest
 from src.agentes import extractor as ex
 from src.esquemas import Documento, Parametro, Requisito
 
+# Cachés reales (antes de que el fixture las redirija a tmp_path): solo las usa el test de no regresión.
+_CACHES_REALES = {"_cache_extraccion": ex._cache_extraccion, "_cache_ocr": ex._cache_ocr, "_cache_vision": ex._cache_vision}
+
 @pytest.fixture(autouse=True)
 def _sin_servicios(monkeypatch, tmp_path):
     """Ningún test llama a Document Intelligence ni escribe en la caché real."""
@@ -21,6 +24,8 @@ def _sin_servicios(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, "_vision_png", lambda png: pytest.fail("un test intentó llamar al modelo de visión"))
     monkeypatch.setattr(ex, "_ocr_estado", {"sin_credenciales": False, "vision_sin_credenciales": False})
     monkeypatch.setattr(ex, "_ocr_fallidos", set())
+    monkeypatch.setattr(ex, "_ocr_motivo", {})
+    monkeypatch.setattr(ex, "_ocr_fallos", {})
     ex._leer_cache.cache_clear()
     ex._memoria.clear()
 
@@ -104,8 +109,15 @@ def test_nodo_devuelve_avisos(tmp_path):
     ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_911_SUP-SEC-XYZ_declaracion.pdf")
     salida = ex.nodo({"documentos": [str(ruta)]})
     assert set(salida) == {"requisitos", "avisos"}  # documentos_info y parametros los pide el grafo aparte
-    assert salida["avisos"] == ["SUP-SEC-XYZ: código tomado del nombre del archivo (OCR no disponible)"]
+    assert salida["avisos"] == ["SUP-SEC-XYZ: código tomado del nombre del archivo (OCR apagado)"]
     assert ex.nodo({"documentos": ["no_existe.pdf"]}) == {"requisitos": [], "avisos": []}
+    # Estado.avisos acumula (operator.add): el nodo devuelve solo los que aún no están.
+    otra = ex.nodo({"documentos": [str(ruta)], "avisos": ["del grafo", *salida["avisos"]]})
+    assert otra["avisos"] == [] and otra["requisitos"] == salida["requisitos"]
+
+
+def test_avisos_nuevos_sin_repetir_y_en_orden():
+    assert ex.avisos_nuevos(["b", "a", "b", "c"], ["a"]) == ["b", "c"]
 
 
 # ---------------------------------------------------------------- Paso 1 · cabecera → Documento
@@ -212,6 +224,35 @@ def test_documentos_expande_carpetas_y_no_duplica(tmp_path):
     assert [d.codigo for d in docs] == ["AAA-SEC-1", "BBB-SEC-2"]
 
 
+@pytest.mark.parametrize("portada, ocr, esperado", [
+    # El OCR pega debajo del código lo que haya en la página (un sello de registro): vale el primer renglón.
+    ("Título\nDocumento\nQRT-SEC-ABC\nSELLO DE ENTRADA\nREGISTRO\nVersión\n1.0", True, ("QRT-SEC-ABC", None)),
+    # Código partido en dos renglones de una celda estrecha (PDF de texto).
+    ("Título\nDocumento\nQRT-POL-\nZETA\nVersión\n1.0", False, ("QRT-POL-ZETA", None)),
+    # El OCR lee ':' o '.' por '-': se corrige solo en escaneados y se dice qué se leyó.
+    ("Título\nDocumento\nQRT:SEC-XY\nVersión\n2.0", True, ("QRT-SEC-XY", "QRT:SEC-XY")),
+    ("Título\nDocumento\nQRT . SEC-0042\nVersión\n2.0", True, ("QRT-SEC-0042", "QRT . SEC-0042")),
+    ("Título\nDocumento\nQRT:SEC-XY\nVersión\n2.0", False, ("", None)),  # en un PDF de texto no se adivina
+    ("Título\nDocumento X-1 en revisión\nVersión\n2.0", True, ("", None)),
+])
+def test_codigo_portada(portada, ocr, esperado):
+    _, cab = ex.cabecera(portada)
+    assert ex.codigo_portada(portada, cab, ocr) == esperado
+
+
+def test_escaneado_con_codigo_corregido_avisa(tmp_path, monkeypatch):
+    res = respuesta_ocr()  # mismo largo: no cambian los offsets de los roles
+    for p in res["pages"]:
+        for l in p["lines"]:
+            if l["content"] == "GZZ-SEC-QQ":
+                l["content"] = "GZZ:SEC-QQ"
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: res)
+    ext = ex.extraer_pdf(pdf_escaneado(tmp_path / "Doc_1_escaneado.pdf"))
+    assert ext.documento.codigo == "GZZ-SEC-QQ"
+    assert "GZZ-SEC-QQ: código de la portada corregido del OCR ('GZZ:SEC-QQ')" in ext.avisos
+
+
 @pytest.mark.parametrize("nombre, codigo", [
     ("Doc_016_STD-SEC-001_estandar_corporativo.pdf", "STD-SEC-001"),
     ("Doc_051_LOG-INC-2025-S2_registro.pdf", "LOG-INC-2025-S2"),
@@ -235,7 +276,7 @@ def test_escaneado_sin_codigo_legible_toma_el_del_nombre_con_aviso(tmp_path):
     ruta = pdf_escaneado(tmp_path / "Doc_913_ACT-QQ-2027_acta.pdf")
     ext = ex.extraer_pdf(ruta)
     assert ext.documento.codigo == "ACT-QQ-2027" and ext.documento.escaneado
-    assert ext.avisos == ["ACT-QQ-2027: código tomado del nombre del archivo (OCR no disponible)"]
+    assert ext.avisos == ["ACT-QQ-2027: código tomado del nombre del archivo (OCR apagado)"]
 
 
 def test_limpiar():
@@ -315,6 +356,8 @@ def pdf_prosa(ruta: Path) -> Path:
     w.y += 6
     w.linea("2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba.")
     w.y += 11
+    # Cola sin cláusula: vale la del título del apartado. Cita otro ID del documento.
+    w.req("QRX-REQ-104", "Las claves se rotarán cada año, como exige QRX-REQ-101. Tipo: Tratamiento · Verif.: Prueba.")
     w.linea("3.1.2 Revocación urgente", 11.5, True, 18)
     while w.y < 770:
         w.linea("Texto de relleno para llevar el siguiente requisito al final de la página.")
@@ -344,7 +387,8 @@ def reqs_prosa(tmp_path_factory):
 def test_prosa_un_requisito_por_id_con_su_apartado(reqs_prosa):
     _, todos = reqs_prosa
     ids = [r.ubicacion for r in todos if not r.id.startswith("§")]
-    assert ids == ["QRX-REQ-101 (§3.1)", "QRX-REQ-102 (§3.1)", "QRX-REQ-103 (§3.1.2)", "PAU-07 (§4)", "QRX-REQ-101 (§4)"]
+    assert ids == ["QRX-REQ-101 (§3.1)", "QRX-REQ-102 (§3.1)", "QRX-REQ-104 (§3.1)", "QRX-REQ-103 (§3.1.2)",
+                   "PAU-07 (§4)", "QRX-REQ-101 (§4)"]
 
 
 def test_prosa_ids_duplicados_se_conservan(reqs_prosa):
@@ -362,10 +406,71 @@ def test_prosa_texto_literal_y_clausula(reqs_prosa):
 
 
 def test_prosa_lista_dentro_de_un_requisito(reqs_prosa):
+    """La lista entra en el texto del requisito, en una sola línea (saltos de línea → espacio)."""
     r = reqs_prosa[0]["QRX-REQ-102 (§3.1)"]
-    assert r.texto.splitlines()[1:] == ["1. bloquear la cuenta;",
-                                        "2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba."]
+    assert r.texto == ("QRX-REQ-102 — El sistema deberá aplicar, en este orden, los pasos siguientes: 1. bloquear la "
+                       "cuenta; 2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba.")
     assert r.clausula_declarada == "IS.I.OR.205 / IS.I.OR.210"
+
+
+# Campo por campo, lo que necesita el auditor (puesto 2) de cada Requisito de prosa.
+
+def _prosa_con_id(reqs_prosa):
+    return [r for r in reqs_prosa[1] if r.canal == "prosa" and not r.id.startswith("§")]
+
+
+def test_prosa_campo_id_literal(reqs_prosa):
+    assert [r.id for r in _prosa_con_id(reqs_prosa)] == ["QRX-REQ-101", "QRX-REQ-102", "QRX-REQ-104", "QRX-REQ-103",
+                                                         "PAU-07", "QRX-REQ-101"]  # el duplicado, dos veces
+
+
+def test_prosa_campo_documento_es_el_codigo_de_la_portada(reqs_prosa):
+    assert {r.documento for r in reqs_prosa[1]} == {"QRX-DOC-77"}  # el nombre del archivo dice otra cosa: no cuenta
+
+
+def test_prosa_campo_texto_en_una_linea_con_la_cola(reqs_prosa):
+    for r in _prosa_con_id(reqs_prosa):
+        assert "\n" not in r.texto and r.texto.startswith(f"{r.id} — ")
+        assert "Tipo:" in r.texto and "Verif.:" in r.texto  # la cola «Tipo · cláusula · Verif.» se conserva
+        assert "Página" not in r.texto and "copia controlada" not in r.texto
+
+
+def test_prosa_campo_seccion_es_la_linea_del_titulo(reqs_prosa):
+    por_ubic = reqs_prosa[0]
+    assert por_ubic["QRX-REQ-101 (§3.1)"].seccion == "3.1 Accesos (IS.I.OR.210)"
+    assert por_ubic["QRX-REQ-103 (§3.1.2)"].seccion == "3.1.2 Revocación urgente"
+    assert por_ubic["PAU-07 (§4)"].seccion == "4. Procedimiento"
+    assert por_ubic["§3.1"].seccion == "3.1 Accesos (IS.I.OR.210)"  # también en el Requisito del apartado
+
+
+def test_prosa_campo_clausula_de_la_cola_o_del_titulo(reqs_prosa):
+    por_ubic = reqs_prosa[0]
+    assert por_ubic["QRX-REQ-101 (§3.1)"].clausula_declarada == "IS.I.OR.210"  # de la cola
+    assert por_ubic["QRX-REQ-101 (§4)"].clausula_declarada == "IS.I.OR.205"  # de la cola, aunque el título no tenga
+    assert por_ubic["QRX-REQ-104 (§3.1)"].clausula_declarada == "IS.I.OR.210"  # cola sin cláusula → título
+    assert por_ubic["QRX-REQ-103 (§3.1.2)"].clausula_declarada == "IS.I.OR.245"
+
+
+def test_clausula_declarada_manda_la_cola_sobre_el_titulo():
+    assert ex.clausula_declarada("X-1 — Según IS.I.OR.230. Tipo: Riesgo · IS.I.OR.205 · Verif.: Prueba.",
+                                 "6.4 Accesos (IS.I.OR.210)") == "IS.I.OR.205"
+    assert ex.clausula_declarada("X-1 — Algo. Tipo: Riesgo · Verif.: Prueba.", "6.4 Accesos (IS.I.OR.210)") == "IS.I.OR.210"
+    assert ex.clausula_declarada("X-1 — Algo. Tipo: Riesgo · Verif.: Prueba.", "6.4 Accesos") is None
+
+
+def test_prosa_campos_canal_y_pagina(reqs_prosa):
+    por_ubic = reqs_prosa[0]
+    assert {r.canal for r in _prosa_con_id(reqs_prosa)} == {"prosa"}
+    assert por_ubic["QRX-REQ-101 (§3.1)"].pagina == 1
+    assert por_ubic["QRX-REQ-103 (§3.1.2)"].pagina == 1  # empieza en la 1 aunque siga en la 2
+    assert por_ubic["PAU-07 (§4)"].pagina == 2
+
+
+def test_prosa_campo_referencias(reqs_prosa):
+    por_ubic = reqs_prosa[0]
+    assert por_ubic["QRX-REQ-104 (§3.1)"].referencias == ["QRX-REQ-101"]  # otro ID del documento
+    assert "ZZ-PROC-04 v2.0" in por_ubic["QRX-REQ-101 (§3.1)"].referencias  # otro documento, con su versión
+    assert all(r.id not in r.referencias for r in _prosa_con_id(reqs_prosa))  # nunca a sí mismo
 
 
 def test_prosa_requisito_partido_entre_paginas_sin_cabeceras(reqs_prosa):
@@ -779,7 +884,9 @@ def test_ocr_si_falla_el_servicio_sigue_sin_texto(tmp_path, monkeypatch):
     ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_906_GZZ-SEC-RR_x.pdf")
     d = ex.documentos([ruta])[0]
     assert d.escaneado and d.codigo == "GZZ-SEC-RR" and ex.extraer([ruta]) == []
-    assert ex.extraer_pdf(ruta).avisos == ["GZZ-SEC-RR: código tomado del nombre del archivo (OCR no disponible)"]
+    assert ex.extraer_pdf(ruta).avisos == [
+        "GZZ-SEC-RR: código tomado del nombre del archivo (OCR no disponible; Document Intelligence: Falta la variable "
+        "AZURE_DOCINTEL_ENDPOINT en .env; visión: Falta la variable X)"]
 
 
 # ---------------------------------------------------------------- Paso 7 · caché por hash del PDF
@@ -831,3 +938,42 @@ def test_quitar_cabeceras_y_pies():
     lineas = [L(1, 20, "DOC-1 v1 — copia"), L(1, 400, "cuerpo"), L(1, 830, "Página 1 de 2"),
               L(2, 20, "DOC-1 v1 — copia"), L(2, 400, "más cuerpo"), L(2, 830, "Página 2 de 2"), L(2, 20, "Nota única")]
     assert [x.texto for x in ex.quitar_cabeceras_y_pies(lineas, 842, 2)] == ["cuerpo", "más cuerpo", "Nota única"]
+
+
+# ---------------------------------------------------------------- No regresión de la cobertura (corpus real)
+
+
+@pytest.mark.skipif(__import__("os").getenv("COBERTURA") != "1",
+                    reason="opcional (corpus real, lento): COBERTURA=1 python -m pytest -q -k cobertura")
+def test_cobertura_no_baja(monkeypatch):
+    """Cobertura de la extracción contra la clave de desarrollo ≥ el umbral de tests/umbral_cobertura.json.
+
+    Sin red: los escaneados se leen de la caché de OCR (`cache/ocr/`) y los servicios siguen bloqueados. Se salta si
+    no están `datos/corpus` y `datos/kit` o si falta el OCR de algún escaneado en la caché. Usa y completa la caché
+    de extracción real (`cache/extraccion/`, por hash del PDF y del código): la primera vez tras un cambio del
+    extractor tarda lo que una extracción completa; después, segundos."""
+    import json
+
+    from src.agentes import diagnostico_extraccion as diag
+    from src.config import DATOS
+
+    corpus, kit = DATOS / "corpus", DATOS / "kit"
+    if not (corpus.is_dir() and (kit / "clave_desarrollo.csv").is_file() and (kit / "puntuar.py").is_file()):
+        pytest.skip("sin datos/corpus o datos/kit")
+    for nombre, f in _CACHES_REALES.items():
+        monkeypatch.setattr(ex, nombre, f)
+    sin_red = lambda *a: (_ for _ in ()).throw(RuntimeError("sin red en los tests"))  # noqa: E731
+    monkeypatch.setattr(ex, "_analizar", sin_red)
+    monkeypatch.setattr(ex, "_vision_png", sin_red)
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)  # solo desde la caché
+    pdfs = ex.rutas_pdf(corpus)
+    sin_ocr = [p.name for p in pdfs if ex.es_escaneado(p) and not ex._cache_ocr(ex.sha256_archivo(p)).exists()]
+    if sin_ocr:
+        pytest.skip(f"{len(sin_ocr)} escaneados sin OCR en cache/ocr (python -m src.agentes.extractor datos/corpus)")
+    docs = ex.documentos(pdfs)
+    reqs = ex.extraer([d.ruta for d in docs])
+    umbral = json.loads((Path(__file__).parent / "umbral_cobertura.json").read_text(encoding="utf-8"))
+    for clave, sin_nucleo in (("sin_nucleo", True), ("con_nucleo", False)):
+        exactas, extraibles, fallos = diag.cobertura(reqs, docs, kit / "clave_desarrollo.csv", sin_nucleo)
+        detalle = "\n".join(f"{r.gold['doc']} · {r.gold['ubicacion']} · {r.motivo}" for r in fallos if r.estado != "no_extraible")
+        assert exactas >= umbral[clave]["exactas"], f"{clave}: {exactas}/{extraibles} < {umbral[clave]['exactas']}\n{detalle}"

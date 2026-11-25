@@ -474,19 +474,27 @@ def leer(ruta: str | Path) -> Pdf:
 
 # ---------------------------------------------------------------- 5. OCR de escaneados (Document Intelligence)
 
-# OCR de escaneados (Document Intelligence + plan B de visión). APAGADO por defecto hasta el siguiente merge request:
-# con False no se llama a ningún servicio ni se lee la caché de OCR (los escaneados quedan sin texto).
-OCR_ACTIVO = False
+# OCR de escaneados (Document Intelligence + plan B de visión). Encendido por defecto; los tests lo apagan y con la
+# variable de entorno EXTRACTOR_OCR=0 también se apaga (no se llama a ningún servicio ni se lee la caché de OCR).
+# Si Azure no responde o faltan las claves, se sigue sin OCR con un aviso: la ejecución nunca se cae por el OCR.
+OCR_ACTIVO = __import__("os").getenv("EXTRACTOR_OCR", "1").strip().lower() not in ("0", "no", "false")
 MODELO_OCR = "prebuilt-layout"
 MAX_HILOS_AZURE = 4  # llamadas simultáneas a Document Intelligence / visión
 REINTENTOS_AZURE = 5  # ante 429 (límite de peticiones)
 ESPERA_AZURE = 2.0  # segundos de la primera espera; se duplica en cada reintento
 ZOOM_VISION = 2.0  # resolución de la página que se envía al modelo de visión (144 ppp)
+ESPERA_MAX_OCR = 240  # segundos como mucho por documento en Document Intelligence (el análisis es asíncrono)
+FALLOS_SEGUIDOS_MAX = 3  # tras tantos fallos seguidos de un servicio (sin red, caído…), se deja de llamarlo
 ROLES_MARGEN = {"pageHeader", "pageFooter", "pageNumber"}
 ROLES_TITULO = {"title", "sectionHeading"}
 _log = __import__("logging").getLogger(__name__)
 _ocr_fallidos: set[str] = set()  # PDF (sha256) cuyo OCR ya falló en este proceso: no se reintenta
-_ocr_estado = {"sin_credenciales": False, "vision_sin_credenciales": False}
+_ocr_estado = {"sin_credenciales": False, "vision_sin_credenciales": False}  # servicio desactivado en este proceso
+_ocr_motivo: dict[str, str] = {}  # servicio → por qué se desactivó (sin secretos), para los avisos
+_ocr_fallos: dict[str, int] = {}  # servicio → fallos seguidos
+# PyMuPDF no admite varios hilos a la vez: el hilo del OCR y el principal se turnan con este candado (el principal lo
+# toma por PDF; el del OCR, solo para contar páginas y rasterizar las del plan B).
+PYMUPDF = __import__("threading").RLock()
 
 
 class ErrorConfiguracionAzure(RuntimeError):
@@ -552,12 +560,27 @@ def sha256_archivo(ruta: str | Path) -> str:
 
 
 def es_escaneado(ruta: str | Path) -> bool:
-    """Sin capa de texto en al menos la mitad de las páginas (y con imágenes): necesita OCR."""
+    """Sin capa de texto en al menos la mitad de las páginas (y con imágenes): necesita OCR. Cacheado por ruta,
+    fecha y tamaño del archivo (se pregunta varias veces por PDF)."""
+    p = Path(ruta).resolve()
+    st = p.stat()
+    return _es_escaneado(str(p), st.st_mtime, st.st_size)
+
+
+@lru_cache(maxsize=1024)
+def _es_escaneado(ruta: str, mtime: float, tam: int) -> bool:
     import pymupdf
 
-    with pymupdf.open(ruta) as doc:
-        vacias = sum(1 for p in doc if len(p.get_text("text").strip()) < MIN_CARACTERES_TEXTO and p.get_images())
-        return doc.page_count > 0 and vacias * 2 >= doc.page_count
+    with PYMUPDF, pymupdf.open(ruta) as doc:
+        n, vacias, llenas = doc.page_count, 0, 0
+        for page in doc:  # una página sin imágenes no es escaneada: no hace falta leer su texto
+            if page.get_images() and len(page.get_text("text").strip()) < MIN_CARACTERES_TEXTO:
+                vacias += 1
+            else:
+                llenas += 1
+            if vacias * 2 >= n or llenas * 2 > n:  # ya se sabe la respuesta
+                break
+        return n > 0 and vacias * 2 >= n
 
 
 def _analizar(datos: bytes) -> dict:
@@ -566,9 +589,10 @@ def _analizar(datos: bytes) -> dict:
 
     from src.config import cliente_ocr
 
+    _sin_red_en_tests("Document Intelligence")
     poller = cliente_ocr().begin_analyze_document(MODELO_OCR, AnalyzeDocumentRequest(bytes_source=datos),
                                                   output_content_format="markdown")
-    return poller.result().as_dict()
+    return poller.result(timeout=ESPERA_MAX_OCR).as_dict()
 
 
 def _cache_ocr(sha: str) -> Path:
@@ -577,25 +601,59 @@ def _cache_ocr(sha: str) -> Path:
     return RAIZ / "cache" / "ocr" / f"{sha}.json"
 
 
+def _desactivar(clave: str, servicio: str, motivo: str) -> None:
+    """Deja de llamar a un servicio en este proceso (una sola vez en el log)."""
+    if not _ocr_estado[clave]:
+        _log.warning("%s desactivado: %s", servicio, motivo)
+    _ocr_estado[clave] = True
+    _ocr_motivo.setdefault(clave, motivo)
+
+
+def _fallo(clave: str, servicio: str, e: Exception, donde: str) -> None:
+    """Registra un fallo de un servicio. Claves que faltan o 401/404 lo desactivan ya; otros fallos (sin red,
+    tiempo agotado, 5xx), tras FALLOS_SEGUIDOS_MAX seguidos."""
+    motivo = _sin_secretos(str(e)) or type(e).__name__
+    if isinstance(e, ErrorConfiguracionAzure) or "Falta la variable" in str(e):
+        _desactivar(clave, servicio, motivo)
+        return
+    _ocr_fallos[clave] = _ocr_fallos.get(clave, 0) + 1
+    _log.warning("%s falló en %s: %s", servicio, donde, motivo)
+    if _ocr_fallos[clave] >= FALLOS_SEGUIDOS_MAX:
+        _desactivar(clave, servicio, f"{_ocr_fallos[clave]} fallos seguidos (último: {type(e).__name__})")
+
+
+def motivo_sin_ocr() -> str:
+    """Por qué un escaneado se ha quedado sin texto, para su aviso."""
+    if not OCR_ACTIVO:
+        return "OCR apagado"
+    partes = [f"{s}: {_ocr_motivo[c]}" for c, s in (("sin_credenciales", "Document Intelligence"),
+                                                      ("vision_sin_credenciales", "visión")) if c in _ocr_motivo]
+    return "; ".join(["OCR no disponible", *partes])
+
+
+def _sin_red_en_tests(servicio: str) -> None:
+    """Red de seguridad: ningún test llama a Azure aunque se olvide apagar el OCR (los tests simulan `_analizar` y
+    `_vision_png`)."""
+    import os
+
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        raise RuntimeError(f"{servicio}: los tests no llaman a servicios externos")
+
+
 def _di(ruta: Path) -> dict | None:
-    """Document Intelligence con reintentos. None si no está disponible (sin credenciales, sin red, error del servicio:
-    entonces entra el plan B); 401/404 paran la ejecución."""
+    """Document Intelligence con reintentos ante 429. None si no está disponible (sin claves, 401/404, sin red, error
+    del servicio): entonces entra el plan B. Nunca lanza."""
     sha = sha256_archivo(ruta)
     if sha in _ocr_fallidos or _ocr_estado["sin_credenciales"]:
         return None
     try:
-        return con_reintentos(_analizar, ruta.read_bytes(), servicio="Document Intelligence")
-    except ErrorConfiguracionAzure:
-        raise
-    except Exception as e:
+        res = con_reintentos(_analizar, ruta.read_bytes(), servicio="Document Intelligence")
+    except Exception as e:  # noqa: BLE001 - el OCR nunca para la ejecución
         _ocr_fallidos.add(sha)
-        if "Falta la variable" in str(e):
-            if not _ocr_estado["sin_credenciales"]:
-                _log.warning("Document Intelligence desactivado: %s", _sin_secretos(str(e)))
-            _ocr_estado["sin_credenciales"] = True
-        else:
-            _log.warning("Document Intelligence falló en %s: %s", ruta.name, _sin_secretos(str(e)))
+        _fallo("sin_credenciales", "Document Intelligence", e, ruta.name)
         return None
+    _ocr_fallos["sin_credenciales"] = 0
+    return res
 
 
 def ocr(ruta: str | Path) -> dict | None:
@@ -605,14 +663,26 @@ def ocr(ruta: str | Path) -> dict | None:
     2. Plan B: si Document Intelligence no está disponible o falla en el documento, todas las páginas con el
        despliegue de visión (AZURE_OPENAI_DEPLOYMENT_VISION). Lo que se haga con visión queda en `_avisos`.
     None si no hay ni una cosa ni otra (el documento sigue como escaneado sin texto y la ejecución no se para).
-    401/404 de Azure lanzan `ErrorConfiguracionAzure`."""
-    import json
+    Nunca lanza: 401/404, claves que faltan o un servicio caído desactivan ese servicio con un aviso."""
+    try:
+        return _ocr(Path(ruta))
+    except Exception as e:  # noqa: BLE001 - p. ej. un PDF que no se puede rasterizar
+        _log.warning("OCR de %s no disponible: %s", Path(ruta).name, _sin_secretos(str(e)))
+        return None
 
-    ruta = Path(ruta)
+
+def _ocr(ruta: Path) -> dict | None:
+    import json
+    import os
+    import threading
+
     sha = sha256_archivo(ruta)
     f = _cache_ocr(sha)
     if f.exists():
-        return json.loads(f.read_text(encoding="utf-8"))["resultado"]
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))["resultado"]
+        except (OSError, ValueError, KeyError):
+            pass  # caché corrupta: se vuelve a pedir
     if not OCR_ACTIVO:
         return None
     resultado = _di(ruta)
@@ -623,8 +693,10 @@ def ocr(ruta: str | Path) -> dict | None:
     if resultado is None:
         return None
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": ruta.name, "resultado": resultado},
-                            ensure_ascii=False), encoding="utf-8")
+    tmp = f.with_suffix(f".{os.getpid()}-{threading.get_ident()}.tmp")  # atómico: varios hilos pueden coincidir
+    tmp.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": ruta.name, "resultado": resultado},
+                              ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
     return resultado
 
 
@@ -633,11 +705,14 @@ def precargar_ocr(rutas: list[Path], hilos: int | None = None) -> None:
     y asíncrono). El primero va solo: si faltan las credenciales, no se lanzan los demás."""
     if not OCR_ACTIVO:
         return
-    pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(sha256_archivo(r)).exists()]
-    if not pendientes:
-        return
-    ocr(pendientes[0])
-    en_paralelo(ocr, pendientes[1:], hilos)
+    try:
+        pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(_sha(Path(r))).exists()]
+        if not pendientes:
+            return
+        ocr(pendientes[0])
+        en_paralelo(ocr, pendientes[1:], hilos)
+    except Exception as e:  # noqa: BLE001 - lo que falte se pedirá (o no) al leer cada PDF
+        _log.warning("Precarga del OCR interrumpida: %s", _sin_secretos(str(e)))
 
 
 # ---------------------------------------------------------------- 5b. Plan B: transcripción con el modelo de visión
@@ -650,6 +725,7 @@ def _vision_png(png: bytes) -> str:
 
     from src.config import cliente_llm, despliegue
 
+    _sin_red_en_tests("Visión")
     mensajes = [{"role": "system", "content": PROMPT_VISION},
                 {"role": "user", "content": [
                     {"type": "text", "text": "Transcribe esta página."},
@@ -683,13 +759,10 @@ def _vision_pagina(png: bytes) -> str | None:
         return None
     try:
         md = _vision_png(png)
-    except ErrorConfiguracionAzure:
-        raise
-    except Exception as e:
-        if "Falta la variable" in str(e):
-            _ocr_estado["vision_sin_credenciales"] = True
-        _log.warning("Visión no disponible: %s", _sin_secretos(str(e)))
+    except Exception as e:  # noqa: BLE001 - el plan B tampoco para la ejecución
+        _fallo("vision_sin_credenciales", "Visión (Azure OpenAI)", e, "una página")
         return None
+    _ocr_fallos["vision_sin_credenciales"] = 0
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"markdown": md}, ensure_ascii=False), encoding="utf-8")
     return md
@@ -699,7 +772,7 @@ def vision_paginas(ruta: Path, paginas: list[int]) -> dict[int, str]:
     """{página: markdown} de las páginas pedidas (1-based), con las llamadas en paralelo y en orden."""
     import pymupdf
 
-    with pymupdf.open(ruta) as doc:
+    with PYMUPDF, pymupdf.open(ruta) as doc:
         pngs = [doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(ZOOM_VISION, ZOOM_VISION)).tobytes("png") for n in paginas]
     textos = en_paralelo(_vision_pagina, pngs)
     return {n: md for n, md in zip(paginas, textos) if md}
@@ -743,7 +816,7 @@ def resultado_desde_markdown(paginas_md: dict[int, str], ancho: float = 8.5, alt
 def _num_paginas(ruta: Path) -> int:
     import pymupdf
 
-    with pymupdf.open(ruta) as d:
+    with PYMUPDF, pymupdf.open(ruta) as d:
         return d.page_count
 
 
@@ -968,6 +1041,39 @@ def cabecera(texto_portada: str) -> tuple[str, dict[str, str]]:
     return limpiar("\n".join(titulo)), pares
 
 
+# Separadores que el OCR confunde con el guion dentro de un código ('SUP:SEC-VIG', 'STD.SEC-001', 'ISMS–POL').
+RE_GUION_OCR = re.compile(r"(?<=[A-Z0-9])\s*[:;.,_‐-―]\s*(?=[A-Z0-9])")
+
+
+def codigo_portada(portada: str, cab: dict[str, str], ocr: bool = False) -> tuple[str, str | None]:
+    """(código, texto leído si hubo que corregirlo). El valor de «Documento» puede traer pegado lo que el OCR lee
+    debajo (un sello, otra celda): se prueba cada renglón del valor, luego el valor entero (código partido en dos
+    renglones) y luego 'Documento X' en un mismo renglón. Con OCR, además, se corrigen los separadores que confunde
+    con el guion. "" si no hay ninguno."""
+    renglones: list[str] = []
+    lineas = [l.strip() for l in portada.splitlines()]
+    claves = {_sin_tildes(c) for c in CLAVES_CABECERA}
+    for i, l in enumerate(lineas):
+        if _sin_tildes(l) == CAB_CODIGO:
+            for sig in lineas[i + 1:]:
+                if _sin_tildes(sig) in claves or FIN_CABECERA.match(sig):
+                    break
+                if sig:
+                    renglones.append(sig)
+            break
+    m = RE_CODIGO_PORTADA.search(portada)
+    candidatos = [*renglones, cab.get(CAB_CODIGO, ""), *([m.group(1)] if m else [])]
+    for c in candidatos:
+        if RE_CODIGO.match(c.replace(" ", "")):
+            return c.replace(" ", ""), None
+    if ocr:
+        for c in candidatos:
+            corregido = RE_GUION_OCR.sub("-", c.strip()).replace(" ", "")
+            if RE_CODIGO.match(corregido):
+                return corregido, c.strip()
+    return "", None
+
+
 def _historial(pdf: Pdf) -> list[dict[str, str]]:
     """Filas del historial de revisiones / control del documento (tablas con columnas Versión y Fecha)."""
     for t in pdf.tablas:
@@ -1057,14 +1163,13 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
       patrón genérico (`RE_CODIGO_FICHERO`) y aviso visible."""
     portada = "\n".join(l for l in (pdf.textos[0] if pdf.textos else "").splitlines() if l.strip() not in pdf.margenes)
     titulo, cab = cabecera(portada)
-    codigo = cab.get(CAB_CODIGO, "").replace(" ", "")
-    if not RE_CODIGO.match(codigo):
-        m = RE_CODIGO_PORTADA.search(portada)
-        codigo = m.group(1) if m else ""
+    codigo, leido = codigo_portada(portada, cab, pdf.ocr)
     avisos: list[str] = []
+    if leido:
+        avisos.append(f"{codigo}: código de la portada corregido del OCR ('{leido}')")
     if not codigo and pdf.escaneado:
         codigo = _codigo_fichero(ruta) or ""
-        motivo = "portada ilegible con OCR y visión" if pdf.ocr else "OCR no disponible"
+        motivo = "portada ilegible con OCR y visión" if pdf.ocr else motivo_sin_ocr()
         if codigo:
             avisos.append(f"{codigo}: código tomado del nombre del archivo ({motivo})")
         else:
@@ -1097,9 +1202,20 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
 def _documentos(rutas) -> list[Documento]:
     """Implementación de `documentos()`; la usan también `parametros()` y `clausulas_estandar()`, que no deben
     depender de que alguien sustituya la función pública."""
+    import threading
+
     pdfs = rutas_pdf(rutas)
-    precargar_ocr(pdfs)
-    precalcular(pdfs)
+    escaneados = {r for r in pdfs if es_escaneado(r)}  # en el hilo principal: queda cacheado para el del OCR
+    # El OCR (esperas de red, en hilos) va en segundo plano mientras se leen los PDF de texto; los escaneados se
+    # leen al final, cuando su OCR ya está en la caché (así nunca se pide dos veces el mismo documento).
+    ocr_en_curso = threading.Thread(target=precargar_ocr, args=(pdfs,), name="precarga-ocr", daemon=True)
+    ocr_en_curso.start()
+    texto = [r for r in pdfs if r not in escaneados]
+    precalcular(texto)
+    for r in texto:
+        with PYMUPDF:
+            extraer_pdf(r)
+    ocr_en_curso.join()
     docs = [documento(r) for r in pdfs]
     marcar_vigentes(docs, lista_maestra(docs))
     return docs
@@ -1192,6 +1308,11 @@ class _Apartado:
     parrafos: list[str] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)
     subapartados: int = 0
+    texto_titulo: str = ""  # línea del título tal cual está en el PDF: '6.4 Identidad y control de accesos (IS.I.OR.210)'
+
+    @property
+    def linea(self) -> str:
+        return self.texto_titulo or f"{self.num} {self.titulo}".strip()
 
 
 @dataclass
@@ -1256,13 +1377,18 @@ def _inicio_req(l: Linea, exigir_negrita: bool = True) -> str | None:
     return m.group(1)
 
 
-def clausula_declarada(texto: str) -> str | None:
-    """Cláusula que cita el propio texto: 'Tipo: Riesgo · IS.I.OR.205 / .210 · …' → 'IS.I.OR.205 / IS.I.OR.210'.
+def clausula_declarada(texto: str, titulo: str | None = None) -> str | None:
+    """Cláusula que declara el propio texto: 'Tipo: Riesgo · IS.I.OR.205 / .210 · …' → 'IS.I.OR.205 / IS.I.OR.210'.
 
-    Si hay un «Tipo: …», manda la cláusula que va detrás; si no, la primera del texto.
+    Si hay cola «Tipo: …», manda la cláusula de la cola; si la cola no trae ninguna, la primera del título del
+    apartado (`titulo`); si no hay cola, la primera del texto y, si tampoco, la del título.
     """
-    tramo = texto[texto.rfind("Tipo:"):] if "Tipo:" in texto else texto
-    m = RE_CLAUSULA_DECL.search(tramo) or RE_CLAUSULA_DECL.search(texto)
+    if "Tipo:" in texto:
+        m = RE_CLAUSULA_DECL.search(texto[texto.rfind("Tipo:"):])
+    else:
+        m = RE_CLAUSULA_DECL.search(texto)
+    if not m and titulo:
+        m = RE_CLAUSULA_DECL.search(titulo)
     if not m:
         return None
     base = re.sub(r"\s+", "", m.group(0).split("/")[0].split(",")[0])
@@ -1366,7 +1492,8 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
             m_ap = None  # numeración que retrocede en el primer nivel: es una lista en negrita, no un apartado
         if m_ap:
             cerrar_req()
-            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina, y0=l.y0)
+            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina, y0=l.y0,
+                               texto_titulo=limpiar(l.texto))
             padre = actual.num.rsplit(".", 1)[0] if "." in actual.num else None
             for a in reversed(apartados):
                 if a.num == padre:
@@ -1379,6 +1506,7 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
         if ultimo_titulo is previa and previa is not None and actual and l.negrita and l.tam == previa.tam \
                 and l.pagina == previa.pagina and l.y0 - previa.y0 <= salto and not _inicio_req(l, exigir_negrita):
             actual.titulo = limpiar(actual.titulo + "\n" + l.texto)
+            actual.texto_titulo = limpiar(actual.texto_titulo + "\n" + l.texto)
             previa = ultimo_titulo = l
             continue
         if m_pie := RE_PIE.match(l.texto):
@@ -1417,14 +1545,21 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
 
 
 def _prosa(pdf: Pdf, doc: Documento, recorrido=None) -> list[Requisito]:
+    """Requisitos de prosa. `seccion` = línea del título del apartado ('6.4 Identidad… (IS.I.OR.210)'); la
+    ubicación usa solo su número ('C2L-SEC-025 (§6.4)'). Texto literal en una sola línea (párrafos unidos por un
+    espacio, sin cabeceras ni pies de página, que ya se quitaron al leer)."""
     apartados, bloques, _ = recorrido or recorrer(pdf)
+    lineas_titulo: dict[str, str] = {}
+    for a in apartados:
+        lineas_titulo.setdefault(a.num, a.linea)
     out: list[Requisito] = []
     for b in bloques:
-        texto = "\n".join(_cerrar_parrafo(p) for p in b.parrafos)
+        texto = limpiar(" ".join(_cerrar_parrafo(p) for p in b.parrafos))  # listas incluidas: todo en una línea
+        titulo = lineas_titulo.get(b.seccion) if b.seccion else None
         out.append(Requisito(
-            id=b.id, texto=texto, tipo=_tipo_requisito(texto), seccion=b.seccion, pagina=b.pagina,
+            id=b.id, texto=texto, tipo=_tipo_requisito(texto), seccion=titulo, pagina=b.pagina,
             documento=doc.codigo, ubicacion=f"{b.id} (§{b.seccion})" if b.seccion else b.id, canal="prosa",
-            clausula_declarada=clausula_declarada(texto), referencias=referencias(texto, b.id, doc.codigo),
+            clausula_declarada=clausula_declarada(texto, titulo), referencias=referencias(texto, b.id, doc.codigo),
         ))
     for a in apartados:
         texto = "\n".join(a.parrafos) or a.titulo
@@ -1432,7 +1567,7 @@ def _prosa(pdf: Pdf, doc: Documento, recorrido=None) -> list[Requisito]:
         ubic = f"Capítulo {a.num} (§{a.num})" if nivel_superior and a.subapartados else f"§{a.num}"
         refs = [*a.ids, *[r for r in referencias(texto, None, doc.codigo) if r not in a.ids]]
         out.append(Requisito(
-            id=f"§{a.num}", texto=texto, seccion=a.num, pagina=a.pagina, documento=doc.codigo, ubicacion=ubic,
+            id=f"§{a.num}", texto=texto, seccion=a.linea, pagina=a.pagina, documento=doc.codigo, ubicacion=ubic,
             canal="prosa", clausula_declarada=clausula_declarada(a.titulo), referencias=refs,
         ))
     return out
@@ -1865,7 +2000,7 @@ def parametros_documento(doc: Documento) -> list[Parametro]:
                              clausula=_clausula_tema(citas, *temas)))
 
     reqs = requisitos_documento(doc.ruta, doc)
-    titulos = {r.seccion: r.texto for r in reqs if r.id.startswith("§")}
+    titulos = {r.id[1:]: r.texto for r in reqs if r.id.startswith("§")}  # § requisitos: seccion es el título
     for r in reqs:
         if r.columnas:  # fila de una tabla del estándar
             cab = list(r.columnas)
@@ -1882,8 +2017,8 @@ def parametros_documento(doc: Documento) -> list[Parametro]:
                 if not re.search(r"m[aá]xim|m[ií]nim|al menos|como mucho|no (?:puede|podr[aá]) superar", frase, re.I):
                     continue
                 for et, valor, unidad, comp in valores(frase, frase):
-                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.seccion, [frase], frase,
-                           titulos.get(r.seccion, ""))
+                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.id[1:], [frase], frase,
+                           titulos.get(r.id[1:], ""))
     return out
 
 
@@ -1916,8 +2051,9 @@ def clausulas_documento(doc: Documento) -> list:
     for r in reqs:
         if not r.id.startswith("§"):
             continue
-        cuerpo = "\n".join(x for x in [r.texto if r.texto != titulos.get(r.seccion) else "", *tablas.get(r.seccion, [])] if x)
-        out.append(Clausula(id=f"{doc.codigo} {r.id}", titulo=titulos.get(r.seccion, r.id), texto=cuerpo or r.texto,
+        num = r.id[1:]
+        cuerpo = "\n".join(x for x in [r.texto if r.texto != titulos.get(num) else "", *tablas.get(num, [])] if x)
+        out.append(Clausula(id=f"{doc.codigo} {r.id}", titulo=titulos.get(num, r.id), texto=cuerpo or r.texto,
                             tipo=TipoClausula.ESTANDAR, parte="STD", fuente=f"{doc.codigo} v{doc.version}"))
     return out
 
@@ -2107,16 +2243,25 @@ def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito
 
 def nodo(estado: dict) -> dict:
     """Devuelve `requisitos` (vía `extraer`, que es la interfaz que simulan los tests del grafo) y `avisos`
-    (list[str]: lo que el panel debe enseñar sobre la extracción). `documentos_info` y `parametros` los pide el grafo
+    (list[str]: lo que el panel debe enseñar sobre la extracción; solo los nuevos, ver `avisos_nuevos`). `documentos_info` y `parametros` los pide el grafo
     a `documentos()` y `parametros()`, que leen la misma caché."""
     if estado.get("demo", False):
         return {"requisitos": extraer(None, demo=True), "avisos": []}
     rutas = estado.get("documentos") or estado.get("documento")
     requisitos = extraer(rutas)
-    avs = avisos(rutas)
-    for a in avs:
-        _log.warning("Extracción: %s", a)
-    return {"requisitos": requisitos, "avisos": avs}
+    return {"requisitos": requisitos, "avisos": avisos_nuevos(avisos(rutas), estado.get("avisos") or [])}
+
+
+def avisos_nuevos(propios: list[str], previos: list[str]) -> list[str]:
+    """Solo los avisos que aún no están en el estado, sin repetir y en orden: `Estado.avisos` los acumula
+    (operator.add), así que devolver los de antes los duplicaría. El grafo ya los escribe en el log."""
+    vistos = set(previos)
+    out = []
+    for a in propios:
+        if a not in vistos:
+            vistos.add(a)
+            out.append(a)
+    return out
 
 
 # ---------------------------------------------------------------- Ejecución

@@ -51,6 +51,28 @@ class Resultado:
     gold: dict
     estado: str  # exacta | parcial | falta | no_extraible
     casa_con: str | None = None
+    motivo: str = ""  # por qué falta (o es parcial / no extraíble)
+
+
+def motivo(r: Resultado, reqs: list[Requisito], claves, texto_doc: str | None) -> str:
+    """Explicación de una ubicación que no casa, para saber dónde mirar."""
+    ge, gg = claves(r.gold["ubicacion"])
+    if r.estado == "no_extraible":
+        return ("la ubicación no tiene ninguna clave que reconozca el puntuador" if not ge and not gg
+                else "el ID no aparece en el texto del documento: solo lo puede generar un agente")
+    if r.estado == "parcial":
+        return f"solo comparte parte de las claves genéricas con «{r.casa_con}»"
+    if not reqs:
+        if not texto_doc:
+            return "documento sin texto: escaneado sin OCR o PDF no extraído"
+        return "ningún requisito con ese código de documento (¿código de portada mal leído?)"
+    if ge:
+        if texto_doc and any(x in texto_doc for x in ge):
+            return f"{', '.join(sorted(ge))} está en el texto pero ningún requisito lo lleva en la ubicación"
+        return f"{', '.join(sorted(ge))} no se encuentra en el texto (¿OCR?)"
+    tienen = set().union(*(claves(x.ubicacion or x.id)[1] for x in reqs))
+    faltan = sorted(gg - DESCRIPTORES - tienen)
+    return f"ningún requisito con {', '.join(faltan) or 'esas claves juntas'}"
 
 
 def clasificar(gold: dict, reqs: list[Requisito], claves, texto_doc: str | None = None) -> Resultado:
@@ -91,7 +113,14 @@ def diagnosticar(requisitos: list[Requisito], clave: Path = KIT / "clave_desarro
     por_doc: dict[str, list[Requisito]] = defaultdict(list)
     for r in requisitos:
         por_doc[r.documento or ""].append(r)
-    return [clasificar(g, por_doc.get(g["doc"], []), claves, (textos or {}).get(g["doc"])) for g in gold]
+    out = []
+    for g in gold:
+        reqs, texto = por_doc.get(g["doc"], []), (textos or {}).get(g["doc"])
+        r = clasificar(g, reqs, claves, texto)
+        if r.estado != "exacta":
+            r.motivo = motivo(r, reqs, claves, texto)
+        out.append(r)
+    return out
 
 
 def _pct(a: int, b: int) -> str:
@@ -126,13 +155,38 @@ def informe(resultados: list[Resultado], detalle: bool = True) -> str:
                 for r in rs:
                     extra = f"  ~ {r.casa_con}" if r.casa_con else ""
                     lineas.append(f"  {r.gold['doc']:20} {r.gold['canal']:8} {r.gold['ubicacion']}{extra}")
+                    if r.motivo:
+                        lineas.append(f"  {'':20} motivo: {r.motivo}")
     return "\n".join(lineas)
 
 
-def _textos_corpus(docs) -> dict[str, str]:
-    from src.agentes.extractor import leer, limpiar
+def texto_documento(ruta: str | Path) -> str:
+    """Texto completo de un PDF sin volver a extraerlo: la capa de texto o, en un escaneado, el contenido de su caché
+    de OCR ("" si no hay)."""
+    import pymupdf
 
-    return {d.codigo: limpiar("\n".join(leer(d.ruta).textos)) for d in docs if d.ruta}
+    from src.agentes import extractor as ex
+
+    try:
+        if ex.es_escaneado(ruta):
+            f = ex._cache_ocr(ex.sha256_archivo(ruta))
+            return ex.limpiar(json.loads(f.read_text(encoding="utf-8"))["resultado"].get("content", "")) if f.exists() else ""
+        with pymupdf.open(ruta) as doc:
+            return ex.limpiar("\n".join(p.get_text() for p in doc))
+    except Exception:  # noqa: BLE001 - es un diagnóstico: un PDF ilegible cuenta como sin texto
+        return ""
+
+
+def _textos_corpus(docs) -> dict[str, str]:
+    return {d.codigo: texto_documento(d.ruta) for d in docs if d.ruta and Path(d.ruta).exists()}
+
+
+def cobertura(requisitos: list[Requisito], documentos, clave: Path = KIT / "clave_desarrollo.csv",
+              sin_nucleo: bool = True) -> tuple[int, int, list[Resultado]]:
+    """(exactas, extraíbles, resultados que no son exactos). Lo usa el test de no regresión."""
+    res = diagnosticar(requisitos, clave, sin_nucleo, _textos_corpus(documentos))
+    validas = [r for r in res if r.estado != "no_extraible"]
+    return sum(r.estado == "exacta" for r in validas), len(validas), [r for r in res if r.estado != "exacta"]
 
 
 def main(argv: list[str] | None = None) -> int:
