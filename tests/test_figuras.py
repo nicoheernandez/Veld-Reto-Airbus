@@ -256,9 +256,12 @@ def test_nodo_completa_requisitos_y_anade_hallazgos_a_los_que_habia(carpeta, tmp
     res = figuras.nodo(estado)
     assert llamada["docs"] == ["SRS-SEC-DEMO"]  # solo los que tienen PDF
     assert (tmp_path / "salidas" / "figuras" / "figuras.json").exists()
-    assert [r.id for r in res["requisitos"]] == ["§2.3", "SRS-01", "Figura 2", "Figura 1"]
-    assert [h.id for h in res["hallazgos"]] == ["H-001", "VLM-001"]  # los del auditor se quedan
-    assert res["hallazgos"][1].ubicacion == "Figura 1 (§2.3)" and res["hallazgos"][1].veredicto == Veredicto.NO_CUMPLE
+    # Solo lo nuevo: los requisitos de figura (la 2 completada, con el id del extractor; la 1, nueva), no la prosa
+    assert [r.id for r in res["requisitos"]] == ["Figura 2", "Figura 1"]
+    assert res["requisitos"][0].referencias == ["REF-01"] and "Pasos:" in res["requisitos"][0].texto
+    # y solo los hallazgos de figura: los del auditor los conserva el grafo
+    assert [h.id for h in res["hallazgos"]] == ["VLM-001"] and previo not in res["hallazgos"]
+    assert res["hallazgos"][0].ubicacion == "Figura 1 (§2.3)" and res["hallazgos"][0].veredicto == Veredicto.NO_CUMPLE
 
 
 def test_nodo_sin_exportar_figuras_ni_figuras_json_no_cambia_nada(tmp_path, monkeypatch):

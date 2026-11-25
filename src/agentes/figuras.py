@@ -18,10 +18,11 @@ En el grafo (`nodo`), figuras.json se genera en cada ejecución en `<salida>/fig
 puesto 1 con los `documentos_info` del estado: así nunca se describe un figuras.json de otro corpus. Si el extractor
 no tiene esa función, se usa `salidas/extraccion/figuras/figuras.json`, solo con los documentos de esta ejecución.
 
-Salida del `nodo` (va DESPUÉS del auditor, que reescribe la lista de hallazgos; el auditor solo juzga prosa):
-- requisitos: el extractor ya crea un `Requisito` por pie «Figura N.»; aquí se COMPLETA (texto 'pie — Pasos: a → b'
-  o 'pie — Elementos: …' y `figuras` con el tipo), emparejando por documento y ubicación o id. No se duplica.
-- hallazgos: los que había más, como mucho, uno por figura (Inconsistencia, ubicación de la figura, origen 'vlm',
+Salida del `nodo` (va DESPUÉS del auditor; el auditor solo juzga prosa). Devuelve SOLO lo nuevo y el grafo lo une:
+- requisitos: los de figura. El extractor ya crea un `Requisito` por pie «Figura N.»; aquí se COMPLETA (texto
+  'pie — Pasos: a → b' o 'pie — Elementos: …' y `figuras` con el tipo) con el mismo (documento, id), así que el grafo
+  debe SUSTITUIR el que tenga con esa clave. Una figura que el extractor no tenía va como requisito nuevo.
+- hallazgos: solo los de figura, como mucho uno por figura (Inconsistencia, ubicación de la figura, origen 'vlm',
   cita literal del documento). Con confianza < UMBRAL_CONFIANZA o cita no literal: Requiere revisión (no va al CSV).
 
 - La visión es una función sustituible (`Vision`): en los tests y en demo se pasa una simulada.
@@ -448,8 +449,13 @@ def exportar(estado: dict) -> Path | None:
 
 
 def nodo(estado: dict) -> dict:
-    """Para el grafo (lo conecta el puesto 5, DESPUÉS del auditor): completa los requisitos de figura y añade
-    los hallazgos de figura a los que haya."""
+    """Para el grafo (lo conecta el puesto 5, DESPUÉS del auditor). Devuelve SOLO lo nuevo:
+
+    - requisitos: los de figura ya completados con su descripción. Llevan el mismo (documento, id) que los que creó
+      el extractor: el grafo debe SUSTITUIR los que ya tenga con esa clave (si se queda con el viejo, se pierde la
+      descripción). Una figura que el extractor no tenía va como requisito nuevo.
+    - hallazgos: solo los de figura (IDs 'VLM-…'); el grafo los añade a los que haya y les pasa la trazabilidad.
+    """
     requisitos = list(estado.get("requisitos", []))
     if estado.get("demo", False):
         revisiones, normas = revisar(demo=True), []
@@ -461,10 +467,12 @@ def nodo(estado: dict) -> dict:
                              documentos=documentos or None, normas=normas)
     if not revisiones:
         return {}
-    res = {"requisitos": completar(requisitos, [a_requisito(f, r.descripcion) for f, r in revisiones])}
+    descritas = [a_requisito(f, r.descripcion) for f, r in revisiones]
+    previos = [r for r in requisitos if r.canal == "figura"]  # solo los de figura: completar no toca los demás
+    res = {"requisitos": completar(previos, descritas)}
     nuevos = hallazgos_de(revisiones, requisitos, normas)
     if nuevos:
-        res["hallazgos"] = list(estado.get("hallazgos", [])) + nuevos
+        res["hallazgos"] = nuevos
     return res
 
 
