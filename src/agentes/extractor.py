@@ -99,6 +99,7 @@ class Tabla:
     pagina: int  # 1-based
     bbox: tuple[float, float, float, float]
     filas: list[list[str]]
+    sin_bordes: bool = False  # filas reconstruidas por separación vertical (tablas sin bordes)
 
 
 @dataclass
@@ -140,48 +141,182 @@ def _sin_tildes(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn").lower().strip()
 
 
-def _celda(page, bbox) -> str:
-    if bbox is None:
+@dataclass
+class _LineaCar:
+    bbox: tuple[float, float, float, float]
+    chars: list[tuple[str, float, float, float, float]]  # (carácter, x0, y0, x1, y1)
+    spans: list[dict]  # {text, size, flags, font}
+    horizontal: bool
+
+
+class IndicePagina:
+    """Caracteres de una página con su caja, extraídos **una sola vez** (rawdict).
+
+    De aquí salen el texto de la página, las líneas de prosa y el texto de cualquier celda (`texto_en`), sin crear
+    una página de texto nueva por celda (`get_text(clip=…)` lo hacía y era el 70 % del tiempo).
+    """
+
+    def __init__(self, page):
+        import pymupdf
+
+        raw = page.get_textpage(flags=pymupdf.TEXTFLAGS_TEXT).extractRAWDICT(sort=True)
+        self.lineas: list[_LineaCar] = []
+        for b in raw["blocks"]:
+            for l in b.get("lines", []):
+                spans, chars = [], []
+                for s in l["spans"]:
+                    spans.append({"text": "".join(ch["c"] for ch in s["chars"]), "size": s["size"],
+                                  "flags": s["flags"], "font": s["font"]})
+                    chars.extend((ch["c"], *ch["bbox"]) for ch in s["chars"])
+                self.lineas.append(_LineaCar(tuple(l["bbox"]), chars, spans, abs(l["dir"][0] - 1) < 0.01))
+
+    def texto(self) -> str:
+        return "\n".join("".join(s["text"] for s in l.spans) for l in self.lineas)
+
+    def texto_en(self, rect) -> str:
+        """Texto cuyo centro de carácter cae dentro de `rect`, línea a línea y en orden de lectura."""
+        x0, y0, x1, y1 = rect
+        trozos = []
+        for l in self.lineas:
+            b = l.bbox
+            if b[3] < y0 or b[1] > y1 or b[2] < x0 or b[0] > x1:
+                continue
+            # Un espacio cuenta por su comienzo: el de final de renglón (que marca un salto normal) suele quedar
+            # medio fuera de la celda y no debe perderse.
+            s = "".join(c for c, a, bb, cc, d in l.chars
+                        if x0 <= (a if c == " " else (a + cc) / 2) <= x1 and y0 <= (bb + d) / 2 <= y1)
+            if s.strip():
+                trozos.append((round(b[1], 0), b[0], s))
+        return "\n".join(s for _, _, s in sorted(trozos))
+
+
+def texto_celda(bruto: str, espacio_final: bool = False) -> str:
+    """Limpia el texto de una celda partida en renglones.
+
+    - 'INC-2026-\\n001' → 'INC-2026-001' (guion al final del renglón: se une sin espacio).
+    - Con `espacio_final` (PDF que dejan un espacio al final de cada renglón en un salto normal, p. ej. LibreOffice),
+      un salto **sin** espacio entre dos letras es una palabra cortada: 'Descripció\\nn' → 'Descripción'.
+    """
+    if not bruto:
         return ""
-    import pymupdf
-
-    r = pymupdf.Rect(bbox)
-    r.x0 += 0.5
-    r.x1 -= 0.5
-    return limpiar(page.get_text("text", clip=r))
+    if espacio_final:
+        bruto = re.sub(r"(?<=[^\W\d_])\n(?=[a-záéíóúñü])", "", bruto)
+    return limpiar(bruto)
 
 
-def _tablas_pagina(page, num: int) -> list[Tabla]:
+def _con_bordes(page) -> bool:
+    """¿Hay trazos dibujados en la página? Sin trazos no puede haber una tabla con bordes."""
+    try:
+        return bool(page.get_cdrawings())
+    except Exception:  # pragma: no cover - versiones sin get_cdrawings
+        return bool(page.get_drawings())
+
+
+def _rejilla(t) -> tuple[list[float], list[float]]:
+    """Límites de columna (x0 de cada una y x1 final) de una tabla de PyMuPDF."""
+    fila = max(t.rows, key=lambda r: sum(c is not None for c in r.cells))
+    xs = sorted({round(c[0], 1) for c in fila.cells if c is not None})
+    return xs, [*xs[1:], t.bbox[2] + 40]  # la última columna llega al margen (el modelo recorta la caja)
+
+
+def _filas_con_bordes(t, idx: IndicePagina, ef: bool) -> list[list[str]]:
+    """Filas de una tabla con bordes. Las celdas unidas (None en PyMuPDF) heredan el texto de la celda que las cubre."""
+    xs0, xs1 = _rejilla(t)
+    celdas = [c for c in t.cells if c is not None]
+    textos = {tuple(c): texto_celda(idx.texto_en((c[0] + 0.5, c[1], c[2] - 0.5, c[3])), ef) for c in celdas}
+    filas = []
+    for fila in t.rows:
+        cy = (fila.bbox[1] + fila.bbox[3]) / 2
+        valores = []
+        for x0, x1 in zip(xs0, xs1):
+            cx = (x0 + x1) / 2
+            cubre = next((c for c in celdas if c[0] - 1 <= cx <= c[2] + 1 and c[1] - 1 <= cy <= c[3] + 1), None)
+            valores.append(textos[tuple(cubre)] if cubre is not None else "")
+        filas.append(valores)
+    return filas
+
+
+def _filas_sin_bordes(t, idx: IndicePagina, ef: bool) -> tuple[list[list[str]], tuple]:
+    """Reconstruye las filas de una tabla sin bordes por separación vertical.
+
+    Dentro de una celda los renglones van a interlineado normal; entre filas hay además el relleno de la celda.
+    Las columnas salen de la rejilla del modelo de layout; las filas, de agrupar renglones con salto ≤ 1,15 ×
+    interlineado. Se incluye un renglón por encima de la caja (cabeceras de dos líneas que el modelo recorta),
+    sin el pie «Tabla N.».
+    """
+    xs0, xs1 = _rejilla(t)
+    x0t, y0t, x1t, y1t = t.bbox
+    renglones: dict[float, list[float]] = {}  # y0 → [y0, y1]
+    tams: list[float] = []
+    for l in idx.lineas:
+        b = l.bbox
+        texto = "".join(s["text"] for s in l.spans).strip()
+        cy = (b[1] + b[3]) / 2
+        if not texto or not l.horizontal or b[2] < x0t or b[0] > x1t or not (y0t - 16 <= cy <= y1t + 2):
+            continue
+        if RE_PIE.match(texto):
+            continue
+        tam = max(s["size"] for s in l.spans if s["text"].strip())
+        if cy < y0t and (any(_es_negrita(s) for s in l.spans if s["text"].strip()) and RE_APARTADO.match(texto)):
+            continue  # el título del apartado justo encima de la tabla no es su cabecera
+        tams.append(tam)
+        clave = next((k for k in renglones if abs(k - b[1]) <= 2), b[1])
+        r = renglones.setdefault(clave, [b[1], b[3]])
+        r[0], r[1] = min(r[0], b[1]), max(r[1], b[3])
+    ys = sorted(renglones.values())
+    if not ys:
+        return [], t.bbox
+    # Interlineado sencillo ≈ 1,17 × cuerpo de letra; entre filas se suma el relleno de la celda (≥ 3 pt).
+    interlineado = sorted(tams)[len(tams) // 2] * 1.17
+    grupos = [[ys[0]]]
+    for a, b in zip(ys, ys[1:]):
+        if b[0] - a[0] > interlineado * 1.15:
+            grupos.append([b])
+        else:
+            grupos[-1].append(b)
+    filas = []
+    for g in grupos:
+        gy0, gy1 = g[0][0] - 0.5, g[-1][1] + 0.5
+        filas.append([texto_celda(idx.texto_en((x0 - 2, gy0, x1 - 2, gy1)), ef) for x0, x1 in zip(xs0, xs1)])
+    return filas, (x0t, ys[0][0], x1t, ys[-1][1])
+
+
+def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool) -> list[Tabla]:
     out = []
     for t in page.find_tables().tables:
-        filas = [[_celda(page, c) for c in fila.cells] for fila in t.rows]
+        if sin_bordes:
+            filas, bbox = _filas_sin_bordes(t, idx, ef)
+        else:
+            filas, bbox = _filas_con_bordes(t, idx, ef), tuple(t.bbox)
         filas = [f for f in filas if any(f)]
         if filas:
-            out.append(Tabla(pagina=num, bbox=tuple(t.bbox), filas=filas))
+            out.append(Tabla(pagina=num, bbox=bbox, filas=filas, sin_bordes=sin_bordes))
     return out
 
 
-def _tablas_documento(doc, con_texto: list[bool]) -> list[Tabla]:
+def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str], ef: bool) -> list[Tabla]:
     """Tablas de todas las páginas con texto.
 
-    Primero con la estrategia de líneas (rápida, ~0,1 s/página). Si en todo el documento no sale ninguna tabla
-    pero el texto tiene pies «Tabla N.», las tablas no tienen bordes (p. ej. PDF de LibreOffice) y se repite con
-    el modelo de layout de pymupdf (~1,5 s/página), que es lo que las detecta.
+    Primero con la estrategia de líneas (rápida), solo en páginas con trazos dibujados. Si en todo el documento no
+    sale ninguna tabla pero hay pies «Tabla N.», las tablas no tienen bordes (p. ej. PDF de LibreOffice) y se repite
+    con el modelo de layout de pymupdf (~1,5 s/página) en las páginas con pie de tabla y la siguiente.
     """
     import pymupdf
 
-    def pasada(layout: bool) -> list[Tabla]:
+    def pasada(layout: bool, paginas: set[int]) -> list[Tabla]:
         anterior = getattr(pymupdf, "_layout_enabled", None)
         pymupdf._layout_enabled = layout  # interruptor de pymupdf.layout (el público está en pymupdf4llm)
         try:
-            return [t for i, page in enumerate(doc, start=1) if con_texto[i - 1] for t in _tablas_pagina(page, i)]
+            return [t for i, page in enumerate(doc, start=1) if i in paginas and indices[i - 1] is not None
+                    for t in _tablas_pagina(page, i, indices[i - 1], ef, sin_bordes=layout)]
         finally:
             if anterior is not None:
                 pymupdf._layout_enabled = anterior
 
-    tablas = pasada(layout=False)
-    if not tablas and any(RE_PIE_TABLA.search(page.get_text("text")) for page in doc):
-        tablas = pasada(layout=True)
+    tablas = pasada(False, {i for i, page in enumerate(doc, start=1) if _con_bordes(page)})
+    con_pie = {i for i, t in enumerate(textos, start=1) if RE_PIE_TABLA.search(t)}
+    if not tablas and con_pie:
+        tablas = pasada(True, con_pie | {i + 1 for i in con_pie})
     return tablas
 
 
@@ -198,27 +333,23 @@ def _dentro(bbox, cajas, margen: float = 1.0) -> bool:
     return any(c[0] - margen <= cx <= c[2] + margen and c[1] - margen <= cy <= c[3] + margen for c in cajas)
 
 
-def _lineas_pagina(page, num: int, cajas_tabla: list) -> list[Linea]:
-    import pymupdf
-
+def _lineas_pagina(idx: IndicePagina, num: int, cajas_tabla: list) -> list[Linea]:
     out = []
-    datos = page.get_text("dict", sort=True, flags=pymupdf.TEXTFLAGS_TEXT)
-    for bloque in datos["blocks"]:
-        for l in bloque.get("lines", []):
-            if abs(l["dir"][0] - 1) > 0.01:  # texto girado (marcas de agua, rótulos verticales)
-                continue
-            spans = [s for s in l["spans"] if s["text"].strip()]
-            if not spans or _dentro(l["bbox"], cajas_tabla):
-                continue
-            texto = "".join(s["text"] for s in l["spans"]).strip()
-            inicio = ""
-            for s in l["spans"]:
-                if s["text"].strip() and not _es_negrita(s):
-                    break
-                inicio += s["text"]
-            out.append(Linea(pagina=num, y0=l["bbox"][1], y1=l["bbox"][3], x0=l["bbox"][0], x1=l["bbox"][2],
-                             texto=texto, tam=round(spans[0]["size"], 1), negrita=_es_negrita(spans[0]),
-                             inicio_negrita=inicio.strip(), cursiva=_es_cursiva(spans[0])))
+    for l in idx.lineas:
+        if not l.horizontal:  # texto girado (marcas de agua, rótulos verticales)
+            continue
+        spans = [s for s in l.spans if s["text"].strip()]
+        if not spans or _dentro(l.bbox, cajas_tabla):
+            continue
+        texto = "".join(s["text"] for s in l.spans).strip()
+        inicio = ""
+        for s in l.spans:
+            if s["text"].strip() and not _es_negrita(s):
+                break
+            inicio += s["text"]
+        out.append(Linea(pagina=num, y0=l.bbox[1], y1=l.bbox[3], x0=l.bbox[0], x1=l.bbox[2],
+                         texto=texto, tam=round(spans[0]["size"], 1), negrita=_es_negrita(spans[0]),
+                         inicio_negrita=inicio.strip(), cursiva=_es_cursiva(spans[0])))
     return unir_misma_linea(out)
 
 
@@ -257,21 +388,32 @@ def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int) -> l
     return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral or RE_NUM_PAGINA.match(l.texto)))]
 
 
+def espacio_al_final(textos: list[str]) -> bool:
+    """¿El generador deja un espacio al final de cada renglón partido? (LibreOffice sí; Chromium no). Permite
+    distinguir un salto normal ('de \\nla') de una palabra cortada sin guion ('Descripció\\nn')."""
+    con = sum(t.count(" \n") for t in textos)
+    total = sum(t.count("\n") for t in textos)
+    return total > 0 and con / total > 0.25
+
+
 @lru_cache(maxsize=128)
 def _leer_cache(ruta: str, mtime: float) -> Pdf:
     import pymupdf
 
     doc = pymupdf.open(ruta)
-    textos = [page.get_text("text") for page in doc]
+    indices: list[IndicePagina | None] = [IndicePagina(page) for page in doc]
+    textos = [i.texto() for i in indices]
     con_texto = [len(t.strip()) >= MIN_CARACTERES_TEXTO or not page.get_images() for t, page in zip(textos, doc)]
+    indices = [i if c else None for i, c in zip(indices, con_texto)]
     escaneado = doc.page_count > 0 and con_texto.count(False) * 2 >= doc.page_count
-    tablas = [] if escaneado else _tablas_documento(doc, con_texto)
+    ef = espacio_al_final(textos)
+    tablas = [] if escaneado else _tablas_documento(doc, indices, textos, ef)
     lineas: list[Linea] = []
     alto = doc[0].rect.height if doc.page_count else 842.0
     if not escaneado:
-        for i, page in enumerate(doc, start=1):
-            if con_texto[i - 1]:
-                lineas.extend(_lineas_pagina(page, i, [t.bbox for t in tablas if t.pagina == i]))
+        for i, idx in enumerate(indices, start=1):
+            if idx is not None:
+                lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
         lineas = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
     pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado,
               lineas=lineas, alto=alto)
@@ -475,6 +617,7 @@ class _Apartado:
     num: str
     titulo: str
     pagina: int
+    y0: float = 0.0
     parrafos: list[str] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)
     subapartados: int = 0
@@ -647,7 +790,7 @@ def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], li
             m_ap = None  # numeración que retrocede en el primer nivel: es una lista en negrita, no un apartado
         if m_ap:
             cerrar_req()
-            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina)
+            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina, y0=l.y0)
             padre = actual.num.rsplit(".", 1)[0] if "." in actual.num else None
             for a in reversed(apartados):
                 if a.num == padre:
@@ -689,8 +832,8 @@ def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], li
     return apartados, bloques, pies
 
 
-def _prosa(pdf: Pdf, doc: Documento) -> list[Requisito]:
-    apartados, bloques, _ = recorrer(pdf)
+def _prosa(pdf: Pdf, doc: Documento, recorrido=None) -> list[Requisito]:
+    apartados, bloques, _ = recorrido or recorrer(pdf)
     out: list[Requisito] = []
     for b in bloques:
         texto = "\n".join(_cerrar_parrafo(p) for p in b.parrafos)
@@ -711,7 +854,241 @@ def _prosa(pdf: Pdf, doc: Documento) -> list[Requisito]:
     return out
 
 
-# ---------------------------------------------------------------- 3–4. Tablas y parámetros (pendiente)
+# ---------------------------------------------------------------- 3. Tablas → Requisito (una fila = un Requisito)
+
+# Máximo de filas que se copian en el texto del Requisito de tabla completa (las filas van además una a una).
+MAX_FILAS_TEXTO_TABLA = 80
+
+
+@dataclass
+class TablaLogica:
+    """Tabla del documento ya unida entre páginas, con su número, pie y apartado."""
+
+    numero: int | None
+    pie: str
+    seccion: str | None
+    pagina: int
+    cabecera: list[str]
+    filas: list[list[str]]
+    paginas: list[int] = field(default_factory=list)
+
+
+def _norm(fila: list[str]) -> list[str]:
+    return [_sin_tildes(c) for c in fila]
+
+
+def _seccion_en(apartados: list[_Apartado], pagina: int, y: float) -> _Apartado | None:
+    previo = None
+    for a in apartados:
+        if (a.pagina, a.y0) <= (pagina, y):
+            previo = a
+        else:
+            break
+    return previo
+
+
+def _hay_texto_entre(pdf: Pdf, desde: tuple[int, float], hasta: tuple[int, float]) -> bool:
+    return any(desde < (l.pagina, l.y0) < hasta for l in pdf.lineas)
+
+
+def es_resto_de_fila(anterior: list[str], fila: list[str]) -> bool:
+    """¿Es `fila` (primera de una página de continuación) el final de la última fila de la página anterior?
+
+    Sí si su primera celda está vacía, si la clave anterior quedó cortada en un guion ('INC-2026-' + '004'), o si
+    deja vacías al menos la mitad de las celdas que la fila anterior sí tenía (solo sigue el texto de algunas)."""
+    if not fila or not fila[0].strip():
+        return True
+    if anterior and anterior[0].rstrip().endswith("-"):
+        return True
+    llenas = [j for j, v in enumerate(anterior) if v.strip() and j < len(fila)]
+    vacias = [j for j in llenas if not fila[j].strip()]
+    return bool(llenas) and len(vacias) * 2 >= len(llenas)
+
+
+def _unir_celdas(a: str, b: str) -> str:
+    if not b.strip():
+        return a
+    if not a.strip():
+        return b
+    return limpiar(f"{a}\n{b}") if a.rstrip().endswith("-") else limpiar(f"{a} {b}")
+
+
+def tablas_logicas(pdf: Pdf, apartados: list[_Apartado], pies: list[Pie]) -> list[TablaLogica]:
+    """Asocia cada tabla a su pie «Tabla N.» (el anterior sin usar) y une las que continúan en otra página.
+
+    - Continuación: tabla sin pie propio en una página posterior, con el mismo número de columnas y sin texto del
+      cuerpo entre el final de la anterior y su comienzo. Si repite la cabecera, se quita; si su primera fila no tiene
+      clave (la primera celda vacía), es el resto de la última fila de la página anterior y se le une.
+    - Las tablas anteriores al primer apartado (portada, historial, aprobaciones) no son auditables y se omiten.
+    """
+    eventos: list[tuple[int, float, int, object]] = [(p.pagina, p.y0, 0, p) for p in pies if p.tipo == "Tabla"]
+    eventos += [(t.pagina, t.bbox[1], 1, t) for t in pdf.tablas]
+    primero = (apartados[0].pagina, apartados[0].y0) if apartados else (10 ** 6, 0)
+    out: list[TablaLogica] = []
+    pendiente: Pie | None = None
+    fin_anterior: tuple[int, float] | None = None
+    for pagina, y, tipo, obj in sorted(eventos, key=lambda e: (e[0], e[1], e[2])):
+        if tipo == 0:
+            pendiente = obj
+            continue
+        t: Tabla = obj
+        if (pagina, y) < primero:
+            continue
+        previa = out[-1] if out else None
+        if pendiente is None and previa and pagina > previa.paginas[-1] and len(t.filas[0]) == len(previa.cabecera) \
+                and fin_anterior and not _hay_texto_entre(pdf, fin_anterior, (pagina, y)):
+            filas = t.filas[1:] if _norm(t.filas[0]) == _norm(previa.cabecera) else t.filas
+            if filas and previa.filas and es_resto_de_fila(previa.filas[-1], filas[0]):
+                previa.filas[-1] = [_unir_celdas(a, b) for a, b in zip(previa.filas[-1], filas[0])]
+                filas = filas[1:]
+            previa.filas.extend(filas)
+            previa.paginas.append(pagina)
+        else:
+            ap = _seccion_en(apartados, pagina, y)
+            seccion = pendiente.seccion if pendiente else (ap.num if ap else None)
+            out.append(TablaLogica(numero=pendiente.numero if pendiente else None, pie=pendiente.texto if pendiente else "",
+                                   seccion=seccion, pagina=pagina, cabecera=t.filas[0], filas=t.filas[1:],
+                                   paginas=[pagina]))
+            pendiente = None
+        fin_anterior = (pagina, t.bbox[3])
+    return out
+
+
+def _es_fecha(v: str) -> bool:
+    return bool(RE_FECHA.match(v.strip()))
+
+
+def _es_numero(v: str) -> bool:
+    return bool(re.fullmatch(r"[\d\s.,%+\-–—/()h]*\d[\d\s.,%+\-–—/()h]*", v.strip()))
+
+
+def es_codigo(v: str) -> bool:
+    """Valor con forma de identificador: sin espacios y con cifras, guiones o en mayúsculas ('P-03', 'u1005',
+    'adm-turno-a', 'VUL-2026-071', 'C2L', 'MPS')."""
+    v = v.strip()
+    return bool(v) and " " not in v and len(v) <= 30 and (bool(re.search(r"[\d-]", v)) or (v.isupper() and len(v) <= 8))
+
+
+# Columnas de fecha que remiten a otra fila o a otro momento: no identifican la fila.
+RE_FECHA_AJENA = re.compile(r"anterior|previ[ao]|pr[oó]xim[ao]|siguiente|caducidad|vencimiento|l[ií]mite|plazo", re.I)
+
+
+def _valores(t: TablaLogica, j: int) -> list[str]:
+    return [f[j].strip() if j < len(f) else "" for f in t.filas]
+
+
+def _candidatas_clave(t: TablaLogica) -> list[int]:
+    """Columnas que pueden identificar la fila: casi siempre con valor y que no son fechas ni números."""
+    n = max(len(t.filas), 1)
+    out = []
+    for j in range(len(t.cabecera)):
+        vals = _valores(t, j)
+        buenos = sum(1 for v in vals if v and v not in "—-" and not _es_fecha(v) and not _es_numero(v))
+        if buenos / n >= 0.8:
+            out.append(j)
+    return out
+
+
+def _columnas_fecha(t: TablaLogica) -> list[int]:
+    n = max(len(t.filas), 1)
+    fechas = [j for j in range(len(t.cabecera)) if sum(_es_fecha(v) for v in _valores(t, j)) / n >= 0.8]
+    return sorted(fechas, key=lambda j: bool(RE_FECHA_AJENA.search(t.cabecera[j])))
+
+
+def _unica(t: TablaLogica, cols: list[int]) -> bool:
+    combos = [tuple(f[j].strip() if j < len(f) else "" for j in cols) for f in t.filas]
+    return len(set(combos)) == len(combos)
+
+
+def _mostrar(v: str) -> str:
+    """Código tal cual; texto entre comillas latinas (sin comillas latinas dentro, que romperían la ubicación)."""
+    return v if es_codigo(v) else "«" + v.replace("«", "").replace("»", "") + "»"
+
+
+def columnas_clave(t: TablaLogica) -> list[int]:
+    """Columnas que forman la clave de fila.
+
+    1. La primera candidata si sus valores no se repiten.
+    2. Si se repiten y es texto (una categoría: 'Entrada', 'Salida'), otra candidata con valores únicos.
+    3. Si no, la primera candidata más lo que desempate: una fecha de la propia fila ('C2L (2026-05-11)') o, si no
+       hay, otra columna ('MSG-01 (resumen_criptográfico)').
+    """
+    cands = _candidatas_clave(t) or [0]
+    j0 = cands[0]
+    if _unica(t, [j0]):
+        return [j0]
+    codigos = sum(es_codigo(v) for v in _valores(t, j0)) * 2 >= max(len(t.filas), 1)
+    unicas = [j for j in cands[1:] if _unica(t, [j])]
+    if not codigos and unicas:
+        return [unicas[0]]
+    for k in [*_columnas_fecha(t), *cands[1:]]:
+        if k != j0 and _unica(t, [j0, k]):
+            return [j0, k]
+    return [j0]
+
+
+def claves_de_fila(t: TablaLogica) -> list[tuple[str, str]]:
+    """(id, texto para la ubicación) de cada fila: 'R-17', '«Datos de misión»', 'C2L (2026-05-11)'.
+
+    Si ni con la clave compuesta la fila es única, se añade su número ('(fila 3)')."""
+    cols = columnas_clave(t)
+    claves = []
+    for f in t.filas:
+        vals = [f[j].strip() if j < len(f) else "" for j in cols]
+        ident = vals[0] + "".join(f" ({v})" for v in vals[1:])
+        claves.append((ident, _mostrar(vals[0]) + "".join(f" ({v})" for v in vals[1:])))
+    cuenta: dict[str, int] = {}
+    for v, _ in claves:
+        cuenta[v] = cuenta.get(v, 0) + 1
+    return [(f"{v} (fila {i})".strip(), f"{u} (fila {i})".strip()) if cuenta[v] > 1 or not v else (v, u)
+            for i, (v, u) in enumerate(claves, start=1)]
+
+
+def _cabeceras_unicas(cabecera: list[str]) -> list[str]:
+    out: list[str] = []
+    for j, h in enumerate(cabecera):
+        h = h.strip() or f"Columna {j + 1}"
+        base, k = h, 2
+        while h in out:
+            h, k = f"{base} ({k})", k + 1
+        out.append(h)
+    return out
+
+
+def _ubic_tabla(t: TablaLogica) -> str:
+    if t.numero is None:
+        return f"§{t.seccion}" if t.seccion else "Tabla"
+    return f"Tabla {t.numero} (§{t.seccion})" if t.seccion else f"Tabla {t.numero}"
+
+
+def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie]) -> list[Requisito]:
+    out: list[Requisito] = []
+    for t in tablas_logicas(pdf, apartados, pies):
+        cab = _cabeceras_unicas(t.cabecera)
+        ubic = _ubic_tabla(t)
+        nombre = f"Tabla {t.numero}" if t.numero is not None else None
+        lineas = [" · ".join(cab)] + [" · ".join(f) for f in t.filas[:MAX_FILAS_TEXTO_TABLA]]
+        if len(t.filas) > MAX_FILAS_TEXTO_TABLA:
+            lineas.append(f"(… {len(t.filas) - MAX_FILAS_TEXTO_TABLA} filas más, una por Requisito)")
+        texto_tabla = "\n".join(x for x in [t.pie, *lineas] if x)
+        out.append(Requisito(
+            id=nombre or ubic, texto=texto_tabla, seccion=t.seccion, pagina=t.pagina, documento=doc.codigo,
+            ubicacion=ubic, canal="tabla", tabla=nombre, clausula_declarada=clausula_declarada(t.pie),
+            referencias=referencias(t.pie, None, doc.codigo),
+        ))
+        for (ident, clave), fila in zip(claves_de_fila(t), t.filas):
+            columnas = {h: v for h, v in zip(cab, fila)}
+            texto = " · ".join(f"{h}: {v}" for h, v in columnas.items())
+            out.append(Requisito(
+                id=ident, texto=texto, seccion=t.seccion, pagina=t.pagina, documento=doc.codigo,
+                ubicacion=f"{ubic}, {clave}" if t.numero is not None or t.seccion else clave,
+                canal="tabla", tabla=nombre, columnas=columnas, clausula_declarada=clausula_declarada(texto),
+                referencias=referencias(texto, ident, doc.codigo),
+            ))
+    return out
+
+
+# ---------------------------------------------------------------- 4. Parámetros (pendiente)
 
 
 def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list[Parametro]:
@@ -722,10 +1099,12 @@ def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list
 
 
 def requisitos_documento(ruta: str | Path, doc: Documento | None = None) -> list[Requisito]:
-    """Requisitos de un PDF: prosa (por ID y por apartado). Las tablas y figuras se añaden en los pasos 3 y 6."""
+    """Requisitos de un PDF: prosa (por ID y por apartado) y tablas (una fila = un Requisito, más la tabla entera)."""
     pdf = leer(ruta)
     doc = doc or documento(ruta)
-    return _prosa(pdf, doc)
+    recorrido = recorrer(pdf)
+    apartados, _, pies = recorrido
+    return _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies)
 
 
 def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None:

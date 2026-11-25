@@ -72,7 +72,8 @@ def clasificar(gold: dict, reqs: list[Requisito], claves, texto_doc: str | None 
             parcial = parcial or u
     if parcial:
         return Resultado(gold, "parcial", parcial)
-    if ge and texto_doc is not None and not any(x in texto_doc for x in ge):
+    # Solo se puede afirmar que el ID no está en el documento si el documento tiene texto (un escaneado sin OCR no).
+    if ge and texto_doc and len(texto_doc) > 500 and not any(x in texto_doc for x in ge):
         return Resultado(gold, "no_extraible")
     return Resultado(gold, "falta")
 

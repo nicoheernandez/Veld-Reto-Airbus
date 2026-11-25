@@ -359,6 +359,159 @@ def test_clausula_declarada(texto, esperado):
     assert ex.clausula_declarada(texto) == esperado
 
 
+# ---------------------------------------------------------------- Paso 3 · tablas → Requisito
+
+
+def _rejilla_pdf(page, x0, y0, anchos, filas, alto=18, unir: tuple[int, int] | None = None):
+    """Tabla con bordes. `unir=(fila, col)`: esa celda ocupa también la fila siguiente (celda unida en vertical)."""
+    for i, fila in enumerate(filas):
+        x = x0
+        for j, (ancho, texto) in enumerate(zip(anchos, fila)):
+            if texto:
+                page.insert_textbox(pymupdf.Rect(x + 2, y0 + i * alto + 3, x + ancho - 2, y0 + (i + 1) * alto), texto,
+                                    fontsize=8)
+            x += ancho
+    x1 = x0 + sum(anchos)
+    for i in range(len(filas) + 1):
+        y = y0 + i * alto
+        if unir and i == unir[0] + 1:  # sin línea bajo la celda unida, en su columna
+            xa = x0 + sum(anchos[:unir[1]])
+            page.draw_line((x0, y), (xa, y))
+            page.draw_line((xa + anchos[unir[1]], y), (x1, y))
+        else:
+            page.draw_line((x0, y), (x1, y))
+    x = x0
+    for ancho in [0, *anchos]:
+        x += ancho
+        page.draw_line((x, y0), (x, y0 + len(filas) * alto))
+    return y0 + len(filas) * alto
+
+
+def pdf_tablas(ruta: Path) -> Path:
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=595, height=842)
+    _Escritor._html(p1, 45, 60, "<b>2. Inventario de equipos</b>", 13)
+    _Escritor._html(p1, 45, 90, "El inventario de la planta se recoge en la tabla siguiente.", 10)
+    _Escritor._html(p1, 45, 115, "<b>Tabla 7. Inventario de equipos.</b>", 10)
+    cab = ["Código", "Equipo", "Ubicación", "Alta"]
+    filas = [cab] + [[f"EQ-{i:03d}", f"Equipo {i}", "Sala A" if i % 2 else "Sala B", f"2027-01-{i:02d}"] for i in range(1, 30)]
+    filas[-1] = ["EQ-029", "Equipo con", "Sala A", "2027-01-29"]  # su celda «Equipo» sigue en la página siguiente
+    _rejilla_pdf(p1, 45, 135, [90, 160, 120, 100], filas)
+    p2 = doc.new_page(width=595, height=842)
+    _rejilla_pdf(p2, 45, 60, [90, 160, 120, 100], [cab, ["", "nombre largo", "", ""], ["EQ-030", "Equipo 30", "Sala B", "2027-01-30"]])
+    _Escritor._html(p2, 45, 140, "<b>3. Mantenimiento</b>", 13)
+    _Escritor._html(p2, 45, 165, "<b>Tabla 8. Revisiones.</b>", 10)
+    _rejilla_pdf(p2, 45, 185, [90, 160, 120], [["Sistema", "Revisión anterior", "Revisión"],
+                                              ["ALFA", "2026-01-01", "2026-06-01"],
+                                              ["ALFA", "2026-06-01", "2026-12-01"],
+                                              ["BETA", "2026-02-01", "2026-08-01"]])
+    _Escritor._html(p2, 45, 280, "<b>Tabla 9. Responsables.</b>", 10)
+    _rejilla_pdf(p2, 45, 300, [120, 200], [["Rol", "Persona"], ["Dirección", "A. Uno"], ["", "B. Dos"]], unir=(1, 0))
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+@pytest.fixture(scope="module")
+def reqs_tablas(tmp_path_factory):
+    ruta = pdf_tablas(tmp_path_factory.mktemp("tablas") / "Doc_901_REG-TST-2027_registro.pdf")
+    return [r for r in ex.extraer([ruta]) if r.canal == "tabla"]
+
+
+def test_tabla_una_fila_un_requisito_con_columnas(reqs_tablas):
+    filas = [r for r in reqs_tablas if r.tabla == "Tabla 7" and r.columnas]
+    assert len(filas) == 30  # 29 de la página 1 + la continuación unida + 1 nueva; sin la cabecera repetida
+    r = filas[0]
+    assert r.ubicacion == "Tabla 7 (§2), EQ-001" and r.id == "EQ-001" and r.seccion == "2"
+    assert r.columnas == {"Código": "EQ-001", "Equipo": "Equipo 1", "Ubicación": "Sala A", "Alta": "2027-01-01"}
+    assert r.texto == "Código: EQ-001 · Equipo: Equipo 1 · Ubicación: Sala A · Alta: 2027-01-01"
+
+
+def test_tabla_partida_entre_paginas_une_el_resto_de_fila(reqs_tablas):
+    por_id = {r.id: r for r in reqs_tablas if r.tabla == "Tabla 7"}
+    assert por_id["EQ-029"].columnas["Equipo"] == "Equipo con nombre largo"
+    assert por_id["EQ-030"].ubicacion == "Tabla 7 (§2), EQ-030"
+
+
+def test_tabla_entera_tambien_es_un_requisito(reqs_tablas):
+    t = next(r for r in reqs_tablas if r.ubicacion == "Tabla 7 (§2)")
+    assert not t.columnas and t.texto.startswith("Tabla 7. Inventario de equipos.\nCódigo · Equipo · Ubicación · Alta")
+
+
+def test_tabla_clave_compuesta_con_la_fecha_de_la_fila(reqs_tablas):
+    """'Sistema' se repite: se desempata con la fecha propia ('Revisión'), no con la 'Revisión anterior'."""
+    ubic = [r.ubicacion for r in reqs_tablas if r.tabla == "Tabla 8" and r.columnas]
+    assert ubic == ["Tabla 8 (§3), ALFA (2026-06-01)", "Tabla 8 (§3), ALFA (2026-12-01)", "Tabla 8 (§3), BETA (2026-08-01)"]
+
+
+def test_tabla_celda_unida_hereda_el_valor(reqs_tablas):
+    filas = [r for r in reqs_tablas if r.tabla == "Tabla 9" and r.columnas]
+    assert [r.columnas["Rol"] for r in filas] == ["Dirección", "Dirección"]
+    assert [r.ubicacion for r in filas] == ["Tabla 9 (§3), «A. Uno»", "Tabla 9 (§3), «B. Dos»"]
+
+
+@pytest.mark.parametrize("bruto, ef, esperado", [
+    ("INC-2027-\n009", False, "INC-2027-009"),
+    ("Descripció\nn del fallo", True, "Descripción del fallo"),
+    ("Tratamiento \ninmediato", True, "Tratamiento inmediato"),
+    ("de la\ninformación", False, "de la información"),  # sin espacio final (Chromium): salto normal
+])
+def test_texto_celda(bruto, ef, esperado):
+    assert ex.texto_celda(bruto, ef) == esperado
+
+
+@pytest.mark.parametrize("anterior, fila, esperado", [
+    (["Q-1", "texto", "Sí"], ["", "sigue", ""], True),
+    (["INC-2027-", "2027-01-01", "Alta"], ["009", "", ""], True),
+    (["Q-1", "a", "b", "c"], ["Q-2", "d", "e", "f"], False),
+])
+def test_es_resto_de_fila(anterior, fila, esperado):
+    assert ex.es_resto_de_fila(anterior, fila) is esperado
+
+
+def test_claves_categoria_usa_otra_columna_unica():
+    t = ex.TablaLogica(numero=1, pie="", seccion="4", pagina=1, cabecera=["Tipo", "Elemento"],
+                       filas=[["Entrada", "Solicitud «X»"], ["Entrada", "Plazos"], ["Salida", "Informe"]])
+    assert [u for _, u in ex.claves_de_fila(t)] == ["«Solicitud X»", "«Plazos»", "«Informe»"]
+
+
+def test_claves_codigo_repetido_se_desempata_con_otra_columna():
+    t = ex.TablaLogica(numero=1, pie="", seccion=None, pagina=1, cabecera=["ID", "Campo"],
+                       filas=[["MS-01", "firma"], ["MS-01", "origen"], ["MS-02", "firma"]])
+    assert [u for _, u in ex.claves_de_fila(t)] == ["MS-01 (firma)", "MS-01 (origen)", "MS-02 (firma)"]
+
+
+def _hay_layout() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pymupdf.layout") is not None
+
+
+@pytest.mark.skipif(not _hay_layout(), reason="Las tablas sin bordes necesitan pymupdf_layout")
+def test_tabla_sin_bordes_filas_por_separacion(tmp_path):
+    """Sin bordes (como LibreOffice): celdas de varios renglones a interlineado normal, filas separadas por relleno."""
+    doc = pymupdf.open()
+    p = doc.new_page(width=612, height=792)
+    _Escritor._html(p, 72, 60, "<b>1. Datos</b>", 14)
+    _Escritor._html(p, 72, 90, "<b>Tabla 1. Equipos de la sala.</b>", 12)
+    y = 120.0
+    filas = [("Código", ["Descripción"], "Estado"), ("ZK-01", ["Servidor de", "copias de", "seguridad"], "Activo"),
+             ("ZK-02", ["Cortafuegos"], "Baja"), ("ZK-03", ["Consola de", "operación"], "Activo")]
+    for cod, desc, est in filas:
+        for k, linea in enumerate(desc):
+            _Escritor._html(p, 150, y + 14 * k, linea, 12)
+        _Escritor._html(p, 78, y, cod, 12)
+        _Escritor._html(p, 300, y, est, 12)
+        y += 14 * len(desc) + 4  # relleno de celda entre filas
+    p.draw_line((72, 136), (540, 136))  # LibreOffice solo dibuja la línea bajo la cabecera
+    ruta = tmp_path / "Doc_902_TST-SB_x.pdf"
+    doc.save(ruta)
+    filas_req = [r for r in ex.extraer([ruta]) if r.columnas]
+    assert [r.columnas.get("Descripción") for r in filas_req] == \
+        ["Servidor de copias de seguridad", "Cortafuegos", "Consola de operación"]
+    assert [r.ubicacion for r in filas_req] == ["Tabla 1 (§1), ZK-01", "Tabla 1 (§1), ZK-02", "Tabla 1 (§1), ZK-03"]
+
+
 def test_quitar_cabeceras_y_pies():
     def L(p, y, t):
         return ex.Linea(pagina=p, y0=y, y1=y + 6, x0=40, texto=t, tam=6, negrita=False)
