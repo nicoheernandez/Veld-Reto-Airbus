@@ -433,6 +433,21 @@ def plazo_registro(
 def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
     """Número + unidad de tiempo en prosa (p. ej. "se rotarán cada 12 meses") frente al `Parametro`
     de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
+
+    **Desactivada en `aplicar()`** (medido sobre la extracción real del corpus, `--sin-nucleo`:
+    11 aciertos frente a 16 falsos positivos — más FP que aciertos). Dos causas, no una:
+    - `_mejor_parametro` empareja por vocabulario de la frase entera, pero una frase de prosa no
+      tiene una columna de "Severidad" u otro contexto estructurado con el que desambiguar entre
+      parámetros del mismo concepto general (p. ej. "conservación" de registros ISMS por 5 años
+      empareja con la periodicidad de revisión de riesgos, 12 meses: ambos son "al menos X tiempo"
+      pero conceptos distintos; "respuesta a incidentes" por severidad empareja con el plazo de
+      alta de cuenta solo por compartir la palabra "horas").
+    - Cuando la frase trae varios plazos a la vez por severidad en la misma oración (p. ej. "5
+      días si es crítica, 21 si es alta y 60 si es media"), el bucle sobre cada número compara
+      TODOS contra el mismo `Parametro` mejor emparejado para la frase entera, no el de su propia
+      severidad: genera comparaciones cruzadas que no corresponden.
+    Se deja el código y sus tests (siguen en verde) para poder retomarla si se encuentra una forma
+    de desambiguar por severidad en prosa sin adivinar por documento.
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
@@ -934,8 +949,9 @@ def aplicar(
     out += cruce_personal_cuentas(requisitos, parametros)
     out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
     out += cruce_acceso_formacion(requisitos, parametros, documentos)
+    # valor_prosa_vs_estandar: desactivada, ver su docstring (mide 11 aciertos / 16 FP en el
+    # corpus real). Se deja fuera de aplicar() pero se puede llamar directamente.
     if parametros:
-        out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
     return out
 

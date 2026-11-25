@@ -256,15 +256,25 @@ def test_las_reglas_nuevas_citan_texto_real():
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
     """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
 
-    nunca `nodo`. Con parámetros y documentos, deben verse hallazgos de plazo_registro,
-    valor_prosa_vs_estandar y cruce_personal_cuentas, no solo de las 5 reglas de base.
+    nunca `nodo`. Con parámetros y documentos, deben verse hallazgos de plazo_registro y
+    cruce_personal_cuentas, no solo de las 5 reglas de base.
     """
     parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA, PARAM_ROTACION, PARAM_REVOCACION]
     hs = reglas.aplicar(REGISTROS, parametros, DOCS_REGISTROS)
     reglas_vistas = {h.traza[-1] for h in hs}
     assert "regla plazo" in reglas_vistas
-    assert "regla valor_prosa" in reglas_vistas
     assert "regla cruce_per_acc" in reglas_vistas
+
+
+def test_aplicar_no_ejecuta_valor_prosa_vs_estandar():
+    """Desactivada (ver su docstring): medida sobre el corpus real da más falsos positivos que
+
+    aciertos. Sigue entera y con tests (se puede llamar directamente), pero `aplicar()` no la
+    incluye.
+    """
+    parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA, PARAM_ROTACION, PARAM_REVOCACION]
+    hs = reglas.aplicar(REGISTROS, parametros, DOCS_REGISTROS)
+    assert "regla valor_prosa" not in {h.traza[-1] for h in hs}
 
 
 def test_aplicar_sin_parametros_sigue_ejecutando_el_cruce_de_personal():
