@@ -14,7 +14,7 @@ import streamlit as st
 
 from src.config import SALIDAS
 from src.esquemas import InformeAuditoria
-from src.informe import a_html
+from src.informe import a_html, indexar, requisitos_de
 
 st.set_page_config(page_title="Auditoría de cumplimiento · Part-IS", layout="wide")
 st.title("Auditoría de cumplimiento normativo")
@@ -25,7 +25,7 @@ if not ruta.exists():
     st.stop()
 
 informe = InformeAuditoria.model_validate_json(ruta.read_text(encoding="utf-8"))
-textos = {r.id: r.texto for r in informe.requisitos}
+indice = indexar(informe.requisitos)  # por (documento, id): los IDs se repiten entre documentos
 st.caption(f"Documento: {informe.documento} · SHA-256 {informe.sha256_documento[:16]}… · Normativa: {informe.normativa}")
 
 # Totales
@@ -65,7 +65,7 @@ st.subheader("Detalle y revisión")
 decisiones = {}
 for h in visibles:
     with st.expander(f"{h.id} · {', '.join(h.requisito_ids)} · {h.veredicto.value}"):
-        texto = " / ".join(textos.get(r, "") for r in h.requisito_ids)
+        texto = " / ".join(r.texto for r in requisitos_de(h, indice))
         if h.texto_resaltado and h.texto_resaltado in texto:
             texto = texto.replace(h.texto_resaltado, f":orange-background[{h.texto_resaltado}]")
         st.markdown(f"**Requisito:** {texto}")
