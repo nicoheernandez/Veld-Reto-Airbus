@@ -26,10 +26,41 @@ Lo numérico (plazos, fechas, P × I) NO va aquí: lo hace `reglas.py` con códi
 
 from __future__ import annotations
 
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Hallazgo, Veredicto
+from src.config import DATOS
+from src.esquemas import Clausula, Hallazgo, TipoClausula, Veredicto
 
 UMBRAL_CONFIANZA = 0.6
+RUTA_NORMATIVA = DATOS / "normativa.json"
+RE_PUNTO_ISIOR = re.compile(r"^IS\.I\.OR\.2\d\d$")
+
+
+# ---------------------------------------------------------------- Normativa
+
+
+@lru_cache
+def _normas_isior(ruta: str) -> tuple[Clausula, ...]:
+    datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    clausulas = [Clausula.model_validate(c) for c in datos]
+    normas = [c for c in clausulas if c.tipo == TipoClausula.NORMA and RE_PUNTO_ISIOR.match(c.id)]
+    return tuple(sorted(normas, key=lambda c: c.id))
+
+
+def normas_isior(ruta: str | Path = RUTA_NORMATIVA) -> list[Clausula]:
+    """Los puntos IS.I.OR.200-260 (tipo norma) de `datos/normativa.json`, ordenados por ID.
+
+    Es el marco con el que se juzga cada requisito: va entero en el prompt (unos 7 000 tokens).
+    Lo genera `python -m src.normativa.cargar datos/part-is.xml` (puesto 1).
+    """
+    ruta = Path(ruta)
+    if not ruta.exists():
+        raise FileNotFoundError(f"No está {ruta}: ejecuta `python -m src.normativa.cargar datos/part-is.xml`")
+    return list(_normas_isior(str(ruta.resolve())))
 
 
 def auditar(requisitos, demo: bool = False) -> list[Hallazgo]:
