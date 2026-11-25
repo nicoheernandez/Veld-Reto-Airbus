@@ -67,6 +67,8 @@ Para cada requisito del lote decide si su obligación CONTRADICE o DEBILITA lo q
 Reglas:
 - Un requisito más exigente que la norma o el estándar NO es defecto. Que un requisito no trate un tema tampoco: \
 juzga lo que dice, no lo que le falta.
+- Solo es defecto si el requisito PERMITE algo que la norma o el estándar prohíben, o DEJA DE EXIGIR algo que \
+exigen. Admitir una alternativa «equivalente» aprobada, remitir a otro documento o dar más detalle no lo es.
 - NO compares cifras con los valores de STD-SEC-001 (plazos, longitudes, periodos, versiones): eso lo calcula \
 el código. Sí señala una obligación que contradiga lo que el texto de la Part-IS exige expresamente.
 - NO señales la redacción como recomendación («se recomienda», «debería»), las referencias a otros IDs ni los \
@@ -74,8 +76,8 @@ IDs repetidos: lo revisa el código.
 - `ubicacion`: copia exactamente la ubicación del requisito tal como aparece en el lote.
 - `clausula`: un único punto IS.I.OR.2xx, el que fundamenta el defecto por su contenido (no por la cláusula \
 que declara el apartado). Guía: medidas de protección (control de accesos, autenticación, criptografía, red, \
-vulnerabilidades y parches, clasificación de la información, copias de seguridad) → IS.I.OR.210; identificación \
-y evaluación de riesgos → IS.I.OR.205; reporte interno → IS.I.OR.215; detección, respuesta y recuperación de \
+vulnerabilidades y parches, clasificación de la información, copias de seguridad) y tratamiento del riesgo, \
+incluida la aceptación del riesgo residual → IS.I.OR.210; identificación y evaluación de riesgos → IS.I.OR.205; reporte interno → IS.I.OR.215; detección, respuesta y recuperación de \
 incidentes → IS.I.OR.220; notificación a la autoridad → IS.I.OR.230; contratación de actividades a terceros → \
 IS.I.OR.235; personal, competencia y formación → IS.I.OR.240; conservación de registros → IS.I.OR.245; cambios \
 → IS.I.OR.255; mejora continua y hallazgos de auditoría → IS.I.OR.260; sistema de gestión y gobierno → IS.I.OR.200.
@@ -179,7 +181,8 @@ consumo: dict = {}  # uso de la última `auditar()`: llamadas, caché, tokens, s
 
 def _reiniciar_consumo() -> None:
     consumo.clear()
-    consumo.update(llamadas=0, cache=0, entrada=0, salida=0, razonamiento=0, segundos=0.0, errores=[])
+    consumo.update(llamadas=0, cache=0, entrada=0, entrada_cacheada=0, salida=0, razonamiento=0, segundos=0.0,
+                   errores=[])
 
 
 _reiniciar_consumo()
@@ -212,9 +215,11 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseMode
         raise ValueError(f"Respuesta sin objeto válido (refusal={msg.refusal!r})")
     u = resp.usage
     detalle = getattr(u, "completion_tokens_details", None)
+    entrada = getattr(u, "prompt_tokens_details", None)
     uso = {
         "entrada": u.prompt_tokens, "salida": u.completion_tokens,
         "razonamiento": getattr(detalle, "reasoning_tokens", 0) or 0,
+        "entrada_cacheada": getattr(entrada, "cached_tokens", 0) or 0,
         "segundos": round(time.perf_counter() - t0, 1),
     }
     return msg.parsed, uso
@@ -239,8 +244,8 @@ def _llamar_con_cache(mensajes: list[dict], esquema: type[BaseModel], cache: Pat
                 return None
             continue
         consumo["llamadas"] += 1
-        for k in ("entrada", "salida", "razonamiento", "segundos"):
-            consumo[k] += uso[k]
+        for k in ("entrada", "entrada_cacheada", "salida", "razonamiento", "segundos"):
+            consumo[k] += uso.get(k, 0)
         if ruta:
             ruta.parent.mkdir(parents=True, exist_ok=True)
             ruta.write_text(obj.model_dump_json(), encoding="utf-8")
@@ -339,6 +344,22 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
 # ---------------------------------------------------------------- Auditoría
 
 
+def un_defecto_por_requisito(hallazgos: list[Hallazgo]) -> list[Hallazgo]:
+    """Si dos hallazgos comparten requisito (p. ej. 'A' suelto y el par 'A ↔ B'), queda uno: el de más confianza
+    y, a igualdad, el par. Un mismo defecto en dos filas cuenta como falso positivo. Conserva el orden original."""
+    orden = sorted(enumerate(hallazgos), key=lambda x: (-x[1].confianza, -len(x[1].requisito_ids), x[0]))
+    usados: set[tuple[str | None, str]] = set()
+    elegidos = []
+    for n, h in orden:
+        ids = {(h.documento, i) for i in h.requisito_ids}
+        if ids & usados:
+            log.info("auditor: %s descartado, su requisito ya tiene otro defecto", h.ubicacion)
+            continue
+        usados |= ids
+        elegidos.append((n, h))
+    return [h for _, h in sorted(elegidos, key=lambda x: x[0])]
+
+
 def _lotes(requisitos: list[Requisito]) -> dict[str, list[list[Requisito]]]:
     por_doc: dict[str, list[Requisito]] = defaultdict(list)
     for r in requisitos:
@@ -387,7 +408,7 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
             clave = (doc, h.ubicacion)
             if clave not in mejores or h.confianza > mejores[clave].confianza:
                 mejores[clave] = h
-    hallazgos = list(mejores.values())
+    hallazgos = un_defecto_por_requisito(list(mejores.values()))
     for n, h in enumerate(hallazgos, 1):
         h.id = f"A-{n:03d}"
     log.info("auditor: %d hallazgos · %s", len(hallazgos), {k: v for k, v in consumo.items() if k != "errores"})

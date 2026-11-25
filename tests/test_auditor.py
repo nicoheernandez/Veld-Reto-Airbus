@@ -150,3 +150,17 @@ def test_cache_evita_repetir_la_llamada(llm, tmp_path):
     segundo = _auditar([_req(1)], cache=tmp_path)
     assert len(falso.llamadas) == 1 and auditor.consumo["cache"] == 1
     assert [h.ubicacion for h in primero] == [h.ubicacion for h in segundo]
+
+
+def test_un_defecto_por_requisito_el_par_absorbe_al_suelto(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002")},
+        pares=[_defecto("DEM-SEC-002 (§6.2) ↔ DEM-SEC-005 (§6.5)", tipo="Inconsistencia", cita_norma="otro")])
+    [h] = _auditar([_req(i) for i in range(1, 7)])
+    assert h.ubicacion == "DEM-SEC-002 (§6.2) ↔ DEM-SEC-005 (§6.5)"
+
+
+def test_un_defecto_por_requisito_gana_la_mayor_confianza(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.95)},
+        pares=[_defecto("DEM-SEC-002 ↔ DEM-SEC-005", tipo="Inconsistencia", confianza=0.7)])
+    [h] = _auditar([_req(i) for i in range(1, 7)])
+    assert h.ubicacion == "DEM-SEC-002 (§6.2)"
