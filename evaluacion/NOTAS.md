@@ -64,9 +64,10 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 - 25/11 · `src/agentes/figuras.py` con visión sustituible y caché; `inventario_figuras.py` y su tabla arriba.
 - 25/11 noche · Adaptado al `main` con red de seguridad por etapa: `medir` detecta etapas caídas en el log (el grafo sale con 0 aunque caiga una) y `evaluar` atribuye el origen solo con los hallazgos que salen en el CSV y el de más confianza, como el informe.
 - 25/11 noche · `figuras.py` adaptado al extractor de `issue-11` sin tocarlo: completa el requisito de figura del extractor (por documento y ubicación) en vez de duplicarlo, genera `figuras.json` en `<salida>/figuras/` con `extractor.exportar_figuras()` en cada ejecución y llama a la visión con 8 a la vez. Probado con el código real de `issue-11` en 3 PDF: 7 de 7 figuras completadas, 0 requisitos de más. Falta que el puesto 5 añada la etapa `figuras` al grafo, después del extractor.
+- 25/11 noche · **Cobertura real de la extracción** (main 0da0181, OCR apagado, 75 PDF en 97 s, 8086 requisitos, 59 figuras): **146/171 = 85,4 % sin núcleo** (techo del recall). prosa 35/35 · cruzado 47/47 · figura 7/7 · tabla 57/82. Las 25 que faltan son todas de 3 escaneados sin OCR (SUP-SEC-HAL 10, SUP-SEC-AER 8, AUD-2026-01 7); el resto de familias, 100 %. `cobertura_extraccion` y `diagnostico_extraccion` (puesto 1) dan exactamente lo mismo: se mantienen los dos de momento. Con recall 0,251 y techo 0,854, lo que falta es detección (auditor y reglas), no extracción, salvo el OCR.
+- 25/11 noche · 301 pares (documento, id) repetidos en la extracción (224 prosa + fila de matriz de la misma ID). En la clave no hay dos defectos con el mismo ID específico en un documento, así que no cuesta aciertos; solo afecta a qué texto sale como evidencia en el informe.
 
 ## Pendiente
-- Medir la cobertura real en cuanto el puesto 1 genere `salidas/extraccion/requisitos.json`.
 - Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
 - Pedir al puesto 5 una columna `origen` en el CSV (columna extra, el puntuador la ignora) para no depender de `hallazgos.json`.
 
