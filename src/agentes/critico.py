@@ -56,7 +56,7 @@ def nodo(estado: dict) -> dict:
         if h.origen == "auditor" and h.confianza < UMBRAL_CONFIANZA and h.rondas_reflexion < MAX_RONDAS
         and h.veredicto != Veredicto.REVISAR
     ]
-    if dudosos:
+    if dudosos and estado.get("rondas_critico", 0) < MAX_RONDAS:
         argumentos = {h.id: "confianza baja: justifica con la cláusula exacta o pasa a Requiere revisión" for h in dudosos}
         return {"reevaluar": [h.id for h in dudosos], "argumentos_critico": argumentos, "critica_hecha": True}
     ya = {h.id for h in hallazgos}

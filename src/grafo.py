@@ -3,16 +3,18 @@
 Supervisor → Extractor → Auditor (LLM) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
 (reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
-El supervisor es determinista: mira el estado y decide el siguiente paso.
+El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
+o cero hallazgos es un resultado válido y llega al informe (CSV vacío).
 Uso: `python -m src.grafo --demo` (datos de fixtures/, aprueba todo automáticamente).
 """
 
 from __future__ import annotations
 
 import argparse
+import operator
 import uuid
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -20,36 +22,49 @@ from langgraph.types import Command, interrupt
 
 from src.agentes import auditor, critico, extractor, reglas, trazabilidad
 from src.config import PARTE_POR_DEFECTO
-from src.esquemas import Clausula, Hallazgo, Requisito
+from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito
 from src.informe import generar
+
+
+def _sumar(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:
+    """Une `tiempos`: una etapa puede correr varias veces (bucle crítico ⇄ auditor)."""
+    return {k: a.get(k, 0.0) + b.get(k, 0.0) for k in {**a, **b}}
 
 
 class Estado(TypedDict, total=False):
     # Configuración
     demo: bool
+    modo_lote: bool  # ejecución desatendida
     auto_aprobar: bool
     documento: str | None  # un documento (compatibilidad)
-    documentos: list[str]  # los 5 documentos del reto se auditan juntos (cruce entre documentos)
+    documentos: list[str]  # rutas de los PDF: se auditan juntos (cruce entre documentos)
     parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
     # Datos
     requisitos: list[Requisito]
+    documentos_info: list[Documento]  # cabecera de cada documento (código, versión, fecha de corte, familia)
+    parametros: list[Parametro]  # valores de STD-SEC-001
     clausulas: list[Clausula]
     hallazgos: list[Hallazgo]
     clausulas_sin_cubrir: list[str]
-    # Control del flujo
+    # Control del flujo: una bandera por etapa
     siguiente: str
-    reevaluar: list[str]
-    argumentos_critico: dict[str, str]
+    extraccion_hecha: bool
     auditor_hecho: bool
     reglas_hechas: bool
     trazabilidad_hecha: bool
     critica_hecha: bool
     revision_hecha: bool
     informe: dict[str, Any]
+    reevaluar: list[str]
+    argumentos_critico: dict[str, str]
+    rondas_critico: int  # vueltas crítico → auditor ya dadas (tope: critico.MAX_RONDAS)
+    # Registro de la ejecución (cada nodo devuelve solo lo nuevo y LangGraph lo acumula)
+    errores: Annotated[list[str], operator.add]
+    tiempos: Annotated[dict[str, float], _sumar]
 
 
 def supervisor(estado: Estado) -> dict:
-    if not estado.get("requisitos"):
+    if not estado.get("extraccion_hecha"):
         paso = "extractor"
     elif not estado.get("auditor_hecho") or estado.get("reevaluar"):
         paso = "auditor"
@@ -61,11 +76,35 @@ def supervisor(estado: Estado) -> dict:
         paso = "critico"
     elif not estado.get("revision_hecha"):
         paso = "revision_humana"
-    elif not estado.get("informe"):
+    elif estado.get("informe") is None:
         paso = "informe"
     else:
         paso = END
     return {"siguiente": paso}
+
+
+# ---------------------------------------------------------------- Envoltorios de los agentes
+# El grafo llama al `nodo` de cada agente y añade aquí lo suyo, sin tocar los archivos de sus dueños.
+
+
+def paso_extractor(estado: Estado) -> dict:
+    return {"requisitos": [], **extractor.nodo(estado), "extraccion_hecha": True}
+
+
+def paso_auditor(estado: Estado) -> dict:
+    """Auditor. En las reevaluaciones cuenta las rondas: el bucle con el crítico termina siempre."""
+    pendientes = set(estado.get("reevaluar") or [])
+    rondas = {h.id: h.rondas_reflexion for h in estado.get("hallazgos", [])}
+    res = {**auditor.nodo(estado), "auditor_hecho": True}
+    if pendientes:
+        hallazgos = []
+        for h in res["hallazgos"]:
+            if h.id in pendientes and h.rondas_reflexion <= rondas[h.id]:
+                h = h.model_copy(update={"rondas_reflexion": rondas[h.id] + 1})
+            hallazgos.append(h)
+        res.update(hallazgos=hallazgos, reevaluar=[], trazabilidad_hecha=False, critica_hecha=False,
+                   rondas_critico=estado.get("rondas_critico", 0) + 1)
+    return res
 
 
 def revision_humana(estado: Estado) -> dict:
@@ -93,8 +132,8 @@ def informe(estado: Estado) -> dict:
 def construir():
     g = StateGraph(Estado)
     g.add_node("supervisor", supervisor)
-    g.add_node("extractor", extractor.nodo)
-    g.add_node("auditor", auditor.nodo)
+    g.add_node("extractor", paso_extractor)
+    g.add_node("auditor", paso_auditor)
     g.add_node("reglas", reglas.nodo)
     g.add_node("trazabilidad", trazabilidad.nodo)
     g.add_node("critico", critico.nodo)
