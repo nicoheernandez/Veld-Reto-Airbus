@@ -42,6 +42,7 @@ from src.informe import carpeta_salida, generar, rescatar, validar_csv
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
 SIN_FIGURAS = "figuras desactivadas por opción"
+NO_LEGIBLE = "NO LEGIBLE"  # en un aviso del extractor: falta el estándar corporativo o la lista maestra
 log = logging.getLogger("auditoria")
 
 
@@ -191,8 +192,12 @@ def paso_extractor(estado: Estado) -> dict:
         except Exception as e:  # noqa: BLE001 - sin ellos se pierden reglas, no la auditoría
             res[clave] = []
             errores.append(f"extractor.{nombre}: {type(e).__name__}: {e}")
-    avisos = descartar_ajenos(res, rutas)
-    return {**res, "errores": [*res.get("errores", []), *errores], "avisos": [*res.get("avisos", []), *avisos]}
+    if rutas and not estado.get("demo") and not res["requisitos"] and not res["documentos_info"]:
+        # el extractor no falla por un PDF dañado: si no se ha podido leer ninguno, devuelve vacío
+        res.update(_sin_extractor(estado, ValueError("no se ha podido leer ningún PDF")), ilegibles=list(rutas))
+    avisos = [*res.get("avisos", []), *descartar_ajenos(res, rutas)]
+    graves = [a for a in avisos if NO_LEGIBLE in a]  # sin el estándar o la lista se pierden reglas: no basta un aviso
+    return {**res, "errores": [*res.get("errores", []), *errores, *graves], "avisos": [a for a in avisos if a not in graves]}
 
 
 def descartar_ajenos(res: dict, rutas: list[str]) -> list[str]:

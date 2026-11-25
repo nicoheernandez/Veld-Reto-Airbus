@@ -612,6 +612,40 @@ def test_si_no_se_puede_leer_ninguno_es_error_grave(salida, normativa, corpus, m
     assert "El extractor ha fallado" in capsys.readouterr().err and ubicaciones(salida) == set()
 
 
+def test_si_el_extractor_devuelve_vacio_porque_no_lee_ninguno_es_error_grave(salida, normativa, corpus, monkeypatch, capsys):
+    aviso = "enunciado.pdf: no se puede leer, no se audita (PDF sin páginas)"
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [], "avisos": [aviso]})  # no lanza
+    monkeypatch.setattr(extractor, "documentos", lambda rutas: [])
+    monkeypatch.setattr(extractor, "parametros", lambda rutas: [])
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no hay nada que auditar")))
+    assert grafo.main([str(corpus)]) == 1
+    texto = capsys.readouterr()
+    assert "no se ha podido leer ningún PDF" in texto.err and aviso in texto.out  # y por qué, PDF a PDF
+    assert ubicaciones(salida) == set()
+    fichas = json.loads((salida / "documentos_info.json").read_text(encoding="utf-8"))
+    assert {d["codigo"] for d in fichas} == {"SRS-SEC-DEMO", "enunciado"}  # salen «sin auditar»
+
+
+@pytest.mark.parametrize("ficha", [[], [Documento(codigo="SUP-SEC-HAL", ruta="SUP-SEC-HAL.pdf")]])
+def test_sin_requisitos_no_es_grave_si_algun_pdf_se_ha_leido(salida, normativa, corpus, monkeypatch, ficha):
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [], "documentos_info": ficha, "parametros": [PARAM]})
+    monkeypatch.setattr(extractor, "documentos", lambda rutas: [])
+    assert grafo.main([str(corpus)]) == (0 if ficha else 1)  # un escaneado sin OCR se ha leído, aunque no dé requisitos
+
+
+@pytest.mark.parametrize("que", ["ESTÁNDAR CORPORATIVO NO LEGIBLE: puede ser std.pdf", "LISTA MAESTRA NO LEGIBLE: puede ser lista.pdf"])
+def test_sin_estandar_o_lista_maestra_es_un_error_no_grave(salida, normativa, corpus, monkeypatch, capsys, que):
+    otro = "DOC: página 3: tablas no legibles (…)"  # una página mala sigue siendo un aviso
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [RECOMENDACION], "documentos_info": [DOC],
+                                                           "parametros": [PARAM], "avisos": [otro, que]})
+    monkeypatch.setattr(auditor, "nodo", lambda estado: {"hallazgos": []})
+    assert grafo.main([str(corpus)]) == 0  # la auditoría vale, pero se ve en el resumen
+    texto = capsys.readouterr().out
+    assert f"Errores (1):\n  {que}" in texto and f"  {otro}" in texto and texto.count(que) == 1
+    assert f"ERROR {que}" in (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+
+
 def test_con_todos_los_pdf_bien_el_extractor_se_llama_una_vez(monkeypatch):
     pedidos = []
     monkeypatch.setattr(extractor, "nodo", lambda estado: pedidos.append(1) or {"requisitos": [REQ], "avisos": []})

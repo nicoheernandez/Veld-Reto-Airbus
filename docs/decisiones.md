@@ -37,3 +37,6 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 noche · Extractor: `Parametro.clave` se genera del nombre del parámetro en el estándar ('revocacion_tras_baja_o_cambio_de_funcion'), sin lista fija; LISTA-DOC se cruza por código y versión (admite sufijo '-Vn') · generaliza a otro corpus.
 - 25/11 noche · Si el extractor falla con todos los PDF, el grafo los prueba uno a uno, se salta los que fallen (aviso) y repite con el resto junto · un PDF dañado no puede dejar el CSV vacío, y la versión en vigor y las referencias cruzan documentos.
 - 25/11 noche · `streamlit>=1.57` · el panel usa selección de filas, `st.pills` y pestañas con estado.
+- 26/11 · Etapa `figuras` (auditor → figuras → reglas → trazabilidad): la figura completada sustituye a la del extractor por (documento, id) y lo demás solo se suma · en los 75 PDF hay 301 claves repetidas, y son justo las que buscan las reglas: no se puede quitar duplicados sobre toda la lista.
+- 26/11 · «Solo reglas» se mide con `--sin-auditor --sin-figuras` · la visión es otra etapa con modelo.
+- 26/11 · Si no se puede leer ningún PDF, error grave y código 1; un aviso «NO LEGIBLE» del estándar o de la lista maestra pasa a errores · el extractor ya no lanza por un PDF dañado y un CSV vacío con código 0 parecería una entrega buena.
