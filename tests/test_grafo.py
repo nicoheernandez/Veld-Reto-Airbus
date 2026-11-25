@@ -253,7 +253,7 @@ def test_las_reglas_reciben_parametros_documentos_y_una_lista_de_hallazgos(monke
     visto = {}
     monkeypatch.setattr(reglas, "nodo", lambda estado: visto.update(estado) or {"hallazgos": estado["hallazgos"]})
     res = grafo.paso_reglas({"parametros": [PARAM], "documentos_info": [DOC]})  # sin hallazgos: el auditor ha fallado
-    assert (visto["parametros"], visto["documentos_info"], visto["documentos_obj"]) == ([PARAM], [DOC], [DOC])
+    assert (visto["parametros"], visto["documentos_info"]) == ([PARAM], [DOC])
     assert (visto["requisitos"], visto["hallazgos"], res["hallazgos"]) == ([], [], [])
 
 

@@ -169,8 +169,7 @@ def descartar_ajenos(res: dict, rutas: list[str]) -> list[str]:
 
 
 def paso_reglas(estado: Estado) -> dict:
-    entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", []),
-               "documentos_obj": estado.get("documentos_info", [])}  # nombre que usa la rama issue-13 (puesto 3)
+    entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", [])}
     res = reglas.nodo(entrada)
     return {**res, "hallazgos": ids_unicos(res.get("hallazgos", entrada["hallazgos"])), "reglas_hechas": True}
 
