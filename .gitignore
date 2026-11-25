@@ -25,3 +25,19 @@ CLAUDE.local.md
 
 # Evaluación: registro local de cada ejecución
 evaluacion/registro.jsonl
+
+# Reglas de la organizacion
+**/*.pdf
+**/*.xlxs
+**/*.xlsx
+**/*.csv
+**/*.xls
+**/*.ods
+**/*.parquet
+**/*.avro
+**/*.log
+**/*.csv.gz
+**/*.json.gz
+**/*.tar.gz
+**/*.zip
+**/*.test
