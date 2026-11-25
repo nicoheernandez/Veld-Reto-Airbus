@@ -246,8 +246,11 @@ def generar(estado: dict) -> dict:
     (carpeta / "hallazgos.json").write_text(
         json.dumps([h.model_dump(mode="json") for h in inf.hallazgos], indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    (carpeta / DOCUMENTOS).write_bytes(_LISTA_DOCUMENTOS.dump_json(estado.get("documentos_info") or [], indent=2))
-    ruta_html.write_text(a_html(inf, estado.get("documentos_info") or []), encoding="utf-8", errors="replace")
+    # De un PDF dañado solo se sabe el nombre del archivo: con él sale «sin auditar»
+    fichas = [*(estado.get("documentos_info") or []),
+              *(Documento(codigo=Path(r).stem, ruta=r) for r in estado.get("ilegibles", []))]
+    (carpeta / DOCUMENTOS).write_bytes(_LISTA_DOCUMENTOS.dump_json(fichas, indent=2))
+    ruta_html.write_text(a_html(inf, fichas), encoding="utf-8", errors="replace")
     return {**salida, "json": str(ruta_json), "html": str(ruta_html)}
 
 

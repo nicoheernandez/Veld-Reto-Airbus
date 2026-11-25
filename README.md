@@ -101,6 +101,7 @@ Qué sale en el CSV: solo los «No cumple» que no estén rechazados. Un «Requi
 - **Los requisitos se identifican por (documento, ID).** Con 75 documentos, «§3» o «Tabla 1» se repiten.
 - **Lo que no se ha podido leer se dice.** Un documento sin requisitos sale «sin auditar» en el panel y en el informe; callarlo parecería que cumple.
 - **Un PDF ajeno no se audita:** lo que llega sin código de documento se descarta con un aviso.
+- **Un PDF dañado no para la auditoría:** se salta con un aviso y sale «sin auditar».
 
 El resto, con su motivo, en `docs/decisiones.md`.
 

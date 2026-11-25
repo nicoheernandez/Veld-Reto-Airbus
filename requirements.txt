@@ -13,7 +13,7 @@ pymupdf==2.1
 lxml>=5.0
 
 # Panel e informe
-streamlit>=1.38
+streamlit>=1.57
 pandas>=2.2
 jinja2>=3.1
 openpyxl>=3.1
