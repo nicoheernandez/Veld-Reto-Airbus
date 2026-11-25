@@ -325,3 +325,73 @@ def test_cruce_personal_cuentas_revocada_a_tiempo_no_es_defecto():
 def test_cruce_personal_cuentas_sin_registro_de_personal_no_hace_nada():
     solo_cuentas = [r for r in REGISTROS if r.documento != "REG-PER-2026"]
     assert reglas.cruce_personal_cuentas(solo_cuentas, [PARAM_REVOCACION]) == []
+
+
+def test_cruce_vul_excepcion_inexistente():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-034")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert h.clausula == "IS.I.OR.210"
+    assert "EXC-989" in h.justificacion
+
+
+def test_cruce_vul_excepcion_de_otro_sistema():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-204")
+    assert h.tipo == "No cumple"
+    assert h.documentos == ["REG-EXC-2026"]
+    assert "SUS" in h.justificacion and "TLM" in h.justificacion
+
+
+def test_cruce_vul_excepcion_vencida_antes_de_corte():
+    """EXC-042 venció el 2026-09-10, antes de la fecha de corte de REG-VUL-2026 (2026-09-30):
+
+    sin `documentos` no hay fecha de corte con la que comparar y no se puede afirmar nada.
+    """
+    sin_corte = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    assert "Tabla 1, VUL-2026-114" not in {h.ubicacion for h in sin_corte}
+
+    con_corte = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in con_corte if x.ubicacion == "Tabla 1, VUL-2026-114")
+    assert h.tipo == "No cumple"
+    assert "2026-09-10" in h.justificacion
+
+
+def test_cruce_vul_excepcion_vigente_y_del_mismo_sistema_no_es_defecto():
+    """VUL-2026-020 (fixture previo) cita EXC-024: mismo sistema (SLM) y vigente más allá de la
+
+    fecha de corte (2026-11-08 > 2026-09-30) — no hay nada que reportar.
+    """
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    assert "Tabla 1, VUL-2026-020" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_vul_cambio_inexistente():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-087")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "RFC-2026-982" in h.justificacion
+
+
+def test_cruce_vul_cambio_con_fecha_de_implantacion_distinta():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-067")
+    assert h.tipo == "Inconsistencia"
+    assert h.documentos == ["REG-CAM-2026"]
+    assert "2026-03-03" in h.justificacion and "2026-03-28" in h.justificacion
+
+
+def test_cruce_vul_cambio_con_fecha_coincidente_no_es_defecto():
+    """VUL-2026-001 (fixture previo) cita RFC-2026-001, cuya implantación (2026-01-07) coincide
+
+    con la corrección declarada — no hay nada que reportar.
+    """
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    assert "Tabla 1, VUL-2026-001" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_vul_cita_texto_real():
+    for h in reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+

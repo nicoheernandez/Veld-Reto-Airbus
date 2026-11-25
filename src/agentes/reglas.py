@@ -23,10 +23,14 @@ Hechas (con tests):
   que ambas comparten (nunca por nombre de documento): cuenta activa de alguien que causó baja o
   cambio de función, cuenta revocada más tarde del plazo de STD-SEC-001, o cuenta de alguien que
   no figura en el registro de personal.
+- `cruce_vulnerabilidad_excepcion_cambio` (fase B): une por el ID que cita la propia fila en sus
+  columnas "Excepción"/"Cambio" (buscado en cualquier tabla del lote con columna "ID", nunca por
+  nombre de documento): excepción inexistente, para otro sistema o vencida a fecha de corte;
+  cambio inexistente o con otra fecha de implantación que la que declara la corrección.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR, REG-VUL ↔ REG-EXC / REG-CAM;
-resúmenes que no cuadran con la tabla de detalle; fechas imposibles (corrección antes de
-detección); versiones de referencias frente a LISTA-DOC.
+Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR (acceso antes de formación,
+formación caducada con cuenta activa); resúmenes que no cuadran con la tabla de detalle; fechas
+imposibles (corrección antes de detección); versiones de referencias frente a LISTA-DOC.
 """
 
 from __future__ import annotations
@@ -470,6 +474,42 @@ def _col_por_palabras(r: Requisito, palabras: set[str]) -> tuple[str, str] | Non
     return None
 
 
+def _col_por_palabras_exactas(r: Requisito, palabras: set[str]) -> tuple[str, str] | None:
+    """Como `_col_por_palabras`, pero exige que la cabecera sea SOLO esas palabras (ningún extra).
+
+    Hace falta para columnas cortas como "Cambio": por solapamiento simple, "Baja o cambio de
+    función" (de REG-PER-2026) también contiene la palabra "cambio" y empareja por error con la
+    columna de REG-VUL-2026 que cita un RFC — son conceptos distintos que comparten una palabra.
+    """
+    for k, v in r.columnas.items():
+        if _tokens(k) == palabras:
+            return k, v
+    return None
+
+
+def _valor_columna_id(r: Requisito) -> str | None:
+    """El valor de una columna literalmente llamada "ID": `_tokens` descarta "id" por tener solo
+
+    2 letras (demasiado corto para contar como palabra de vocabulario en otros sitios), así que
+    aquí se compara la cabecera a mano en vez de reusar `_col_por_palabras`.
+    """
+    for k, v in r.columnas.items():
+        if _sin_acentos(k.strip().lower()) == "id" and v:
+            return v.strip()
+    return None
+
+
+def _codigo_citado(valor: str | None) -> str | None:
+    """El valor de una celda que cita un identificador (p. ej. 'EXC-042', 'RFC-2026-089'), o None
+
+    si la celda está vacía, es un guion o dice "No aplica"/"No" — no es una cita, es "no aplica".
+    """
+    if not valor:
+        return None
+    compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.strip().lower()))
+    return None if compacto in {"", "no", "noaplica", "na"} else valor.strip()
+
+
 def _hallazgo_cruzado(n: int, r: Requisito, otros: list[Requisito], tipo: TipoHallazgo, clausula: str,
                        justificacion: str, literal: str, regla: str) -> Hallazgo:
     return Hallazgo(
@@ -567,6 +607,97 @@ def cruce_personal_cuentas(requisitos: list[Requisito], parametros: list[Paramet
     return out
 
 
+_SISTEMA_PALABRAS = {"sistema"}
+_VIGENCIA_PALABRAS = {"vigente"}
+_IMPLANTACION_PALABRAS = {"implantacion"}
+_CAMBIO_COL_PALABRAS = {"cambio"}
+_CORRECCION_COL_PALABRAS = {"correccion"}
+
+
+def cruce_vulnerabilidad_excepcion_cambio(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """REG-VUL ↔ REG-EXC / REG-CAM, uniendo por el identificador que la propia fila de
+
+    vulnerabilidad cita en sus columnas "Excepción" y "Cambio" — nunca por nombre de documento: el
+    identificador citado se busca en CUALQUIER fila de tabla del lote que tenga una columna "ID", y
+    se reconoce como registro de excepción si además tiene "Vigente hasta", o de cambio si tiene
+    "Implantación". Cuatro defectos:
+    - se cita una excepción que no existe en el registro de excepciones (Trazabilidad incorrecta);
+    - la excepción existe pero está concedida para otro sistema (No cumple);
+    - la excepción existe y es del sistema correcto, pero venció antes de la fecha de corte del
+      propio registro de vulnerabilidades (No cumple; sin `documentos` no se puede comprobar esto);
+    - se atribuye la corrección a un cambio que no existe (Trazabilidad incorrecta), o que existe
+      pero registra una fecha de implantación distinta de la que declara la vulnerabilidad
+      (Inconsistencia).
+    """
+    tabla = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    por_id = {_valor_columna_id(r): r for r in tabla if _valor_columna_id(r)}
+    docs = {d.codigo: d for d in (documentos or [])}
+
+    out: list[Hallazgo] = []
+    for r in tabla:
+        sistema = _col_por_palabras(r, _SISTEMA_PALABRAS)
+
+        excepcion = _col_por_palabras(r, _EXCEPCION_PALABRAS)
+        codigo_exc = _codigo_citado(excepcion[1]) if excepcion else None
+        if codigo_exc:
+            r_exc = por_id.get(codigo_exc)
+            if r_exc is None or not _col_por_palabras(r_exc, _VIGENCIA_PALABRAS):
+                out.append(_hallazgo_cruzado(
+                    len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, "IS.I.OR.210",
+                    f"Se cita la excepción {codigo_exc}, que no existe en el registro de excepciones.",
+                    f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                ))
+            else:
+                sistema_exc = _col_por_palabras(r_exc, _SISTEMA_PALABRAS)
+                if sistema and sistema_exc and sistema[1].strip().upper() != sistema_exc[1].strip().upper():
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r, [r_exc], TipoHallazgo.NO_CUMPLE, "IS.I.OR.210",
+                        f"La excepción {codigo_exc} está concedida para el sistema {sistema_exc[1].strip()}, "
+                        f"no para {sistema[1].strip()}.",
+                        f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                    ))
+                else:
+                    vigente = _col_por_palabras(r_exc, _VIGENCIA_PALABRAS)
+                    fecha_vigencia = _fecha(vigente[1]) if vigente else None
+                    doc = docs.get(r.documento)
+                    corte = _fecha(doc.fecha) if doc else None
+                    if fecha_vigencia and corte and fecha_vigencia < corte:
+                        out.append(_hallazgo_cruzado(
+                            len(out) + 1, r, [r_exc], TipoHallazgo.NO_CUMPLE, "IS.I.OR.210",
+                            f"La excepción {codigo_exc} venció el {vigente[1].strip()}, antes de la fecha "
+                            f"de corte del registro ({doc.fecha}).",
+                            f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                        ))
+
+        cambio = _col_por_palabras_exactas(r, _CAMBIO_COL_PALABRAS)
+        codigo_cam = _codigo_citado(cambio[1]) if cambio else None
+        if codigo_cam:
+            r_cam = por_id.get(codigo_cam)
+            if r_cam is None or not _col_por_palabras(r_cam, _IMPLANTACION_PALABRAS):
+                out.append(_hallazgo_cruzado(
+                    len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, "IS.I.OR.210",
+                    f"La corrección se atribuye al cambio {codigo_cam}, que no existe en el registro de cambios.",
+                    f"{cambio[0]}: {codigo_cam}", "cruce_vul_cam",
+                ))
+            else:
+                correccion = _col_por_palabras(r, _CORRECCION_COL_PALABRAS)
+                implantacion = _col_por_palabras(r_cam, _IMPLANTACION_PALABRAS)
+                fecha_correccion = _fecha(correccion[1]) if correccion else None
+                fecha_implantacion = _fecha(implantacion[1]) if implantacion else None
+                if fecha_correccion and fecha_implantacion and fecha_correccion != fecha_implantacion:
+                    dias = (fecha_implantacion - fecha_correccion).days
+                    cuando = f"{abs(dias)} días {'después' if dias > 0 else 'antes'}"
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r, [r_cam], TipoHallazgo.INCONSISTENCIA, "IS.I.OR.210",
+                        f"El registro declara la corrección el {correccion[1].strip()} mediante {codigo_cam}, "
+                        f"pero el registro de cambios fecha su implantación el {implantacion[1].strip()} ({cuando}).",
+                        f"{correccion[0]}: {correccion[1].strip()}", "cruce_vul_cam",
+                    ))
+    return out
+
+
 REGLAS = [recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente]
 
 
@@ -577,6 +708,7 @@ def aplicar(
 ) -> list[Hallazgo]:
     out = [h for regla in REGLAS for h in regla(requisitos)]
     out += cruce_personal_cuentas(requisitos, parametros)
+    out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
