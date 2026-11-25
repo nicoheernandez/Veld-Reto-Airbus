@@ -5,8 +5,9 @@ Supervisor → Extractor → Auditor (LLM) → Reglas (código) → Trazabilidad
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
 o cero hallazgos es un resultado válido y llega al informe (CSV vacío).
-Uso: `python -m src.grafo --demo` (datos de fixtures/). La CLI va en modo lote: no espera a nadie ni
-da nada por aprobado; `--revisar` activa la pausa para el humano.
+Uso: `python -m src.grafo datos/corpus [--salida DIR] [--revisar]` o `python -m src.grafo --demo`
+(datos de fixtures/). La CLI va en modo lote: no espera a nadie ni da nada por aprobado; `--revisar`
+activa la pausa para el humano. Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ from __future__ import annotations
 import argparse
 import logging
 import operator
+import os
 import sys
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
@@ -31,7 +34,7 @@ from pydantic import TypeAdapter, ValidationError
 from src import esquemas
 from src.agentes import auditor, critico, extractor, reglas, trazabilidad
 from src.agentes.comun import cargar_fixture
-from src.config import DATOS, PARTE_POR_DEFECTO
+from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
 from src.informe import carpeta_salida, generar, rescatar, validar_csv
 
@@ -52,6 +55,7 @@ class Estado(TypedDict, total=False):
     documento: str | None  # un documento (compatibilidad)
     documentos: list[str]  # rutas de los PDF: se auditan juntos (cruce entre documentos)
     parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
+    salida: str  # carpeta de salida; por defecto salidas/
     # Datos
     requisitos: list[Requisito]
     documentos_info: list[Documento]  # cabecera de cada documento (código, versión, fecha de corte, familia)
@@ -74,6 +78,7 @@ class Estado(TypedDict, total=False):
     # Registro de la ejecución (cada nodo devuelve solo lo nuevo y LangGraph lo acumula)
     error_grave: str  # no hay auditoría que valga: la CLI sale con 1 aunque el CSV sea válido
     errores: Annotated[list[str], operator.add]
+    avisos: Annotated[list[str], operator.add]  # no son fallos: p. ej. un PDF ajeno que no se audita
     tiempos: Annotated[dict[str, float], _sumar]
 
 
@@ -138,7 +143,29 @@ def paso_extractor(estado: Estado) -> dict:
         except Exception as e:  # noqa: BLE001 - sin ellos se pierden reglas, no la auditoría
             res[clave] = []
             errores.append(f"extractor.{nombre}: {type(e).__name__}: {e}")
-    return {**res, "errores": [*res.get("errores", []), *errores]}
+    avisos = descartar_ajenos(res, rutas)
+    return {**res, "errores": [*res.get("errores", []), *errores], "avisos": [*res.get("avisos", []), *avisos]}
+
+
+def descartar_ajenos(res: dict, rutas: list[str]) -> list[str]:
+    """Quita de `res` lo que llega sin código de documento (un enunciado u otro PDF ajeno) y devuelve los avisos.
+
+    Un `Requisito` no dice de qué PDF sale: el PDF se sabe por la `ruta` de su `Documento`.
+    """
+    todos = res["requisitos"]
+    res["requisitos"] = [r for r in todos if (r.documento or "").strip()]
+    res["documentos_info"] = [d for d in res["documentos_info"] if d.codigo.strip()]
+    avisos = []
+    con_ruta = [d for d in res["documentos_info"] if d.ruta]
+    sin_ficha = {r.documento for r in res["requisitos"]} - {d.codigo for d in con_ruta}
+    if con_ruta and not sin_ficha:  # si algún código no dice su ruta, no se puede saber qué PDF es el ajeno
+        auditados = {os.path.normcase(Path(d.ruta).name) for d in con_ruta}
+        avisos += [f"{ruta}: sin código de documento, no se audita" for ruta in rutas
+                   if os.path.normcase(Path(ruta).name) not in auditados]
+    if fuera := len(todos) - len(res["requisitos"]):
+        avisos.append(f"{fuera} requisitos sin código de documento, descartados")
+    avisos += [f"{codigo}: mismo código en {n} PDF" for codigo, n in Counter(d.codigo for d in con_ruta).items() if n > 1]
+    return avisos
 
 
 def paso_reglas(estado: Estado) -> dict:
@@ -258,6 +285,8 @@ def con_red(nombre: str, funcion, si_falla):
             res = si_falla(estado, e)
             res["errores"] = [f"{nombre}: {type(e).__name__}: {e}", *res.get("errores", [])]
         segundos = time.perf_counter() - inicio
+        for aviso in res.get("avisos", []):
+            log.warning(aviso)
         for error in res.get("errores", []):
             log.error(error)
         ahora = {**estado, **res}
@@ -320,26 +349,44 @@ def cargar_normativa() -> list[Clausula]:
         raise ValueError(f"{NORMATIVA} no es válida ({e.error_count()} errores): {orden}") from e
 
 
+def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
+    """Rutas a auditar. Una carpeta = todos sus PDF, con la extensión en mayúsculas o en minúsculas."""
+    rutas = []
+    for d in [documentos] if isinstance(documentos, str) else documentos or []:
+        ruta = Path(d)
+        if ruta.is_dir():
+            pdf = sorted(str(x) for x in ruta.rglob("*") if x.suffix.lower() == ".pdf" and not x.name.startswith("."))
+            if not pdf:
+                raise FileNotFoundError(f"No hay ningún PDF en {d}")
+            rutas += pdf
+        elif ruta.is_file():
+            rutas.append(str(ruta))
+        else:
+            raise FileNotFoundError(f"No existe {d}")
+    return list(dict.fromkeys(rutas))
+
+
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
-             parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, grafo=None) -> tuple[dict, dict]:
+             parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, salida: str | Path | None = None,
+             grafo=None) -> tuple[dict, dict]:
     """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
 
-    Fuera de `demo` trabaja con la normativa real y ningún fixture.
+    Fuera de `demo` trabaja con la normativa real y ningún fixture. Si faltan los PDF o la normativa falla antes de
+    empezar, sin tocar la carpeta de salida; después, siempre deja un CSV válido de esta ejecución.
     """
-    if isinstance(documentos, str):
-        documentos = [documentos]
-    # Una carpeta = todos sus PDF (así funciona igual en Windows, sin comodines)
-    rutas = []
-    for d in documentos or []:
-        rutas += sorted(str(x) for x in Path(d).rglob("*.pdf")) if Path(d).is_dir() else [d]
-    documentos = rutas
-    grafo = construir() if grafo is None else grafo
-    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar}
+    rutas = buscar_pdf(documentos)
+    entrada = {"documentos": rutas, "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar}
+    if salida:
+        entrada["salida"] = str(salida)
     if not demo:
         entrada["clausulas"] = cargar_normativa()
+    grafo = construir() if grafo is None else grafo
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
     estado, causa = None, RuntimeError("ejecución interrumpida")
     with registro(carpeta_salida(entrada)):
+        log.info("%d PDF encontrados%s", len(rutas), " (modo demo)" if demo else "")
+        for ruta in rutas:
+            log.debug("PDF: %s", ruta)
         try:
             estado = grafo.invoke(entrada, config)
         except Exception as e:  # noqa: BLE001 - GraphRecursionError, fallo del punto de control…
@@ -372,8 +419,12 @@ def reanudar(grafo, config: dict, decisiones: dict) -> dict:
         return grafo.invoke(Command(resume=decisiones or {"": {}}), config)
 
 
-def revisar_en_consola(hallazgos: list[dict], leer=input) -> dict[str, dict]:
-    """Decisiones de `--revisar` (los «Cumple» no se preguntan). Enter, o quedarse sin entrada, deja el hallazgo pendiente."""
+def revisar_en_consola(hallazgos: list[dict], leer=None) -> dict[str, dict]:
+    """Decisiones de `--revisar` (los «Cumple» no se preguntan). Enter deja el hallazgo pendiente.
+
+    Sin nadie al teclado, o con Ctrl+C, se acaba la revisión y el resto queda pendiente: el CSV sale igual.
+    """
+    leer = leer or input
     teclas = {"a": "aprobado", "r": "rechazado", "c": "corregido"}
     decisiones = {}
     for h in hallazgos:
@@ -386,28 +437,52 @@ def revisar_en_consola(hallazgos: list[dict], leer=input) -> dict[str, dict]:
             if tecla in teclas:
                 decisiones[h["id"]] = {"estado": teclas[tecla]}
                 decisiones[h["id"]]["comentario"] = leer("  Comentario: ").strip() or None
-        except EOFError:
+        except (EOFError, OSError, RuntimeError, KeyboardInterrupt):  # input() falla así sin consola, según el sistema
             break
     return decisiones
 
 
+def imprimir_resumen(final: dict, segundos: float, problemas: list[str]) -> None:
+    requisitos, entrega = final.get("requisitos", []), final["informe"]
+    etapas = " · ".join(f"{e} {s:.1f} s" for e, s in final.get("tiempos", {}).items())
+    print(f"Tiempo: {segundos:.1f} s ({etapas})")
+    print(f"Documentos: {len(final.get('documentos', []))} PDF · {len({r.documento for r in requisitos})} con requisitos")
+    print(f"Requisitos: {len(requisitos)} · Hallazgos: {len(final.get('hallazgos', []))} · {entrega['resumen']}")
+    print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
+    for nombre in ("avisos", "errores"):
+        if final.get(nombre):
+            print(f"{nombre.capitalize()} ({len(final[nombre])}):\n  " + "\n  ".join(final[nombre]))
+    print(f"Informe: {entrega.get('html', 'no generado')} · Entrega (CSV oficial): {entrega['entrega']}")
+    print(f"Filas del CSV: {entrega['filas']}")
+    print("Formato del CSV: OK" if not problemas else "Formato del CSV con problemas:\n  " + "\n  ".join(problemas))
+
+
 def main(argv: list[str] | None = None) -> int:
+    """CLI desatendida: 0 solo si la auditoría ha terminado y el CSV es válido."""
     p = argparse.ArgumentParser(prog="python -m src.grafo", description="Auditoría de cumplimiento")
     p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
-    p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure")
+    p.add_argument("--salida", metavar="DIR", help="Carpeta de salida (por defecto, salidas/)")
     p.add_argument("--revisar", action="store_true", help="Parar en la revisión humana (por defecto, modo lote)")
-    p.add_argument("--parte", default=PARTE_POR_DEFECTO, help="Part aplicable (IS.I.OR por defecto)")
+    p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure")
+    p.add_argument("--parte", default=PARTE_POR_DEFECTO, choices=PARTES_FILTRO, help="Part aplicable (IS.I.OR por defecto)")
     args = p.parse_args(argv)
+    if not args.documentos and not args.demo:
+        p.error("di qué auditar (p. ej. datos/corpus) o usa --demo")
+    for flujo in (sys.stdout, sys.stderr):  # una consola que no sabe escribir «→» no puede tumbar la ejecución
+        if hasattr(flujo, "reconfigure"):
+            flujo.reconfigure(errors="replace")
+    inicio = time.perf_counter()
     grafo = construir()
-    final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte, grafo=grafo)
-    if "__interrupt__" in final:
-        final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
-    resumen = final["informe"]["resumen"]
-    print(f"Requisitos: {len(final['requisitos'])} · Hallazgos: {len(final['hallazgos'])} · {resumen}")
-    print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
-    print(f"Informe: {final['informe'].get('html', 'no generado')} · Entrega (CSV oficial): {final['informe']['entrega']}")
+    try:
+        final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte,
+                                 salida=args.salida, grafo=grafo)
+        if "__interrupt__" in final:
+            final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
+    except Exception as e:  # noqa: BLE001 - faltan los PDF o la normativa, o no se puede escribir en la salida
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
     problemas = validar_csv(final["informe"]["entrega"])
-    print("Formato del CSV: OK" if not problemas else "Formato del CSV con problemas:\n  " + "\n  ".join(problemas))
+    imprimir_resumen(final, time.perf_counter() - inicio, problemas)
     if final.get("error_grave"):
         print(f"ERROR: {final['error_grave']}", file=sys.stderr)
     return 1 if problemas or final.get("error_grave") else 0

@@ -50,6 +50,17 @@ def normativa(tmp_path, monkeypatch):
     return ruta
 
 
+@pytest.fixture
+def corpus(tmp_path):
+    """Carpeta con PDF falsos: uno de ellos en una subcarpeta y con la extensión en mayúsculas."""
+    carpeta = tmp_path / "corpus"
+    (carpeta / "01_especificaciones").mkdir(parents=True)
+    (carpeta / "01_especificaciones" / "SRS-SEC-DEMO.PDF").write_bytes(b"%PDF-1.4 falso")
+    (carpeta / "enunciado.pdf").write_bytes(b"%PDF-1.4 ajeno")
+    (carpeta / "notas.txt").write_text("no es un PDF", encoding="utf-8")
+    return carpeta
+
+
 def hallazgo(**kw):
     base = dict(id="H-1", tipo="No cumple", requisito_ids=["DEM-SEC-001"], veredicto="No cumple", justificacion="j",
                 confianza=0.9, documento="SRS-SEC-DEMO", clausula="IS.I.OR.245",
@@ -331,10 +342,10 @@ def test_si_fallan_documentos_o_parametros_la_extraccion_vale(simular, salida, m
     assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
 
 
-def test_extractor_sin_implementar_es_error_grave(simular, salida, normativa, monkeypatch, capsys):
+def test_extractor_sin_implementar_es_error_grave(salida, normativa, corpus, monkeypatch, capsys):
     monkeypatch.setattr(extractor, "extraer", falla(NotImplementedError("pendiente")))
     monkeypatch.setattr(auditor, "auditar", falla(AssertionError("no hay nada que auditar")))
-    assert grafo.main([]) == 1
+    assert grafo.main([str(corpus)]) == 1
     assert ubicaciones(salida) == set()
     assert "El extractor no está implementado" in capsys.readouterr().err
 
@@ -366,5 +377,87 @@ def test_tiempos_y_log_por_etapa(salida):
     final, _ = ejecutar(demo=True, modo_lote=True)
     assert set(final["tiempos"]) == set(grafo.ETAPAS) and all(t >= 0 for t in final["tiempos"].values())
     texto = (salida / "ejecucion.log").read_text(encoding="utf-8")
-    assert all(f"{etapa}: " in texto for etapa in grafo.ETAPAS) and "9 requisitos · 8 hallazgos" in texto
+    assert all(f"{etapa}: " in texto for etapa in grafo.ETAPAS)
+    assert f"{len(final['requisitos'])} requisitos · {len(final['hallazgos'])} hallazgos" in texto
     assert not grafo.log.handlers  # no se quedan abiertos
+
+
+# ---------------------------------------------------------------- CLI desatendida
+
+
+def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativa, corpus, tmp_path, capsys):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    destino = tmp_path / "entrega" / "jueves"
+    assert grafo.main([str(corpus), "--salida", str(destino)]) == 0
+    assert ubicaciones(destino) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+    assert {f.name for f in destino.iterdir()} == {"respuestas.csv", "informe.json", "informe.html", "hallazgos.json",
+                                                   "ejecucion.log"}
+    texto = capsys.readouterr().out
+    for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
+                     "Formato del CSV: OK"):
+        assert esperado in texto
+
+
+def test_cli_lista_los_pdf_en_el_log(simular, salida, normativa, corpus):
+    simular([REQ])
+    grafo.main([str(corpus), str(corpus / "enunciado.pdf")])  # repetido: cuenta una vez
+    texto = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert "2 PDF encontrados" in texto and "SRS-SEC-DEMO.PDF" in texto and "enunciado.pdf" in texto
+    assert "notas.txt" not in texto
+
+
+def test_un_pdf_sin_codigo_de_documento_no_se_audita(salida, normativa, corpus, monkeypatch, capsys):
+    ajeno = Requisito(id="R-1", texto="Se recomienda leer el enunciado.", ubicacion="R-1")
+    vacio = Requisito(id="DEM-SEC-009", texto="Se recomienda otra cosa.", documento=" ", ubicacion="DEM-SEC-009")
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {
+        "requisitos": [RECOMENDACION, ajeno, vacio],
+        "documentos_info": [Documento(codigo="SRS-SEC-DEMO", ruta=str(corpus / "01_especificaciones" / "SRS-SEC-DEMO.PDF")),
+                            Documento(codigo="", ruta=str(corpus / "enunciado.pdf"))]})
+    auditados = []
+    monkeypatch.setattr(auditor, "auditar", lambda reqs, *args, **kw: auditados.extend(reqs) or [])
+    assert grafo.main([str(corpus)]) == 0
+    assert [r.id for r in auditados] == ["DEM-SEC-005"] and ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+    texto = capsys.readouterr().out + (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert texto.count("enunciado.pdf: sin código de documento, no se audita") == 2  # en el resumen y en el log
+    assert "2 requisitos sin código de documento, descartados" in texto
+
+
+def test_avisos_de_los_pdf_solo_si_se_sabe_de_donde_sale_cada_codigo():
+    res = {"requisitos": [REQ], "documentos_info": [Documento(codigo="OTRO", ruta="otro.pdf")]}
+    assert grafo.descartar_ajenos(res, ["otro.pdf", "quizas-el-de-REQ.pdf"]) == []  # SRS-SEC-DEMO no dice su ruta
+    doble = {"requisitos": [REQ], "documentos_info": [Documento(codigo="SRS-SEC-DEMO", ruta=r) for r in ("a.pdf", "b.pdf")]}
+    assert grafo.descartar_ajenos(doble, ["a.pdf", "b.pdf"]) == ["SRS-SEC-DEMO: mismo código en 2 PDF"]
+
+
+@pytest.mark.parametrize("caso", ["sin_pdf", "no_existe", "sin_normativa"])
+def test_cli_si_no_puede_empezar_sale_con_1_y_no_toca_la_salida(salida, normativa, corpus, tmp_path, capsys, caso):
+    salida.mkdir()
+    (salida / "respuestas.csv").write_text("entrega anterior", encoding="utf-8")
+    (tmp_path / "vacia").mkdir()
+    rutas = {"sin_pdf": tmp_path / "vacia", "no_existe": tmp_path / "nada", "sin_normativa": corpus}
+    if caso == "sin_normativa":
+        normativa.unlink()
+    assert grafo.main([str(rutas[caso])]) == 1
+    assert "ERROR: No" in capsys.readouterr().err
+    assert [f.name for f in salida.iterdir()] == ["respuestas.csv"]
+    assert (salida / "respuestas.csv").read_text(encoding="utf-8") == "entrega anterior"
+
+
+def test_cli_sin_documentos_ni_demo_lo_dice(capsys):
+    with pytest.raises(SystemExit):
+        grafo.main([])
+    assert "--demo" in capsys.readouterr().err
+
+
+def test_cli_demo_y_csv_invalido_sale_con_1(salida, monkeypatch, capsys):
+    assert grafo.main(["--demo"]) == 0
+    monkeypatch.setattr(grafo, "validar_csv", lambda ruta: ["Línea 2: tipo «X» no es uno de los cinco"])
+    assert grafo.main(["--demo"]) == 1
+    assert "Formato del CSV con problemas" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("corte", [EOFError(), OSError("sin consola"), KeyboardInterrupt()])
+def test_cli_revisar_sin_nadie_al_teclado_termina(salida, monkeypatch, corte):
+    monkeypatch.setattr("builtins.input", falla(corte))
+    assert grafo.main(["--demo", "--revisar"]) == 0
+    assert ubicaciones(salida)
