@@ -950,6 +950,7 @@ def test_revision_accesos_incoherente_revocados_mayor_que_revisados():
     hs = reglas.revision_accesos_incoherente([FILA_REV_REVOCADOS_MAYOR])
     assert len(hs) == 1
     assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.245"
     assert "65" in hs[0].justificacion and "51" in hs[0].justificacion
 
 
@@ -1008,3 +1009,78 @@ def test_vulnerabilidad_cerrada_sin_verificar_pendiente_no_es_defecto():
 def test_vulnerabilidad_cerrada_sin_verificar_cita_texto_real():
     for h in reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_SIN_VERIFICAR]):
         assert h.citas[0].texto_literal in FILA_VUL_SIN_VERIFICAR.texto
+
+
+# REG-BKP (issue-32): pruebas de restauración e incidencias de copia incoherentes.
+FILA_BKP_FALLIDA_SIN_CORRECTIVA = Requisito(
+    id="BKP-T1-01", texto="Sistema: C2L · Fecha de la prueba: 2026-05-11 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 2.1 · Resultado: Fallida · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, C2L (2026-05-11)", tabla="Tabla 1",
+    columnas={"Sistema": "C2L", "Fecha de la prueba": "2026-05-11", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "2.1", "Resultado": "Fallida", "Acción correctiva": "—"},
+)
+FILA_BKP_TIEMPO_SUPERA_RTO = Requisito(
+    id="BKP-T1-02", texto="Sistema: RMG · Fecha de la prueba: 2026-07-14 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 15.0 · Resultado: Satisfactoria · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, RMG (2026-07-14)", tabla="Tabla 1",
+    columnas={"Sistema": "RMG", "Fecha de la prueba": "2026-07-14", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "15.0", "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+)
+FILA_BKP_OK = Requisito(
+    id="BKP-T1-03", texto="Sistema: MPS · Fecha de la prueba: 2025-08-22 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 2.0 · Resultado: Satisfactoria · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, MPS (2025-08-22)", tabla="Tabla 1",
+    columnas={"Sistema": "MPS", "Fecha de la prueba": "2025-08-22", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "2.0", "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+)
+FILA_BKP_COPIA_NO_REPETIDA = Requisito(
+    id="BKP-T2-01", texto="Fecha: 2026-04-04 02:54 · Sistema: IAM · Incidencia: Copia incompleta · "
+                           "Corregida: 2026-04-04 15:54 · Copia repetida: No",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, IAM (2026-04-04 02:54)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-04-04 02:54", "Sistema": "IAM", "Incidencia": "Copia incompleta",
+              "Corregida": "2026-04-04 15:54", "Copia repetida": "No"},
+)
+FILA_BKP_COPIA_REPETIDA = Requisito(
+    id="BKP-T2-02", texto="Fecha: 2026-01-05 23:43 · Sistema: MPS · Incidencia: Fallo de verificación · "
+                           "Corregida: 2026-01-06 08:43 · Copia repetida: Sí",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, MPS (2026-01-05 23:43)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-01-05 23:43", "Sistema": "MPS", "Incidencia": "Fallo de verificación",
+              "Corregida": "2026-01-06 08:43", "Copia repetida": "Sí"},
+)
+
+
+def test_prueba_restauracion_incoherente_fallida_sin_correctiva():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_FALLIDA_SIN_CORRECTIVA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.220"
+
+
+def test_prueba_restauracion_incoherente_tiempo_supera_rto():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_TIEMPO_SUPERA_RTO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.220"
+    assert "15.0" in hs[0].justificacion and "4.0" in hs[0].justificacion
+
+
+def test_prueba_restauracion_incoherente_ok_no_es_defecto():
+    assert reglas.prueba_restauracion_incoherente([FILA_BKP_OK]) == []
+
+
+def test_prueba_restauracion_incoherente_copia_no_repetida():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_COPIA_NO_REPETIDA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.220"
+
+
+def test_prueba_restauracion_incoherente_copia_repetida_no_es_defecto():
+    assert reglas.prueba_restauracion_incoherente([FILA_BKP_COPIA_REPETIDA]) == []
+
+
+def test_prueba_restauracion_incoherente_cita_texto_real():
+    filas = [FILA_BKP_FALLIDA_SIN_CORRECTIVA, FILA_BKP_TIEMPO_SUPERA_RTO, FILA_BKP_COPIA_NO_REPETIDA]
+    for h in reglas.prueba_restauracion_incoherente(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto

@@ -51,6 +51,8 @@ Hechas (con tests):
   revisión, o firmada por alguien distinto del propietario del sistema.
 - `vulnerabilidad_cerrada_sin_verificar` (REG-VUL): "Corrección" con fecha pero "Verificada" no
   es "Sí".
+- `prueba_restauracion_incoherente` (REG-BKP): prueba fallida sin acción correctiva, resultado
+  satisfactorio con tiempo real por encima del RTO, o copia fallida no repetida.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
@@ -1223,7 +1225,7 @@ def revision_accesos_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
             n_revisados, n_revocados = int(revisados[1]), int(revocados[1])
             if n_revocados > n_revisados:
                 out.append(_hallazgo(
-                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.245"),
                     f"{revocados[0]} ({n_revocados}) supera a {revisados[0]} ({n_revisados}): registro incoherente.",
                     f"{revocados[0]}: {revocados[1]}", "revision_accesos",
                 ))
@@ -1265,6 +1267,64 @@ def vulnerabilidad_cerrada_sin_verificar(requisitos: list[Requisito]) -> list[Ha
             f"Corregida el {correccion[1].strip()} ({correccion[0]}), pero {verificada[0]}: {verificada[1]}.",
             f"{verificada[0]}: {verificada[1]}", "vulnerabilidad_sin_verificar",
         ))
+    return out
+
+
+_RESULTADO_PALABRAS = {"resultado"}
+_RTO_PALABRAS = {"rto"}
+_TIEMPO_REAL_PALABRAS = {"real"}
+_ACCION_CORRECTIVA_PALABRAS = {"correctiva"}
+_FALLIDA = {"fallida", "fallido"}
+_SATISFACTORIA = {"satisfactoria", "satisfactorio"}
+_REPETIDA_PALABRAS = {"repetida"}
+
+
+def prueba_restauracion_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de prueba de restauración (Resultado + "Acción correctiva", o Resultado + RTO/tiempo
+
+    real) o de incidencia de copia (Incidencia + "Copia repetida"): tres defectos categóricos o
+    numéricos dentro de la propia fila, sin ningún `Parametro`:
+    - Resultado "Fallida" sin ninguna acción correctiva registrada;
+    - Resultado "Satisfactoria" pero el tiempo real supera al RTO objetivo (contradicción);
+    - una incidencia de copia que no se repitió ("Copia repetida" no es "Sí").
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        resultado = _col_por_palabras(r, _RESULTADO_PALABRAS)
+        if resultado and resultado[1]:
+            valor_resultado = _sin_acentos(resultado[1].strip().lower())
+            correctiva = _col_por_palabras(r, _ACCION_CORRECTIVA_PALABRAS)
+            if valor_resultado in _FALLIDA and correctiva and _codigo_citado(correctiva[1]) is None:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r, "IS.I.OR.220"),
+                    f"Resultado {resultado[1].strip()} sin ninguna acción correctiva registrada "
+                    f"({correctiva[0]}: {correctiva[1]}).",
+                    f"{resultado[0]}: {resultado[1]}", "prueba_restauracion",
+                ))
+            rto = _col_por_palabras(r, _RTO_PALABRAS)
+            real = _col_por_palabras(r, _TIEMPO_REAL_PALABRAS)
+            if valor_resultado in _SATISFACTORIA and rto and real:
+                try:
+                    v_rto, v_real = float(rto[1].replace(",", ".")), float(real[1].replace(",", "."))
+                except ValueError:
+                    pass
+                else:
+                    if v_real > v_rto:
+                        out.append(_hallazgo(
+                            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.220"),
+                            f"Resultado {resultado[1].strip()} con {real[0]} ({v_real}) superior al "
+                            f"{rto[0]} ({v_rto}).",
+                            f"{resultado[0]}: {resultado[1]}", "prueba_restauracion",
+                        ))
+        repetida = _col_por_palabras(r, _REPETIDA_PALABRAS)
+        if repetida and repetida[1] and _sin_acentos(repetida[1].strip().lower()) not in {"si", "sí"}:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r, "IS.I.OR.220"),
+                f"La copia fallida no se repitió ({repetida[0]}: {repetida[1]}).",
+                f"{repetida[0]}: {repetida[1]}", "prueba_restauracion",
+            ))
     return out
 
 
@@ -1403,6 +1463,7 @@ def aplicar(
     out += cuenta_privilegiada_insegura(requisitos)
     out += revision_accesos_incoherente(requisitos)
     out += vulnerabilidad_cerrada_sin_verificar(requisitos)
+    out += prueba_restauracion_incoherente(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
