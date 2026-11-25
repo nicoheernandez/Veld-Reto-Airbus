@@ -2,9 +2,40 @@
 
 ## Hecho
 - Esqueleto con modo demo (fixtures/).
+- Extractor (puesto 1), `python -m src.agentes.extractor datos/corpus` → `salidas/extraccion/{documentos,requisitos,parametros,clausulas_estandar,lista_doc}.json`:
+  1. cabecera → `Documento`; 2. prosa → un `Requisito` por ID ('C2L-SEC-025 (§6.4)') y uno por apartado ('§6.4', 'Capítulo 6 (§6)');
+  3. tablas → un `Requisito` por fila (con `columnas`) y uno por tabla, unidas entre páginas; 4. estándar vigente → `Parametro`
+  y `Clausula` (tipo estandar) por apartado; LISTA-DOC → `Documento.vigente`.
+- Diagnóstico de cobertura contra la clave (mismo emparejamiento que `puntuar.py`): `python -m src.agentes.diagnostico_extraccion --sin-nucleo`.
+
+- Caché por hash del PDF (`cache/extraccion/<sha256>-<versión del código>.json`): 75 PDF en ~90 s en frío y ~4 s en
+  caliente. Lectura en serie (`PARALELO_PROCESOS = False`).
+- `nodo` devuelve `requisitos` y `avisos` (list[str]); también en `salidas/extraccion/avisos.json`. Ojo: `Estado` de
+  `src/grafo.py` aún no tiene `avisos` y LangGraph la descarta en silencio (pedido al puesto 5).
 
 ## Pendiente
 - Ver docstrings de cada archivo: plan de la versión real.
+- **OCR de escaneados (siguiente MR)**: código hecho (Document Intelligence 'prebuilt-layout' con hilos, reintentos 429 y
+  plan B de visión) pero **apagado** (`OCR_ACTIVO = False`) hasta tener sus tests y el diagnóstico. Probado contra el
+  servicio real: 13 escaneados / 50 páginas, 79 s en serie y 40 s con 4 hilos, sin errores.
 
 ## Decisiones
--
+- Extractor · `Documento.fecha` es la **fecha de corte** cuando el documento la declara («Fecha de corte del registro: …»);
+  si no, la de la versión actual en el historial, la de aprobación, la de emisión, el fin del periodo o (solo registros)
+  la última entrada. `None` solo si no hay ninguna.
+
+## Gotchas
+- Lectura: una sola extracción de caracteres por página (`IndicePagina`); `get_text(clip=…)` por celda creaba una página de
+  texto cada vez y era el 70 % del tiempo. `find_tables` solo en páginas con trazos dibujados. 75 PDF ≈ 70 s.
+- Tablas sin bordes (LibreOffice): las filas se reconstruyen por separación vertical (interlineado ≈ 1,17 × letra; entre filas
+  hay relleno de celda). Palabras cortadas sin guion ('Descripció' + 'n') se unen solo si el PDF deja espacio al final
+  de los renglones normales (`espacio_al_final`).
+- **PyMuPDF fijado a `pymupdf==2.1`.** `find_tables()` usa el modelo de layout de `pymupdf_layout` (ONNX, ~1,5 s/página)
+  si el paquete está instalado. El extractor lo apaga con el interruptor interno `pymupdf._layout_enabled = False`
+  (el público es `pymupdf4llm.use_layout(False)`, que no está en requirements) y solo lo enciende en los documentos
+  cuyas tablas no tienen bordes (ninguna tabla por líneas y hay pies «Tabla N.»): en el corpus, los 5 del núcleo
+  (PDF de LibreOffice). Si se actualiza PyMuPDF, comprobar que el atributo sigue existiendo (`tests/test_extractor.py`).
+- `pymupdf_layout` no está en `requirements.txt` (está instalado en el venv del puesto 1). Sin él, las tablas sin bordes
+  necesitan otra vía (estrategia `text`): ver el paso 3 del extractor.
+- `find_tables().extract()` desordena caracteres en los PDF de LibreOffice ('30\n.' por '3.0'): el texto de cada celda
+  se lee con `page.get_text(clip=bbox)`.

@@ -9,7 +9,7 @@ azure-search-documents>=11.5
 azure-ai-documentintelligence>=1.0
 
 # Documentos
-pymupdf>=1.24
+pymupdf==2.1
 lxml>=5.0
 
 # Panel e informe
