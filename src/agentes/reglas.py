@@ -49,6 +49,8 @@ Hechas (con tests):
   sin titular individual.
 - `revision_accesos_incoherente` (REG-ACC): más accesos "revocados" que "revisados" en la misma
   revisión, o firmada por alguien distinto del propietario del sistema.
+- `vulnerabilidad_cerrada_sin_verificar` (REG-VUL): "Corrección" con fecha pero "Verificada" no
+  es "Sí".
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
@@ -1237,6 +1239,35 @@ def revision_accesos_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_VERIFICADA_PALABRAS = {"verificada"}
+
+
+def vulnerabilidad_cerrada_sin_verificar(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila con columnas "Corrección" y "Verificada": si la corrección ya tiene fecha (no sigue
+
+    "Pendiente" ni abierta) pero "Verificada" no es "Sí", la vulnerabilidad se cerró sin comprobar
+    que la corrección funciona. Categórico, sin ningún `Parametro`.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        correccion = _col_por_palabras(r, _CORRECCION_COL_PALABRAS)
+        verificada = _col_por_palabras(r, _VERIFICADA_PALABRAS)
+        if not (correccion and verificada and verificada[1]):
+            continue
+        if _fecha(correccion[1]) is None:
+            continue  # sigue pendiente o no es una fecha: no hay nada que verificar todavía
+        if _sin_acentos(verificada[1].strip().lower()) in {"si", "sí"}:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"Corregida el {correccion[1].strip()} ({correccion[0]}), pero {verificada[0]}: {verificada[1]}.",
+            f"{verificada[0]}: {verificada[1]}", "vulnerabilidad_sin_verificar",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1371,6 +1402,7 @@ def aplicar(
     out += limite_vencido_con_estado_activo(requisitos, documentos)
     out += cuenta_privilegiada_insegura(requisitos)
     out += revision_accesos_incoherente(requisitos)
+    out += vulnerabilidad_cerrada_sin_verificar(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)

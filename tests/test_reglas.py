@@ -969,3 +969,42 @@ def test_revision_accesos_incoherente_cita_texto_real():
     for h in reglas.revision_accesos_incoherente(filas):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# REG-VUL (issue-32): corregida y cerrada sin verificar.
+FILA_VUL_SIN_VERIFICAR = Requisito(
+    id="VUL-DEMO-01", texto="ID: VUL-DEMO-01 · Sistema: XIG · Severidad: Media · Detección: 2026-01-21 · "
+                             "Corrección: 2026-01-27 · Verificada: No · Excepción: —",
+    canal="tabla", documento="REG-VUL-DEMO", ubicacion="Tabla 1, VUL-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "VUL-DEMO-01", "Sistema": "XIG", "Severidad": "Media", "Detección": "2026-01-21",
+              "Corrección": "2026-01-27", "Verificada": "No", "Excepción": "—"},
+)
+FILA_VUL_VERIFICADA = FILA_VUL_SIN_VERIFICAR.model_copy(update={
+    "id": "VUL-DEMO-02", "texto": "ID: VUL-DEMO-02 · Sistema: XIG · Corrección: 2026-01-27 · Verificada: Sí",
+    "columnas": {"ID": "VUL-DEMO-02", "Corrección": "2026-01-27", "Verificada": "Sí"},
+})
+FILA_VUL_PENDIENTE_SIN_VERIFICAR = FILA_VUL_SIN_VERIFICAR.model_copy(update={
+    "id": "VUL-DEMO-03", "texto": "ID: VUL-DEMO-03 · Sistema: XIG · Corrección: Pendiente · Verificada: No",
+    "columnas": {"ID": "VUL-DEMO-03", "Corrección": "Pendiente", "Verificada": "No"},
+})
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_detecta_el_caso():
+    hs = reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_SIN_VERIFICAR])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "Verificada: No" in hs[0].justificacion
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_verificada_no_es_defecto():
+    assert reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_VERIFICADA]) == []
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_pendiente_no_es_defecto():
+    """Si la corrección sigue pendiente, "Verificada: No" es lo esperable, no un defecto de esta regla."""
+    assert reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_PENDIENTE_SIN_VERIFICAR]) == []
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_cita_texto_real():
+    for h in reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_SIN_VERIFICAR]):
+        assert h.citas[0].texto_literal in FILA_VUL_SIN_VERIFICAR.texto
