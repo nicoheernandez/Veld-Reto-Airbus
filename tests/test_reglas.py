@@ -545,3 +545,68 @@ def test_cruce_acceso_formacion_cita_texto_real():
     for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS):
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# Fila real de SRS-SEC-MPS, Tabla 2 (§1.4): tabla de "documentos de referencia" con columnas
+# Ref./Código/Título, donde el título embebe la versión citada ("…, versión X.Y").
+REF_STD_V2 = Requisito(
+    id="[R3]", texto="Ref.: [R3] · Código: STD-SEC-001 · Título: Estándar corporativo de parámetros de seguridad, versión 2.0",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R3]", tabla="Tabla 2",
+    columnas={"Ref.": "[R3]", "Código": "STD-SEC-001", "Título": "Estándar corporativo de parámetros de seguridad, versión 2.0"},
+)
+REF_STD_V3 = REF_STD_V2.model_copy(update={
+    "id": "[R3b]", "texto": "Ref.: [R3b] · Código: STD-SEC-001 · Título: Estándar corporativo de parámetros de seguridad, versión 3.0",
+    "columnas": {"Ref.": "[R3b]", "Código": "STD-SEC-001", "Título": "Estándar corporativo de parámetros de seguridad, versión 3.0"},
+})
+REF_EXTERNA = Requisito(
+    id="[R1]", texto="Ref.: [R1] · Código: Reglamento (UE) 2023/203 · Título: Part-IS.I.OR, versión consolidada",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R1]", tabla="Tabla 2",
+    columnas={"Ref.": "[R1]", "Código": "Reglamento (UE) 2023/203", "Título": "Part-IS.I.OR, versión consolidada"},
+)
+REF_NO_LISTADO = Requisito(
+    id="[R9]", texto="Ref.: [R9] · Código: PR-SEC-099 · Título: Procedimiento inventado, versión 1.0",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R9]", tabla="Tabla 2",
+    columnas={"Ref.": "[R9]", "Código": "PR-SEC-099", "Título": "Procedimiento inventado, versión 1.0"},
+)
+DOC_STD_V3_VIGENTE = Documento(codigo="STD-SEC-001", version="3.0", vigente=True, familia="02_politicas_y_estandares", nivel="estandar")
+
+
+def test_cruce_version_lista_doc_version_no_vigente():
+    hs = reglas.cruce_version_lista_doc([REF_STD_V2], [DOC_STD_V3_VIGENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 2 (§1.4), [R3]")
+    assert h.documento == "SRS-SEC-DEMO"
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert h.clausula == "IS.I.OR.200"
+    assert "2.0" in h.justificacion and "3.0" in h.justificacion
+
+
+def test_cruce_version_lista_doc_version_vigente_no_es_defecto():
+    hs = reglas.cruce_version_lista_doc([REF_STD_V3], [DOC_STD_V3_VIGENTE])
+    assert hs == []
+
+
+def test_cruce_version_lista_doc_documento_no_listado():
+    hs = reglas.cruce_version_lista_doc([REF_NO_LISTADO], [DOC_STD_V3_VIGENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 2 (§1.4), [R9]")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "PR-SEC-099" in h.justificacion
+
+
+def test_cruce_version_lista_doc_no_marca_referencias_a_normativa_externa():
+    """Falso positivo evitado: "Reglamento (UE) 2023/203" no tiene forma de código de documento
+
+    interno (espacios, paréntesis, barra) y no está en LISTA-DOC — no se puede resolver, y no es
+    "documento no listado": es una norma externa al corpus.
+    """
+    hs = reglas.cruce_version_lista_doc([REF_EXTERNA], [DOC_STD_V3_VIGENTE])
+    assert hs == []
+
+
+def test_cruce_version_lista_doc_sin_documentos_no_hace_nada():
+    assert reglas.cruce_version_lista_doc([REF_STD_V2]) == []
+
+
+def test_cruce_version_lista_doc_cita_texto_real():
+    for h in reglas.cruce_version_lista_doc([REF_STD_V2, REF_NO_LISTADO], [DOC_STD_V3_VIGENTE]):
+        r = next(x for x in [REF_STD_V2, REF_NO_LISTADO] if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto

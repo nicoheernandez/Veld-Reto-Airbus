@@ -35,10 +35,13 @@ Hechas (con tests):
   fila de formación: cuenta dada de alta antes de la formación inicial; puntuación de la
   evaluación de competencia por debajo del mínimo con la cuenta activa; o formación caducada (más
   allá del plazo de STD-SEC-001) con la cuenta todavía activa.
+- `cruce_version_lista_doc` (fase B): una fila con columna "Código" que cita "versión X.Y" de otro
+  documento del lote, frente a `Documento.vigente`/`.version` (ya resueltos contra LISTA-DOC por
+  el extractor): versión no vigente, o código que no corresponde a ningún documento del lote.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
-patrón de Hallazgo distinto); versiones de referencias frente a LISTA-DOC; REG-KEY/REG-NOT/REG-BKP.
+patrón de Hallazgo distinto); REG-KEY/REG-NOT/REG-BKP.
 """
 
 from __future__ import annotations
@@ -864,6 +867,68 @@ def cruce_acceso_formacion(
     return out
 
 
+_CODIGO_COL_PALABRAS = {"codigo"}
+RE_CODIGO_DOC = re.compile(r"^[A-Z]{2,8}(?:-[A-Z0-9]{1,10}){1,4}$")
+RE_VERSION_CITADA = re.compile(r"versi[oó]n\s+(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+
+
+def cruce_version_lista_doc(requisitos: list[Requisito], documentos: list[Documento] | None = None) -> list[Hallazgo]:
+    """Fila con una columna "Código" (p. ej. una tabla de "Documentos de referencia") que cita,
+
+    en cualquier otra columna, "versión X.Y" del documento que nombra — frente a LISTA-DOC, que ya
+    viene resuelta en `Documento.vigente`/`Documento.version` (nunca por nombre de documento: el
+    código citado se busca entre los `documentos` del propio lote). Dos defectos, ambos
+    Trazabilidad incorrecta: se cita una versión que no es la vigente; o el código citado no
+    corresponde a ningún documento del lote (y tiene forma de código interno, no de norma externa
+    como "Reglamento (UE) 2023/203": eso no se puede resolver contra LISTA-DOC y no se adivina).
+    """
+    docs = documentos or []
+    if not docs:
+        return []  # sin el lote de Documento no hay con qué resolver LISTA-DOC: no se adivina
+    vigentes = {d.codigo: d.version for d in docs if d.vigente and d.version}
+    conocidos = {d.codigo for d in docs}
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        codigo_col = _col_por_palabras(r, _CODIGO_COL_PALABRAS)
+        if codigo_col is None:
+            continue
+        codigo = codigo_col[1].strip()
+        if not RE_CODIGO_DOC.match(codigo):
+            continue  # no tiene forma de código de documento interno: no se adivina
+        version_col = next(
+            ((k, m.group(1)) for k, v in r.columnas.items() if v and (m := RE_VERSION_CITADA.search(v))), None,
+        )
+        if version_col is None:
+            continue
+        cab_version, version_citada = version_col
+        if codigo not in conocidos:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.200"),
+                f"Se referencia el documento {codigo}, que no figura entre los documentos del lote "
+                f"(LISTA-DOC no permite resolver su vigencia).",
+                f"{codigo_col[0]}: {codigo}", "cruce_version_lista_doc",
+            ))
+            continue
+        vigente = vigentes.get(codigo)
+        if vigente is None:
+            continue  # está en el lote pero no se sabe cuál es su versión vigente: no se adivina
+        try:
+            coincide = float(version_citada.replace(",", ".")) == float(vigente.replace(",", "."))
+        except ValueError:
+            coincide = version_citada.strip() == vigente.strip()
+        if coincide:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.200"),
+            f"Se referencia la versión {version_citada} de {codigo}, que no es la vigente "
+            f"según LISTA-DOC (la vigente es la {vigente}).",
+            f"{cab_version}: {r.columnas[cab_version]}", "cruce_version_lista_doc",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -993,6 +1058,7 @@ def aplicar(
     out += cruce_personal_cuentas(requisitos, parametros)
     out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
     out += cruce_acceso_formacion(requisitos, parametros, documentos)
+    out += cruce_version_lista_doc(requisitos, documentos)
     # valor_prosa_vs_estandar: desactivada, ver su docstring (mide 11 aciertos / 16 FP en el
     # corpus real). Se deja fuera de aplicar() pero se puede llamar directamente.
     if parametros:
