@@ -38,7 +38,7 @@ def clausula_principal(h: Hallazgo) -> str:
 
 
 def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[FilaSalida]:
-    """CSV de entrega: una fila por defecto (solo veredicto No cumple).
+    """CSV de entrega: una fila por defecto (solo veredicto No cumple y no rechazado por el revisor).
 
     - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito.
     - Se quita lo repetido (mismo documento, ubicación y tipo), quedándose con el de más confianza:
@@ -47,7 +47,7 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[Fila
     req = {r.id: r for r in requisitos}
     mejores: dict[tuple, tuple[float, FilaSalida]] = {}
     for h in hallazgos:
-        if h.veredicto != Veredicto.NO_CUMPLE:
+        if h.veredicto != Veredicto.NO_CUMPLE or h.revision_humana == "rechazado":
             continue
         r = req.get(h.requisito_ids[0])
         documento = h.documento or (r.documento if r else None) or ""

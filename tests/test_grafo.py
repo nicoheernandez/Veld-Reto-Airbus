@@ -12,7 +12,7 @@ import src.informe as informe
 from src.agentes import auditor, critico, extractor
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Cita, Clausula, Hallazgo, Requisito
-from src.grafo import construir, supervisor
+from src.grafo import construir, ejecutar, reanudar, revisar_en_consola, supervisor
 from src.informe import validar_csv
 
 CLAUSULAS = cargar_fixture("clausulas_ejemplo", Clausula)
@@ -49,7 +49,7 @@ def hallazgo(**kw):
 
 def correr(**entrada):
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    return construir().invoke({"demo": False, "auto_aprobar": True, "clausulas": CLAUSULAS, **entrada}, config)
+    return construir().invoke({"demo": False, "modo_lote": True, "clausulas": CLAUSULAS, **entrada}, config)
 
 
 def leer_csv(ruta):
@@ -99,3 +99,49 @@ def test_el_bucle_termina_aunque_reevaluar_devuelva_hallazgos_nuevos(simular, sa
     monkeypatch.setattr(auditor, "reevaluar", lambda h, argumentos, demo=False: h.model_copy(update={"id": h.id + "x"}))
     final = correr()
     assert final["rondas_critico"] == critico.MAX_RONDAS and final["informe"]
+
+
+# ---------------------------------------------------------------- Modo lote y revisión humana
+
+
+@pytest.mark.parametrize("bandera", ["modo_lote", "auto_aprobar"])  # auto_aprobar es el alias antiguo
+def test_modo_lote_no_para_ni_aprueba_nada(salida, bandera):
+    final, _ = ejecutar(demo=True, **{bandera: True})
+    assert "__interrupt__" not in final and final["informe"]
+    assert {h.revision_humana for h in final["hallazgos"]} == {"pendiente"}
+    assert all("exportado en lote, sin revisar" in h.traza for h in final["hallazgos"])
+
+
+def test_revisar_para_el_grafo_y_lo_rechazado_no_sale_en_el_csv(salida):
+    grafo = construir()
+    parcial, config = ejecutar(demo=True, grafo=grafo)
+    pendientes = parcial["__interrupt__"][0].value["hallazgos"]
+    respuestas = iter(["r", "falso positivo", "a", ""])  # 1.º rechazado, 2.º aprobado; después se acaba la entrada
+
+    def leer(_):
+        try:
+            return next(respuestas)
+        except StopIteration:
+            raise EOFError from None
+
+    decisiones = revisar_en_consola(pendientes, leer)
+    final = reanudar(grafo, config, decisiones)
+    estados = [h.revision_humana for h in final["hallazgos"] if h.veredicto != "Cumple"]
+    assert estados[:2] == ["rechazado", "aprobado"] and set(estados[2:]) == {"pendiente"}
+    rechazado = next(h for h in final["hallazgos"] if h.revision_humana == "rechazado")
+    assert rechazado.comentario_revisor == "falso positivo"
+    ubicaciones = {f["ubicacion"] for f in leer_csv(salida / "respuestas.csv")}
+    assert not any(rechazado.requisito_ids[0] in u for u in ubicaciones) and ubicaciones
+
+
+def test_reanudar_sin_ninguna_decision_termina_con_todo_pendiente(salida):
+    grafo = construir()
+    _, config = ejecutar(demo=True, grafo=grafo)
+    final = reanudar(grafo, config, {})
+    assert final["informe"] and {h.revision_humana for h in final["hallazgos"]} == {"pendiente"}
+
+
+def test_sin_hallazgos_no_se_espera_al_humano(simular, salida):
+    simular([REQ])
+    final = correr(modo_lote=False)
+    assert "__interrupt__" not in final and final["informe"]

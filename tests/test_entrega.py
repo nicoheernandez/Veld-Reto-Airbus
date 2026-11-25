@@ -21,6 +21,11 @@ def test_solo_salen_defectos_y_con_ubicacion_del_requisito():
     assert (filas[0].documento, filas[0].ubicacion, filas[0].clausula) == ("SRS-SEC-C2L", "C2L-SEC-025 (§6.4)", "IS.I.OR.210")
 
 
+def test_lo_rechazado_por_el_revisor_no_sale():
+    assert a_filas([_h(revision_humana="rechazado")], REQ) == []
+    assert len(a_filas([_h(revision_humana="pendiente")], REQ)) == 1
+
+
 def test_duplicados_se_quedan_con_el_de_mas_confianza():
     filas = a_filas([_h(id="H-1", confianza=0.6, justificacion="a"), _h(id="H-2", confianza=0.95, justificacion="b")], REQ)
     assert [f.justificacion for f in filas] == ["b"]

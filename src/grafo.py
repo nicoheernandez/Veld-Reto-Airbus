@@ -5,7 +5,8 @@ Supervisor → Extractor → Auditor (LLM) → Reglas (código) → Trazabilidad
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
 o cero hallazgos es un resultado válido y llega al informe (CSV vacío).
-Uso: `python -m src.grafo --demo` (datos de fixtures/, aprueba todo automáticamente).
+Uso: `python -m src.grafo --demo` (datos de fixtures/). La CLI va en modo lote: no espera a nadie ni
+da nada por aprobado; `--revisar` activa la pausa para el humano.
 """
 
 from __future__ import annotations
@@ -17,12 +18,14 @@ from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from src import esquemas
 from src.agentes import auditor, critico, extractor, reglas, trazabilidad
 from src.config import PARTE_POR_DEFECTO
-from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito
+from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
 from src.informe import generar
 
 
@@ -34,8 +37,8 @@ def _sumar(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:
 class Estado(TypedDict, total=False):
     # Configuración
     demo: bool
-    modo_lote: bool  # ejecución desatendida
-    auto_aprobar: bool
+    modo_lote: bool  # ejecución desatendida: sin pausa para el humano y sin aprobar nada
+    auto_aprobar: bool  # alias antiguo de modo_lote (compatibilidad)
     documento: str | None  # un documento (compatibilidad)
     documentos: list[str]  # rutas de los PDF: se auditan juntos (cruce entre documentos)
     parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
@@ -111,12 +114,17 @@ def revision_humana(estado: Estado) -> dict:
     """Pausa el grafo para que el ingeniero apruebe, rechace o corrija cada hallazgo.
 
     Se reanuda con Command(resume={hallazgo_id: {"estado": "...", "comentario": "..."}}).
+    En modo lote no hay pausa y nadie aprueba nada: los hallazgos quedan «pendiente» y se dice en su traza.
     """
-    hallazgos = [h.model_copy(deep=True) for h in estado["hallazgos"]]
-    if estado.get("auto_aprobar"):
-        decisiones = {h.id: {"estado": "aprobado"} for h in hallazgos}
-    else:
-        decisiones = interrupt({"hallazgos": [h.model_dump(mode="json") for h in hallazgos]})
+    hallazgos = [h.model_copy(deep=True) for h in estado.get("hallazgos", [])]
+    if estado.get("modo_lote") or estado.get("auto_aprobar"):
+        for h in hallazgos:
+            h.revision_humana = "pendiente"
+            h.traza.append("exportado en lote, sin revisar")
+        return {"hallazgos": hallazgos, "revision_hecha": True}
+    if not hallazgos:
+        return {"revision_hecha": True}  # nada que revisar: no se espera a nadie
+    decisiones = interrupt({"hallazgos": [h.model_dump(mode="json") for h in hallazgos]})
     for h in hallazgos:
         d = decisiones.get(h.id, {})
         h.revision_humana = d.get("estado", "pendiente")
@@ -127,6 +135,15 @@ def revision_humana(estado: Estado) -> dict:
 
 def informe(estado: Estado) -> dict:
     return {"informe": generar(estado)}
+
+
+def _memoria() -> InMemorySaver:
+    """Punto de control que declara nuestros modelos: LangGraph avisa al leer tipos sin declarar y piensa bloquearlos."""
+    tipos = [t for t in vars(esquemas).values() if isinstance(t, type) and t.__module__ == esquemas.__name__]
+    try:
+        return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=tipos))
+    except TypeError:  # langgraph-checkpoint anterior a este parámetro
+        return InMemorySaver()
 
 
 def construir():
@@ -145,11 +162,12 @@ def construir():
     g.add_conditional_edges("supervisor", lambda e: e["siguiente"], destinos + [END])
     for nodo in destinos:
         g.add_edge(nodo, "supervisor")
-    return g.compile(checkpointer=InMemorySaver())
+    return g.compile(checkpointer=_memoria())
 
 
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
-             parte: str = PARTE_POR_DEFECTO) -> tuple[dict, dict]:
+             parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, grafo=None) -> tuple[dict, dict]:
+    """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`."""
     if isinstance(documentos, str):
         documentos = [documentos]
     # Una carpeta = todos sus PDF (así funciona igual en Windows, sin comodines)
@@ -157,24 +175,48 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
     for d in documentos or []:
         rutas += sorted(str(x) for x in Path(d).rglob("*.pdf")) if Path(d).is_dir() else [d]
     documentos = rutas
-    grafo = construir()
+    grafo = construir() if grafo is None else grafo
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "auto_aprobar": auto_aprobar}
+    entrada = {"documentos": documentos or [], "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar}
     estado = grafo.invoke(entrada, config)
     return estado, config
 
 
 def reanudar(grafo, config: dict, decisiones: dict) -> dict:
-    return grafo.invoke(Command(resume=decisiones), config)
+    # Con un diccionario vacío LangGraph no reanuda: "" no es ningún hallazgo, así que todo queda pendiente
+    return grafo.invoke(Command(resume=decisiones or {"": {}}), config)
+
+
+def revisar_en_consola(hallazgos: list[dict], leer=input) -> dict[str, dict]:
+    """Decisiones de `--revisar` (los «Cumple» no se preguntan). Enter, o quedarse sin entrada, deja el hallazgo pendiente."""
+    teclas = {"a": "aprobado", "r": "rechazado", "c": "corregido"}
+    decisiones = {}
+    for h in hallazgos:
+        if h["veredicto"] == Veredicto.CUMPLE.value:
+            continue
+        donde = h["ubicacion"] or ", ".join(h["requisito_ids"])
+        print(f"\n{h['id']} · {h['documento'] or 'sin documento'} · {donde} · {h['veredicto']}\n  {h['justificacion']}")
+        try:
+            tecla = leer("  [a]probar, [r]echazar, [c]orregir, Enter = pendiente: ").strip().lower()[:1]
+            if tecla in teclas:
+                decisiones[h["id"]] = {"estado": teclas[tecla]}
+                decisiones[h["id"]]["comentario"] = leer("  Comentario: ").strip() or None
+        except EOFError:
+            break
+    return decisiones
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Auditoría de cumplimiento")
     p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
-    p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure y aprobar todo")
+    p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure")
+    p.add_argument("--revisar", action="store_true", help="Parar en la revisión humana (por defecto, modo lote)")
     p.add_argument("--parte", default=PARTE_POR_DEFECTO, help="Part aplicable (IS.I.OR por defecto)")
     args = p.parse_args()
-    final, _ = ejecutar(args.documentos, demo=args.demo, auto_aprobar=args.demo, parte=args.parte)
+    grafo = construir()
+    final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte, grafo=grafo)
+    if "__interrupt__" in final:
+        final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
     resumen = final["informe"]["resumen"]
     print(f"Requisitos: {len(final['requisitos'])} · Hallazgos: {len(final['hallazgos'])} · {resumen}")
     print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
