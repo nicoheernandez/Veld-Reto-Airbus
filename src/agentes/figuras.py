@@ -1,10 +1,13 @@
 """Figuras con modelo de visión (VLM) · puesto 4 (nivel 4 · multimodal).
 
-Los defectos de figura de la clave se repiten en forma: un diagrama conecta sistemas externos
-directamente a la zona operativa sin DMZ ni cortafuegos; omite un paso que el texto exige
-(aprobación, recuperación, autenticación mutua…); o dibuja un protocolo sin protección. Siempre
-se detectan contrastando la figura con la prosa o con un requisito. Este módulo solo describe la
-figura de forma estructurada; la comparación la hacen el auditor o el crítico.
+Los defectos de figura se repiten en forma: el texto AFIRMA algo y el diagrama lo contradice u omite. Un
+diagrama conecta sistemas externos directamente a la zona operativa aunque el texto diga que todo termina en la
+DMZ; omite un paso que el texto exige (aprobación, recuperación, autenticación mutua…) o lo cambia de orden; o
+dibuja sin protección un flujo que el texto exige proteger. Por eso cada figura se revisa con una sola llamada
+al modelo de visión, con la imagen, su pie y la prosa del documento (primero el párrafo que la presenta: en los
+procedimientos los pasos están en otro apartado). El modelo devuelve la descripción y las inconsistencias; el
+código no se fía de él: la frase citada tiene que estar literalmente en la prosa del documento (misma función que
+trazabilidad) y la cláusula tiene que ser un punto IS.I.OR.2xx de la normativa.
 
 Entrada (la produce el puesto 1 con `extractor.exportar_figuras(docs, carpeta)`, formato acordado el 25/11):
   figuras.json · lista de {documento, pagina, pie, apartado, ubicacion, sha256} (+ archivo, bbox, que aquí no se usan)
@@ -13,70 +16,111 @@ El PNG de cada entrada se localiza por su sha256 (no depende del nombre del arch
 
 En el grafo (`nodo`), figuras.json se genera en cada ejecución en `<salida>/figuras/` llamando a la función del
 puesto 1 con los `documentos_info` del estado: así nunca se describe un figuras.json de otro corpus. Si el extractor
-aún no tiene esa función, se usa `salidas/extraccion/figuras/figuras.json` (lo deja `extractor.guardar()`), solo con
-los documentos de esta ejecución.
+no tiene esa función, se usa `salidas/extraccion/figuras/figuras.json`, solo con los documentos de esta ejecución.
 
-Salida: el extractor ya crea un `Requisito` por pie «Figura N.» (canal="figura", con el texto del pie). Este módulo
-lo COMPLETA, emparejando por documento y ubicación (o, si no, por documento e id): texto 'pie — Pasos: a → b → c'
-(o 'pie — Elementos: …' si no es un flujo) y `figuras` con el tipo. No se duplica: el informe indexa por
-(documento, id). Una figura descrita que el extractor no tenga se añade como requisito nuevo.
+Salida del `nodo` (va DESPUÉS del auditor, que reescribe la lista de hallazgos; el auditor solo juzga prosa):
+- requisitos: el extractor ya crea un `Requisito` por pie «Figura N.»; aquí se COMPLETA (texto 'pie — Pasos: a → b'
+  o 'pie — Elementos: …' y `figuras` con el tipo), emparejando por documento y ubicación o id. No se duplica.
+- hallazgos: los que había más, como mucho, uno por figura (Inconsistencia, ubicación de la figura, origen 'vlm',
+  cita literal del documento). Con confianza < UMBRAL_CONFIANZA o cita no literal: Requiere revisión (no va al CSV).
 
 - La visión es una función sustituible (`Vision`): en los tests y en demo se pasa una simulada.
   La real (`vision_azure`) crea el cliente solo con `src/config.py` y usa `despliegue("vision")`.
 - Hasta PARALELO llamadas a la vez: la latencia es el cuello de botella, no la cuota (evaluacion/NOTAS.md).
-- Caché en cache/figuras.json por sha256 de la imagen: el VLM es lento y caro.
+- Caché en cache/figuras.json por imagen, contexto y versión del prompt: el VLM es lento y caro.
 - Si la visión falla con una figura, se apunta en el log y se sigue con las demás.
 
-Uso:  python -m src.agentes.figuras [ruta/figuras.json]
+Uso:  python -m src.agentes.figuras [figuras.json] [--requisitos salidas/extraccion/requisitos.json] [--hallazgos h.json]
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
 import logging
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from src.config import FIXTURES, RAIZ, SALIDAS
-from src.esquemas import Requisito
+from src.agentes.trazabilidad import verificar_en_documento
+from src.config import DATOS, FIXTURES, RAIZ, SALIDAS
+from src.esquemas import Cita, Clausula, Hallazgo, Requisito, TipoClausula, TipoHallazgo, Veredicto
 
 log = logging.getLogger(__name__)
 
 FIGURAS_JSON = SALIDAS / "extraccion" / "figuras" / "figuras.json"
+NORMATIVA = DATOS / "normativa.json"
 CACHE = RAIZ / "cache" / "figuras.json"
 PARALELO = 8  # llamadas de visión a la vez
+MAX_CONTEXTO = 24_000  # caracteres de prosa por figura (~6.000 tokens)
+UMBRAL_CONFIANZA = 0.6  # el mismo que el crítico: por debajo, Requiere revisión
+CLAUSULA_RESIDUAL = "IS.I.OR.210"  # si el modelo no da un punto válido (misma decisión que el auditor)
+VERSION_PROMPT = "v2-comparar"  # forma parte de la clave de la caché: cambiar el prompt invalida lo guardado
+RE_PUNTO = re.compile(r"^IS\.I\.OR\.2\d\d$")
 
 # ---------------------------------------------------------------- Prompt (ejemplos inventados, nunca de la clave)
-PROMPT_SISTEMA = """Eres un analista de ciberseguridad que describe diagramas de documentación técnica aeronáutica.
-Recibes la imagen de UNA figura, su pie y el apartado donde aparece. Describe lo que se VE, sin interpretar
-ni juzgar si cumple nada: otra persona comparará tu descripción con el texto.
+PROMPT_SISTEMA = """Eres auditor de documentación de ciberseguridad aeronáutica. Recibes la imagen de UNA figura de un
+documento, su pie, la lista de puntos de Part-IS (IS.I.OR) y la prosa del documento: primero el párrafo que presenta
+la figura y después el resto.
 
-Devuelve:
-- tipo: uno de «flujo», «arquitectura», «ciclo», «topología», «secuencia» u «otro».
-- elementos: cajas, zonas, actores, sistemas y controles dibujados, con su etiqueta literal.
-  Incluye las conexiones como «A → B (protocolo)» cuando haya flechas o líneas con nombre.
-- pasos: SOLO en flujos, ciclos y secuencias; los pasos en el orden del dibujo, con su etiqueta literal.
-  Si una flecha salta un paso o vuelve atrás, respétalo tal cual. En arquitecturas y topologías, lista vacía.
+Haz dos cosas.
 
-Copia las etiquetas exactamente como aparecen (mayúsculas, abreviaturas y números incluidos).
-No inventes elementos que no estén dibujados. Si algo no se lee, no lo incluyas.
+1. descripcion: describe lo que se VE.
+- tipo: «flujo», «arquitectura», «ciclo», «topología», «secuencia» u «otro».
+- elementos: cajas, zonas, actores, sistemas y controles, con su etiqueta literal. Incluye las conexiones como
+  «A → B (etiqueta)» cuando la flecha o la línea tenga nombre.
+- pasos: SOLO en flujos, ciclos y secuencias, en el orden del dibujo y con su etiqueta literal. En el resto, vacía.
+Copia las etiquetas exactamente. No inventes nada que no esté dibujado.
 
-Ejemplo 1 (inventado). Pie: «Figura 4. Proceso de baja de usuarios», apartado §5.2.
-{"tipo": "flujo", "elementos": ["RR. HH.", "Responsable de sistemas", "Directorio corporativo"],
- "pasos": ["Comunicar baja", "Bloquear cuenta", "Revocar certificados", "Archivar registro"]}
+2. inconsistencias: compara la figura con la prosa. Hay inconsistencia SOLO si la prosa AFIRMA explícitamente algo
+que la figura contradice u omite:
+- la prosa exige un paso, control o actividad y la figura no lo dibuja, o lo dibuja en otro orden;
+- la prosa dice que algo pasa por un elemento (DMZ, cortafuegos, pasarela…) y la figura dibuja un camino que lo evita;
+- la prosa exige una protección (cifrado, autenticación…) y la figura dibuja ese flujo sin ella o con una etiqueta que
+  la niega.
+NO es inconsistencia: que la figura tenga más detalle que la prosa; que la prosa sea genérica y la figura la cumpla
+de forma concreta; que la figura no dibuje algo que la prosa no menciona; sinónimos o diferencias de redacción; tu
+opinión sobre si el diseño es bueno.
+Para cada una:
+- explicacion: una frase «La prosa dice … pero la figura …».
+- cita_texto: el fragmento de la PROSA que la figura contradice, copiado literalmente, sin cambiar una letra. Nunca
+  texto de la figura.
+- clausula: el punto IS.I.OR.2xx de la lista que mejor encaja; si ninguno es más específico, IS.I.OR.210.
+- confianza: de 0 a 1; por debajo de 0,6 si dudas de cómo se lee la imagen.
+Si no hay ninguna, lista vacía. Es mejor no señalar nada que señalar algo dudoso.
 
-Ejemplo 2 (inventado). Pie: «Figura 2. Zonas de red del centro de mantenimiento», apartado §3.1.
-{"tipo": "arquitectura",
- "elementos": ["Internet", "Cortafuegos perimetral", "DMZ", "Servidor de actualizaciones", "Red de taller",
-               "Internet → Cortafuegos perimetral", "Cortafuegos perimetral → DMZ (HTTPS)",
-               "DMZ → Red de taller (SFTP)"],
- "pasos": []}
+Ejemplo 1 (inventado). Pie: «Figura 4. Proceso de baja de usuarios». Prosa: «La baja se comunica, la aprueba el
+responsable de sistemas y la cuenta se bloquea en 24 horas.» La figura dibuja Comunicar baja → Bloquear cuenta →
+Archivar registro.
+{"descripcion": {"tipo": "flujo", "elementos": ["Comunicar baja", "Bloquear cuenta", "Archivar registro"],
+  "pasos": ["Comunicar baja", "Bloquear cuenta", "Archivar registro"]},
+ "inconsistencias": [{"explicacion": "La prosa exige la aprobación del responsable de sistemas, pero la figura pasa de
+  comunicar la baja a bloquear la cuenta sin ese paso.", "cita_texto": "la aprueba el responsable de sistemas",
+  "clausula": "IS.I.OR.210", "confianza": 0.85}]}
+
+Ejemplo 2 (inventado). Pie: «Figura 2. Zonas de red del centro de mantenimiento». Prosa: «Todo el tráfico desde
+Internet atraviesa el cortafuegos perimetral.» La figura dibuja Internet → Cortafuegos perimetral → DMZ y, además,
+una flecha «acceso de soporte» de Internet a la Red de taller.
+{"descripcion": {"tipo": "arquitectura", "elementos": ["Internet", "Cortafuegos perimetral", "DMZ", "Red de taller",
+  "Internet → Cortafuegos perimetral", "Cortafuegos perimetral → DMZ", "Internet → Red de taller (acceso de soporte)"],
+  "pasos": []},
+ "inconsistencias": [{"explicacion": "La prosa dice que todo el tráfico desde Internet atraviesa el cortafuegos, pero
+  la figura dibuja un acceso de soporte de Internet a la Red de taller que lo evita.",
+  "cita_texto": "Todo el tráfico desde Internet atraviesa el cortafuegos perimetral", "clausula": "IS.I.OR.210",
+  "confianza": 0.9}]}
+
+Ejemplo 3 (inventado, sin inconsistencia). Pie: «Figura 3. Flujo de telemetría». Prosa: «Los datos de telemetría
+viajan siempre por canales cifrados.» La figura dibuja Sensor → Pasarela (TLS 1.2) → Archivo (TLS 1.3).
+{"descripcion": {"tipo": "flujo", "elementos": ["Sensor", "Pasarela", "Archivo", "Sensor → Pasarela (TLS 1.2)",
+  "Pasarela → Archivo (TLS 1.3)"], "pasos": ["Sensor", "Pasarela", "Archivo"]},
+ "inconsistencias": []}
+(TLS 1.2 es un canal cifrado y la prosa no exige una versión concreta.)
 """
 
 
@@ -92,19 +136,35 @@ class EntradaFigura(BaseModel):
 
 
 class FiguraDescrita(BaseModel):
-    """Salida estructurada del modelo de visión."""
+    """Lo que se ve en la figura."""
 
     tipo: str = Field(description="flujo, arquitectura, ciclo, topología, secuencia u otro")
     elementos: list[str] = Field(default_factory=list)
     pasos: list[str] = Field(default_factory=list, description="Pasos en orden, con su etiqueta literal")
 
 
-Vision = Callable[[bytes, EntradaFigura], FiguraDescrita]
+class Inconsistencia(BaseModel):
+    """Algo que la prosa afirma y la figura contradice u omite."""
+
+    explicacion: str = Field(description="«La prosa dice … pero la figura …»")
+    cita_texto: str = Field(description="Fragmento literal de la prosa que la figura contradice")
+    clausula: str = Field(description="Punto IS.I.OR.2xx")
+    confianza: float = Field(description="De 0 a 1")
+
+
+class RevisionFigura(BaseModel):
+    """Salida estructurada del modelo de visión: una por figura."""
+
+    descripcion: FiguraDescrita
+    inconsistencias: list[Inconsistencia] = Field(default_factory=list)
+
+
+Vision = Callable[[bytes, EntradaFigura, str], RevisionFigura]
 
 
 # ---------------------------------------------------------------- Visión real (Azure) y simulada (demo)
 
-def vision_azure(png: bytes, figura: EntradaFigura) -> FiguraDescrita:
+def vision_azure(png: bytes, figura: EntradaFigura, contexto: str) -> RevisionFigura:
     """Una llamada al despliegue 'vision' con salida estructurada. Un reintento si la respuesta no valida."""
     from src.config import cliente_llm, despliegue
 
@@ -112,27 +172,61 @@ def vision_azure(png: bytes, figura: EntradaFigura) -> FiguraDescrita:
     mensajes = [
         {"role": "system", "content": PROMPT_SISTEMA},
         {"role": "user", "content": [
-            {"type": "text", "text": f"Pie: «{figura.pie}». Apartado: {figura.apartado or 'desconocido'}."},
+            {"type": "text", "text": f"Pie: «{figura.pie}». Apartado: {figura.apartado or 'desconocido'}.\n\n{contexto}"},
             {"type": "image_url", "image_url": {"url": imagen}},
         ]},
     ]
     for intento in (1, 2):
         r = cliente_llm().chat.completions.parse(  # sin temperature: gpt-6.x solo admite el valor por defecto (1)
-            model=despliegue("vision"), messages=mensajes, response_format=FiguraDescrita)
-        descrita = r.choices[0].message.parsed
-        if descrita is not None:
-            return descrita
+            model=despliegue("vision"), messages=mensajes, response_format=RevisionFigura)
+        revision = r.choices[0].message.parsed
+        if revision is not None:
+            return revision
         log.warning("figuras: respuesta no válida para %s · %s (intento %d)", figura.documento, figura.ubicacion, intento)
-    raise ValueError(f"la visión no devolvió una FiguraDescrita válida para {figura.ubicacion}")
+    raise ValueError(f"la visión no devolvió una RevisionFigura válida para {figura.ubicacion}")
 
 
-def vision_demo(png: bytes, figura: EntradaFigura) -> FiguraDescrita:
-    """Sin red: una descripción fija, para el modo demo."""
-    return FiguraDescrita(tipo="flujo", elementos=["Solicitante", "Propietario del activo"],
-                          pasos=["Solicitud", "Aprobación", "Alta"])
+def vision_demo(png: bytes, figura: EntradaFigura, contexto: str) -> RevisionFigura:
+    """Sin red: una descripción fija y ninguna inconsistencia, para el modo demo."""
+    return RevisionFigura(descripcion=FiguraDescrita(tipo="flujo", elementos=["Solicitante", "Propietario del activo"],
+                                                     pasos=["Solicitud", "Aprobación", "Alta"]))
 
 
-# ---------------------------------------------------------------- Conversión a Requisito
+# ---------------------------------------------------------------- Contexto y normativa
+
+def _sin_paragrafo(seccion: str | None) -> str:
+    return (seccion or "").strip().lstrip("§").strip()
+
+
+def contexto(figura: EntradaFigura, requisitos: list[Requisito], normas: list[Clausula] | None = None,
+             maximo: int = MAX_CONTEXTO) -> str:
+    """Texto que acompaña a la imagen: puntos IS.I.OR, el párrafo que presenta la figura y el resto de la prosa."""
+    prosa = [r for r in requisitos if r.documento == figura.documento and r.canal == "prosa"]
+    apartado = _sin_paragrafo(figura.apartado)
+    propios = [r for r in prosa if apartado and _sin_paragrafo(r.seccion) == apartado]
+    resto = [r for r in prosa if r not in propios]
+    partes = []
+    if normas:
+        partes += ["Puntos de Part-IS:", *(f"- {c.id}: {c.titulo}" for c in normas), ""]
+    partes += [f"Párrafo que presenta la figura ({figura.apartado or 'sin apartado'}):",
+               *(r.texto for r in propios), "", "Resto de la prosa del documento:",
+               *(f"[{r.ubicacion or r.id}] {r.texto}" for r in resto)]
+    texto = "\n".join(partes)
+    return texto if len(texto) <= maximo else texto[:maximo] + "\n[…]"
+
+
+def normas_isior(ruta: str | Path | None = None) -> list[Clausula]:
+    """Los puntos IS.I.OR.2xx de la normativa (id y título), para que el modelo elija la cláusula."""
+    ruta = Path(ruta or NORMATIVA)
+    if not ruta.exists():
+        log.warning("figuras: no está %s; la cláusula solo se valida por su forma", ruta)
+        return []
+    todas = TypeAdapter(list[Clausula]).validate_json(ruta.read_bytes())
+    return sorted({c.id: c for c in todas if c.tipo == TipoClausula.NORMA and RE_PUNTO.match(c.id)}.values(),
+                  key=lambda c: c.id)
+
+
+# ---------------------------------------------------------------- Conversión a Requisito y a Hallazgo
 
 def a_requisito(figura: EntradaFigura, descrita: FiguraDescrita) -> Requisito:
     nombre = figura.pie.split(".")[0].strip() or figura.ubicacion.split("(")[0].strip()  # 'Figura 1'
@@ -146,6 +240,54 @@ def a_requisito(figura: EntradaFigura, descrita: FiguraDescrita) -> Requisito:
         tabla=nombre, seccion=figura.apartado, pagina=figura.pagina,
         figuras=[f"{descrita.tipo}: {figura.pie}"],
         referencias=[figura.apartado] if figura.apartado else [],
+    )
+
+
+def _donde_esta(cita: str, documento: str, requisitos: list[Requisito]) -> Requisito | None:
+    """El requisito de prosa del documento que contiene la cita literal (misma comprobación que trazabilidad)."""
+    for r in requisitos:
+        if r.documento == documento and r.canal == "prosa":
+            prueba = Cita(clausula_id=f"{documento} {r.id}", texto_literal=cita, tipo=TipoClausula.DOCUMENTO)
+            if verificar_en_documento(prueba, {documento: [r.texto]}):
+                return r
+    return None
+
+
+def a_hallazgo(figura: EntradaFigura, revision: RevisionFigura, requisitos: list[Requisito],
+               validas: set[str], numero: int) -> Hallazgo | None:
+    """Como mucho un hallazgo por figura (la clave nunca tiene dos en la misma): el de cita literal y más confianza.
+
+    Sin cita literal en la prosa o con confianza baja, sale como Requiere revisión: el panel lo enseña y el CSV no.
+    """
+    if not revision.inconsistencias:
+        return None
+    nombre = figura.pie.split(".")[0].strip() or figura.ubicacion.split("(")[0].strip()
+    candidatas = [(i, _donde_esta(i.cita_texto, figura.documento, requisitos)) for i in revision.inconsistencias]
+    candidatas.sort(key=lambda x: (x[1] is not None, x[0].confianza), reverse=True)
+    elegida, origen_cita = candidatas[0]
+    confianza = min(max(float(elegida.confianza), 0.0), 1.0)
+    traza = [f"vlm: {len(revision.inconsistencias)} inconsistencia(s) entre la figura y la prosa ({VERSION_PROMPT})"]
+    clausula = elegida.clausula.strip()
+    if not RE_PUNTO.match(clausula) or (validas and clausula not in validas):
+        traza.append(f"vlm: cláusula «{clausula}» no válida → {CLAUSULA_RESIDUAL}")
+        clausula = CLAUSULA_RESIDUAL
+    citas, veredicto = [], Veredicto.NO_CUMPLE
+    if origen_cita is None:
+        veredicto = Veredicto.REVISAR
+        traza.append("vlm: la cita no está literalmente en la prosa del documento → Requiere revisión")
+    else:
+        citas = [Cita(clausula_id=f"{figura.documento} {origen_cita.id}", texto_literal=elegida.cita_texto,
+                      tipo=TipoClausula.DOCUMENTO, verificada=True)]
+        traza.append(f"vlm: cita literal en {origen_cita.ubicacion or origen_cita.id}")
+    if confianza < UMBRAL_CONFIANZA:
+        veredicto = Veredicto.REVISAR
+        traza.append(f"vlm: confianza {confianza:.2f} < {UMBRAL_CONFIANZA} → Requiere revisión")
+    traza += [f"vlm: también «{i.explicacion}»" for i, _ in candidatas[1:]]
+    return Hallazgo(
+        id=f"VLM-{numero:03d}", tipo=TipoHallazgo.INCONSISTENCIA, requisito_ids=[nombre], veredicto=veredicto,
+        justificacion=elegida.explicacion, citas=citas, confianza=confianza, documento=figura.documento,
+        ubicacion=figura.ubicacion, clausula=clausula, canal="figura", origen="vlm",
+        texto_resaltado=elegida.cita_texto, traza=traza,
     )
 
 
@@ -174,14 +316,15 @@ def _cache(ruta: Path) -> dict[str, dict]:
         return {}
 
 
-def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, vision: Vision | None = None,
-              cache: str | Path | None = CACHE, documentos: set[str] | None = None,
-              paralelo: int = PARALELO) -> list[Requisito]:
-    """Un Requisito por figura de figuras.json, en su orden. Las figuras sin PNG o en las que falla la visión se
+def revisar(figuras_json: str | Path = FIGURAS_JSON, requisitos: list[Requisito] | None = None, demo: bool = False,
+            vision: Vision | None = None, cache: str | Path | None = CACHE, documentos: set[str] | None = None,
+            paralelo: int = PARALELO, normas: list[Clausula] | None = None) -> list[tuple[EntradaFigura, RevisionFigura]]:
+    """Una revisión por figura de figuras.json, en su orden. Las figuras sin PNG o en las que falla la visión se
     saltan. Con `documentos`, solo las de esos documentos (las demás son de otra ejecución)."""
     if demo:
         figuras_json, vision, cache = FIXTURES / "figuras_ejemplo.json", vision or vision_demo, None
     vision = vision or vision_azure
+    requisitos = requisitos or []
     figuras_json = Path(figuras_json)
     if not figuras_json.exists():
         log.warning("figuras: no está %s (lo genera el puesto 1); sin figuras", figuras_json)
@@ -195,38 +338,57 @@ def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, visio
         entradas = [f for f in entradas if f.documento in documentos]
     pngs = {_sha256(p.read_bytes()): p for p in figuras_json.parent.glob("*.png")}
     guardado = _cache(Path(cache)) if cache else {}
-    descritas: dict[int, FiguraDescrita] = {}
-    pendientes: list[tuple[int, EntradaFigura, bytes]] = []
+    revisadas: dict[int, RevisionFigura] = {}
+    pendientes: list[tuple[int, EntradaFigura, bytes, str, str]] = []
     for i, f in enumerate(entradas):
-        if f.sha256 in guardado:
+        ctx = contexto(f, requisitos, normas)
+        clave = f"{VERSION_PROMPT}:{f.sha256}:{_sha256(ctx.encode('utf-8'))}"
+        if clave in guardado:
             try:
-                descritas[i] = FiguraDescrita.model_validate(guardado[f.sha256])
+                revisadas[i] = RevisionFigura.model_validate(guardado[clave])
                 continue
             except ValidationError:
-                log.warning("figuras: caché no válida para %s · %s, se vuelve a describir", f.documento, f.ubicacion)
+                log.warning("figuras: caché no válida para %s · %s, se vuelve a revisar", f.documento, f.ubicacion)
         png = pngs.get(f.sha256)
         if png is None and not demo:
             log.error("figuras: no hay PNG con sha256 %s… (%s · %s)", f.sha256[:12], f.documento, f.ubicacion)
             continue
-        pendientes.append((i, f, png.read_bytes() if png else b""))
+        pendientes.append((i, f, png.read_bytes() if png else b"", ctx, clave))
 
     if pendientes:
         with ThreadPoolExecutor(max_workers=max(1, min(paralelo, len(pendientes)))) as hilos:
-            futuros = {hilos.submit(vision, png, f): (i, f) for i, f, png in pendientes}
+            futuros = {hilos.submit(vision, png, f, ctx): (i, f, clave) for i, f, png, ctx, clave in pendientes}
             for futuro in as_completed(futuros):
-                i, f = futuros[futuro]
+                i, f, clave = futuros[futuro]
                 try:
-                    descritas[i] = futuro.result()
-                    guardado[f.sha256] = descritas[i].model_dump()
+                    revisadas[i] = futuro.result()
+                    guardado[clave] = revisadas[i].model_dump()
                 except Exception as e:  # una figura que falla no para las demás
                     log.error("figuras: falla la visión en %s · %s: %s: %s",
                               f.documento, f.ubicacion, type(e).__name__, e)
-    requisitos = [a_requisito(f, descritas[i]) for i, f in enumerate(entradas) if i in descritas]
     if cache:
         Path(cache).parent.mkdir(parents=True, exist_ok=True)
         Path(cache).write_text(json.dumps(guardado, ensure_ascii=False, indent=1), encoding="utf-8")
-    log.info("figuras: %d de %d figuras descritas", len(requisitos), len(entradas))
-    return requisitos
+    log.info("figuras: %d de %d figuras revisadas", len(revisadas), len(entradas))
+    return [(f, revisadas[i]) for i, f in enumerate(entradas) if i in revisadas]
+
+
+def describir(figuras_json: str | Path = FIGURAS_JSON, demo: bool = False, vision: Vision | None = None,
+              cache: str | Path | None = CACHE, documentos: set[str] | None = None,
+              paralelo: int = PARALELO, requisitos: list[Requisito] | None = None) -> list[Requisito]:
+    """Un Requisito por figura revisada (solo la descripción), en el orden de figuras.json."""
+    return [a_requisito(f, r.descripcion) for f, r in revisar(figuras_json, requisitos, demo, vision, cache,
+                                                              documentos, paralelo)]
+
+
+def hallazgos_de(revisiones: list[tuple[EntradaFigura, RevisionFigura]], requisitos: list[Requisito],
+                 normas: list[Clausula] | None = None, primero: int = 1) -> list[Hallazgo]:
+    validas = {c.id for c in normas or []}
+    salida = []
+    for f, r in revisiones:
+        if (h := a_hallazgo(f, r, requisitos, validas, primero + len(salida))) is not None:
+            salida.append(h)
+    return salida
 
 
 def completar(requisitos: list[Requisito], descritas: list[Requisito]) -> list[Requisito]:
@@ -252,7 +414,7 @@ def completar(requisitos: list[Requisito], descritas: list[Requisito]) -> list[R
 def exportar(estado: dict) -> Path | None:
     """figuras.json + PNG de esta ejecución, con la función del puesto 1 (no se toca su archivo).
 
-    None si no hay documentos con ruta, si el extractor aún no tiene `exportar_figuras` o si falla.
+    None si no hay documentos con ruta, si el extractor no tiene `exportar_figuras` o si falla.
     """
     docs = [d for d in estado.get("documentos_info") or [] if getattr(d, "ruta", None)]
     if not docs:
@@ -261,7 +423,7 @@ def exportar(estado: dict) -> Path | None:
         from src.agentes import extractor
         exportar_figuras = extractor.exportar_figuras
     except (ImportError, AttributeError):
-        log.warning("figuras: el extractor aún no tiene exportar_figuras(); se usa %s si existe", FIGURAS_JSON)
+        log.warning("figuras: el extractor no tiene exportar_figuras(); se usa %s si existe", FIGURAS_JSON)
         return None
     carpeta = Path(estado.get("salida") or SALIDAS) / "figuras"
     try:
@@ -273,18 +435,49 @@ def exportar(estado: dict) -> Path | None:
 
 
 def nodo(estado: dict) -> dict:
-    """Para el grafo (lo conecta el puesto 5, después del extractor): completa los requisitos de figura."""
+    """Para el grafo (lo conecta el puesto 5, DESPUÉS del auditor): completa los requisitos de figura y añade
+    los hallazgos de figura a los que haya."""
     requisitos = list(estado.get("requisitos", []))
     if estado.get("demo", False):
-        descritas = describir(demo=True)
+        revisiones, normas = revisar(demo=True), []
     else:
         documentos = ({d.codigo for d in estado.get("documentos_info") or [] if getattr(d, "codigo", None)}
                       | {r.documento for r in requisitos if r.documento})
-        descritas = describir(exportar(estado) or FIGURAS_JSON, cache=CACHE, documentos=documentos or None)
-    return {"requisitos": completar(requisitos, descritas)} if descritas else {}
+        normas = normas_isior()
+        revisiones = revisar(exportar(estado) or FIGURAS_JSON, requisitos, cache=CACHE,
+                             documentos=documentos or None, normas=normas)
+    if not revisiones:
+        return {}
+    res = {"requisitos": completar(requisitos, [a_requisito(f, r.descripcion) for f, r in revisiones])}
+    nuevos = hallazgos_de(revisiones, requisitos, normas)
+    if nuevos:
+        res["hallazgos"] = list(estado.get("hallazgos", [])) + nuevos
+    return res
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Revisa las figuras con visión y las compara con la prosa")
+    p.add_argument("figuras_json", nargs="?", default=str(FIGURAS_JSON))
+    p.add_argument("--requisitos", default=str(SALIDAS / "extraccion" / "requisitos.json"),
+                   help="Requisitos extraídos (para la prosa de cada documento)")
+    p.add_argument("--hallazgos", help="Guarda aquí los hallazgos de figura (JSON)")
+    args = p.parse_args(argv)
+    ruta = Path(args.requisitos)
+    requisitos = TypeAdapter(list[Requisito]).validate_json(ruta.read_bytes()) if ruta.exists() else []
+    normas = normas_isior()
+    revisiones = revisar(args.figuras_json, requisitos, normas=normas)
+    hallazgos = hallazgos_de(revisiones, requisitos, normas)
+    for f, r in revisiones:
+        print(f"{f.documento} · {f.ubicacion} · {a_requisito(f, r.descripcion).texto[:120]}")
+    print(f"\n{len(hallazgos)} hallazgos de figura:")
+    for h in hallazgos:
+        print(f"  [{h.veredicto.value} · {h.confianza:.2f} · {h.clausula}] {h.documento} · {h.ubicacion}: {h.justificacion}")
+    if args.hallazgos:
+        Path(args.hallazgos).write_text(json.dumps([h.model_dump(mode="json") for h in hallazgos], ensure_ascii=False,
+                                                   indent=1), encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    for r in describir(sys.argv[1] if len(sys.argv) > 1 else FIGURAS_JSON):
-        print(f"{r.documento} · {r.ubicacion} · {r.texto}")
+    sys.exit(main())
