@@ -293,7 +293,7 @@ def riesgo_mal_calculado(requisitos: list[Requisito], umbrales: dict[str, int] =
 def residual_mayor_que_inherente(requisitos: list[Requisito]) -> list[Hallazgo]:
     out = []
     for r in requisitos:
-        inh, res = _col(r, "inherente", "riesgo inherente"), _col(r, "residual", "riesgo residual")
+        inh, res = _col(r, "inherente", "riesgo inherente", "nivel"), _col(r, "residual", "riesgo residual")
         if not (inh and res):
             continue
         inh_n, res_n = ORDEN_NIVEL.get(inh.strip().lower()), ORDEN_NIVEL.get(res.strip().lower())

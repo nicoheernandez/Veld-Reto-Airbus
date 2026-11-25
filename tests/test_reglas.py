@@ -99,6 +99,20 @@ def test_residual_mayor_que_inherente_ignora_vocabulario_no_reconocido():
     assert reglas.residual_mayor_que_inherente([r]) == []
 
 
+def test_residual_mayor_que_inherente_columna_nivel():
+    """Las tablas de evaluación de riesgos (EVR-*, Tabla 8 de las SRS) llaman "Nivel" al riesgo
+
+    inherente, no "Inherente" (defecto real no detectado: EVR-C2L, Tabla 3 (§5), R-31).
+    """
+    r = Requisito(id="R-31", texto="t", canal="tabla", columnas={"Nivel": "Bajo", "Residual": "Alto"})
+    assert len(reglas.residual_mayor_que_inherente([r])) == 1
+
+
+def test_residual_mayor_que_inherente_columna_nivel_cumple_no_es_defecto():
+    r = Requisito(id="R-33b", texto="t", canal="tabla", columnas={"Nivel": "Alto", "Residual": "Bajo"})
+    assert reglas.residual_mayor_que_inherente([r]) == []
+
+
 def test_riesgo_mal_calculado_ignora_nivel_no_reconocido():
     r = Requisito(id="R-33", texto="t", canal="tabla", columnas={"P": "4", "I": "4", "Nivel": "N/A"})
     assert reglas.riesgo_mal_calculado([r]) == []
