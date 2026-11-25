@@ -164,3 +164,41 @@ def test_un_defecto_por_requisito_gana_la_mayor_confianza(llm):
         pares=[_defecto("DEM-SEC-002 ↔ DEM-SEC-005", tipo="Inconsistencia", confianza=0.7)])
     [h] = _auditar([_req(i) for i in range(1, 7)])
     assert h.ubicacion == "DEM-SEC-002 (§6.2)"
+
+
+# ---------------------------------------------------------------- nodo()
+
+
+def test_nodo_pasa_parametros_y_documentos_del_estado(monkeypatch):
+    recibido = {}
+
+    def espia(requisitos, parametros=None, documentos=None, demo=False, **kw):
+        recibido.update(requisitos=requisitos, parametros=parametros, documentos=documentos, demo=demo)
+        return []
+
+    monkeypatch.setattr(auditor, "auditar", espia)
+    reqs = [_req(1)]
+    res = auditor.nodo({"requisitos": reqs, "parametros": PARAMETROS, "documentos_info": DOCUMENTOS})
+    assert recibido == {"requisitos": reqs, "parametros": PARAMETROS, "documentos": DOCUMENTOS, "demo": False}
+    assert res == {"hallazgos": [], "auditor_hecho": True}
+
+
+def test_nodo_sin_parametros_ni_documentos_pasa_none(monkeypatch):
+    recibido = {}
+    monkeypatch.setattr(auditor, "auditar", lambda r, parametros=None, documentos=None, demo=False, **kw:
+                        recibido.update(parametros=parametros, documentos=documentos) or [])
+    auditor.nodo({"requisitos": [_req(1)]})
+    assert recibido == {"parametros": None, "documentos": None}
+
+
+def test_nodo_real_con_none_funciona(llm, monkeypatch):
+    """Con parametros y documentos_info a None, el auditor real (LLM falso) sigue funcionando."""
+    import functools
+
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")})
+    monkeypatch.setattr(auditor, "auditar", functools.partial(auditor.auditar, normas=NORMAS, cache=None))
+    res = auditor.nodo({"requisitos": [_req(1)], "parametros": None, "documentos_info": None})
+    [h] = res["hallazgos"]
+    assert h.ubicacion == "DEM-SEC-001 (§6.1)" and "auditor: veredicto inicial" in h.traza
+    assert "(no disponibles)" in falso.llamadas[0][0]["content"]  # sin STD
+    assert "desconocido" in falso.llamadas[0][1]["content"]  # sin documentos_info

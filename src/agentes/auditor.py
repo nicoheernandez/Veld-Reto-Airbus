@@ -437,7 +437,8 @@ def nodo(estado: dict) -> dict:
             for h in estado["hallazgos"]
         ]
         return {"hallazgos": hallazgos, "reevaluar": [], "trazabilidad_hecha": False, "critica_hecha": False}
-    hallazgos = auditar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"), demo=demo)
+    hallazgos = auditar(estado["requisitos"], parametros=estado.get("parametros"),
+                        documentos=estado.get("documentos_info"), demo=demo)
     for h in hallazgos:
         h.traza.append("auditor: veredicto inicial")
     return {"hallazgos": hallazgos, "auditor_hecho": True}
