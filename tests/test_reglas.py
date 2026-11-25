@@ -2,9 +2,48 @@
 
 from src.agentes import reglas
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Parametro, Requisito
+from src.esquemas import Documento, Parametro, Requisito
 
 REQS = cargar_fixture("requisitos_ejemplo", Requisito)
+REGISTROS = cargar_fixture("registros_ejemplo", Requisito)
+
+# Valores de prueba deliberadamente distintos de los reales de STD-SEC-001 (p. ej. revisión de accesos
+# cada 6 meses, corrección de críticas en 7 días): así no hay ningún valor del corpus en el código.
+PARAM_REVISION_ACCESOS = Parametro(
+    clave="revision_accesos", valor=8, unidad="meses",
+    texto="Los derechos de acceso se revisan con una periodicidad máxima de 8 meses (valor de prueba).",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_PARCHEO_CRITICA = Parametro(
+    clave="correccion_vulnerabilidades_criticas", valor=15, unidad="dias",
+    texto="La corrección de una vulnerabilidad de severidad crítica tiene un plazo de prueba de 15 días desde la detección.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_PARCHEO_ALTA = Parametro(
+    clave="correccion_vulnerabilidades_altas", valor=50, unidad="dias",
+    texto="La corrección de una vulnerabilidad de severidad alta tiene un plazo de prueba de 50 días desde la detección.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_ROTACION = Parametro(
+    clave="rotacion_claves", valor=6, unidad="meses",
+    texto="Las claves se rotarán como máximo cada 6 meses.",
+    fuente="STD-SEC-001 §4.2", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_RETENCION = Parametro(
+    clave="retencion_registros_isms", valor=3, unidad="anios",
+    texto="Los registros del ISMS se conservarán durante un mínimo de 3 años.",
+    fuente="STD-SEC-001 §4.5", clausula="IS.I.OR.230", comparacion="min",
+)
+PARAM_REVOCACION = Parametro(
+    clave="revocacion_accesos", valor=48, unidad="horas",
+    texto="La revocación de una cuenta tras la baja o el cambio de función tiene un plazo de prueba de 48 horas.",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+# Fechas de corte reales de los documentos copiados en fixtures/registros_ejemplo.json.
+DOCS_REGISTROS = [
+    Documento(codigo="REG-ACC-2026", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro"),
+    Documento(codigo="REG-VUL-2026", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro"),
+]
 
 
 def _ub(hs):
@@ -19,6 +58,12 @@ def test_recomendacion():
 def test_referencia_rota():
     hs = reglas.referencia_rota(REQS)
     assert _ub(hs) == {"DEM-SEC-007 (§6.4)"} and hs[0].clausula == "—" and hs[0].tipo == "Trazabilidad incorrecta"
+
+
+def test_referencia_rota_no_marca_una_referencia_cruzada_a_otro_documento():
+    """Falso positivo evitado: dos documentos comparten la convención de prefijo de ID."""
+    otro_doc = Requisito(id="DEM-SEC-099", texto="Requisito real en otro documento.", documento="OTRO-DOC")
+    assert reglas.referencia_rota(REQS + [otro_doc]) == []
 
 
 def test_id_duplicado():
@@ -38,6 +83,17 @@ def test_residual_mayor_que_inherente():
     assert len(reglas.residual_mayor_que_inherente([r])) == 1
 
 
+def test_residual_mayor_que_inherente_ignora_vocabulario_no_reconocido():
+    """Falso positivo evitado: si el nivel no es del vocabulario esperado, no se adivina."""
+    r = Requisito(id="R-32", texto="t", canal="tabla", columnas={"Inherente": "N/A", "Residual": "Alto"})
+    assert reglas.residual_mayor_que_inherente([r]) == []
+
+
+def test_riesgo_mal_calculado_ignora_nivel_no_reconocido():
+    r = Requisito(id="R-33", texto="t", canal="tabla", columnas={"P": "4", "I": "4", "Nivel": "N/A"})
+    assert reglas.riesgo_mal_calculado([r]) == []
+
+
 def test_comparar_parametro_convierte_unidades():
     p = Parametro(clave="revocacion_accesos", valor=24, unidad="horas", texto="t", fuente="STD")
     assert reglas.comparar_parametro(1, "dias", p)
@@ -50,3 +106,222 @@ def test_las_reglas_citan_texto_real():
     for h in reglas.aplicar(REQS):
         r = next(x for x in REQS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+def test_aplicar_admite_parametros_y_documentos_sin_romper_la_firma_antigua():
+    """`aplicar(requisitos)` sigue funcionando igual (compatibilidad con el resto del equipo)."""
+    assert reglas.aplicar(REQS) == reglas.aplicar(REQS, None, None)
+
+
+def test_plazo_registro_revision_de_accesos_fuera_de_plazo():
+    """Fila real de REG-ACC-2026 Tabla 2: 426 días entre 'Revisión anterior' y 'Revisión'."""
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_REVISION_ACCESOS], DOCS_REGISTROS)
+    assert _ub(hs) == {"Tabla 2, TLM (revisión del 2025-07-04)"}
+    assert hs[0].clausula == "IS.I.OR.210"
+    assert "426 días" in hs[0].justificacion
+
+
+def test_plazo_registro_revision_de_accesos_dentro_de_plazo_no_es_defecto():
+    """Misma fila real, revisión siguiente: 174 días, dentro del máximo de prueba (8 meses)."""
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_REVISION_ACCESOS], DOCS_REGISTROS)
+    assert "Tabla 2, TLM (revisión del 2025-12-25)" not in _ub(hs)
+
+
+def test_plazo_registro_no_empareja_alta_de_cuenta_con_revocacion():
+    """Falso positivo evitado: REG-ACC-2026 Tabla 1 empareja 'Alta de la cuenta' con 'Revocación'
+
+    (antigüedad de la cuenta), no la baja real de la persona (eso vive en REG-PER-2026 y es un
+    cruce de fase B). Con una fila real revocada 4 años después de darse de alta, no debe saltar.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_REVISION_ACCESOS], DOCS_REGISTROS)
+    assert "Tabla 1, cuenta adm1012" not in _ub(hs)
+
+
+def test_plazo_registro_distingue_vulnerabilidad_critica_de_alta():
+    """Con los dos parámetros a la vez, cada severidad se compara con su propio plazo (no con
+
+    el de cualquier otra): una vulnerabilidad 'Alta' corregida en 1 día cumple de sobra (VUL-2026-001
+    no aparece), pero una 'Crítica' corregida en 61 días (fila real) incumple su plazo, mucho más corto.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA], DOCS_REGISTROS)
+    ubs = _ub(hs)
+    assert "Tabla 1, VUL-2026-071" in ubs
+    assert "Tabla 1, VUL-2026-001" not in ubs
+    critica = next(h for h in hs if h.ubicacion == "Tabla 1, VUL-2026-071")
+    assert "61 días" in critica.justificacion
+
+
+def test_plazo_registro_fila_abierta_se_mide_hasta_la_fecha_de_corte():
+    """Fila real VUL-2026-080: 'Corrección: Pendiente', severidad Alta; se mide hasta 2026-09-30."""
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_PARCHEO_ALTA], DOCS_REGISTROS)
+    ubs = _ub(hs)
+    assert "Tabla 1, VUL-2026-080" in ubs
+    assert "Tabla 1, VUL-2026-001" not in ubs  # corregida en 1 día: cumple de sobra
+
+
+def test_plazo_registro_no_afirma_incumplimiento_si_hay_excepcion_citada():
+    """Falso positivo real evitado: VUL-2026-020 (fila real) está 'Pendiente' muy por encima del
+
+    plazo de prueba, pero cita 'Excepción: EXC-024'. Si esa excepción es válida (vigente y para
+    el sistema correcto) solo se sabe cruzando con REG-EXC-2026 — eso es de fase B — así que hoy
+    no se afirma el incumplimiento solo con esta fila.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_PARCHEO_CRITICA], DOCS_REGISTROS)
+    assert "Tabla 1, VUL-2026-020" not in _ub(hs)
+
+
+def test_plazo_registro_sin_parametros_de_tiempo_no_hace_nada():
+    assert reglas.plazo_registro(REGISTROS, [], DOCS_REGISTROS) == []
+    assert reglas.plazo_registro(REGISTROS, None, DOCS_REGISTROS) == []
+
+
+def test_fecha_admite_iso_y_dd_mm_aaaa():
+    assert reglas._fecha("2026-01-05") == reglas._fecha("05/01/2026")
+    assert reglas._fecha("31/02/2026") is None  # fecha inválida: no revienta
+    assert reglas._fecha("no es una fecha") is None
+
+
+def test_normalizar_unidad_devuelve_none_si_no_reconoce_la_palabra():
+    assert reglas._normalizar_unidad("horas") == "horas"
+    assert reglas._normalizar_unidad("quincenas") is None
+
+
+def test_mejor_parametro_exige_minimo_de_palabras_compartidas():
+    # Una sola palabra compartida ("acceso") no basta para emparejar.
+    debil = Parametro(clave="acceso_generico", valor=1, unidad="dias", texto="Algo sobre el acceso.", fuente="t")
+    assert reglas._mejor_parametro("revisión anterior de accesos del sistema", [debil]) is None
+    fuerte = Parametro(clave="revision_accesos", valor=1, unidad="dias", texto="Revisión de accesos.", fuente="t")
+    assert reglas._mejor_parametro("revisión anterior de accesos del sistema", [fuerte]) is fuerte
+
+
+def test_mejor_parametro_exige_que_el_concepto_aparezca_no_solo_unidad_y_cuantificador():
+    """Dos frases sobre plazos distintos pueden compartir "máximo" + "horas" (dos palabras, cumple
+
+    el mínimo) sin tener nada que ver: el concepto del parámetro (su `clave`) tiene que aparecer
+    en la frase o no se empareja, por duda no se adivina.
+    """
+    revocacion = Parametro(clave="revocacion_accesos", valor=24, unidad="horas",
+                            texto="Los accesos se revocarán en un máximo de 24 horas tras la baja.", fuente="t")
+    notificacion = "Los incidentes se notificarán en un plazo máximo de 72 horas a través del portal."
+    assert reglas._mejor_parametro(notificacion, [revocacion]) is None
+
+
+def test_valor_fecha_o_abierta_reconoce_genero_numero_y_frases_largas():
+    for valor in ["Abierta", "abierto", "Abiertos", "En curso", "Pendiente", "Pendiente de cierre",
+                  "— (abierto)", "sin cerrar", "-", "—", ""]:
+        fecha, abierta = reglas._valor_fecha_o_abierta(valor)
+        assert fecha is None and abierta is True, valor
+    fecha, abierta = reglas._valor_fecha_o_abierta("No aplica")
+    assert fecha is None and abierta is False  # no interpretable: no se adivina en ningún sentido
+
+
+def test_valor_prosa_vs_estandar_detecta_el_incumplimiento():
+    hs = reglas.valor_prosa_vs_estandar(REGISTROS, [PARAM_ROTACION])
+    assert _ub(hs) == {"PROSA-001 (§5.2)"}
+    assert hs[0].clausula == "IS.I.OR.210" and "12" in hs[0].justificacion
+
+
+def test_valor_prosa_vs_estandar_mas_exigente_no_es_defecto():
+    hs = reglas.valor_prosa_vs_estandar(REGISTROS, [PARAM_RETENCION])
+    assert hs == []  # 5 años >= mínimo de 3: cumple de sobra
+
+
+def test_valor_prosa_vs_estandar_no_confunde_notificacion_con_revocacion():
+    """Falso positivo real visto en --demo: DEM-SEC-004 («72 horas» de notificación de incidentes)
+
+    no tiene nada que ver con el parámetro de revocación de accesos (24 horas), aunque ambas frases
+    compartan "máximo" y "horas" — son cuantificador y unidad, no el concepto. El concepto del
+    parámetro ("revocación") no aparece en la frase, así que no se genera ningún hallazgo.
+    """
+    dem_sec_004 = next(r for r in REQS if r.id == "DEM-SEC-004")
+    assert "72 horas" in dem_sec_004.texto
+    assert reglas.valor_prosa_vs_estandar([dem_sec_004], [PARAM_REVOCACION]) == []
+
+
+def test_las_reglas_nuevas_citan_texto_real():
+    parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA]
+    for h in reglas.plazo_registro(REGISTROS, parametros, DOCS_REGISTROS):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+    for h in reglas.valor_prosa_vs_estandar(REGISTROS, [PARAM_ROTACION, PARAM_RETENCION]):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
+    """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
+
+    nunca `nodo`. Con parámetros y documentos, deben verse hallazgos de plazo_registro,
+    valor_prosa_vs_estandar y cruce_personal_cuentas, no solo de las 5 reglas de base.
+    """
+    parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA, PARAM_ROTACION, PARAM_REVOCACION]
+    hs = reglas.aplicar(REGISTROS, parametros, DOCS_REGISTROS)
+    reglas_vistas = {h.traza[-1] for h in hs}
+    assert "regla plazo" in reglas_vistas
+    assert "regla valor_prosa" in reglas_vistas
+    assert "regla cruce_per_acc" in reglas_vistas
+
+
+def test_aplicar_sin_parametros_sigue_ejecutando_el_cruce_de_personal():
+    """`cruce_personal_cuentas` no necesita `Parametro` para el caso categórico (cuenta activa sin
+
+    revocar para alguien de baja, o cuenta de alguien que no figura en personal).
+    """
+    hs = reglas.aplicar(REGISTROS)
+    ubs = {h.ubicacion for h in hs}
+    assert "Tabla 1, cuenta u1005" in ubs
+    assert "Tabla 1, cuenta u9045" in ubs
+
+
+def test_cruce_personal_cuentas_detecta_cuenta_activa_sin_revocar():
+    """Filas reales de REG-PER-2026/REG-ACC-2026: E-1005 causó baja, su cuenta u1005 sigue activa."""
+    hs = reglas.cruce_personal_cuentas(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, cuenta u1005")
+    assert h.documento == "REG-ACC-2026"
+    assert h.documentos == ["REG-PER-2026"]
+    assert h.clausula == "IS.I.OR.210"
+    assert h.canal == "cruzado"
+    assert "2026-07-18" in h.justificacion
+
+
+def test_cruce_personal_cuentas_cuenta_de_persona_que_no_existe():
+    hs = reglas.cruce_personal_cuentas(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, cuenta u9045")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert h.clausula == "IS.I.OR.210"  # no es "—": sí hay un punto aplicable (control de accesos)
+
+
+def test_cruce_personal_cuentas_no_afirma_nada_de_cuentas_compartidas_sin_titular():
+    """Falso positivo evitado: una cuenta de turno ('— (turno de operación)') no es una persona
+
+    que "no figura" en el registro — es, por diseño del propio documento, una cuenta sin
+    titular individual. Afirmar lo primero sería una justificación falsa.
+    """
+    compartida = Requisito(
+        id="adm-turno-c", texto="t", canal="tabla", documento="REG-ACC-DEMO",
+        ubicacion="Tabla 1, cuenta adm-turno-c",
+        columnas={"Cuenta": "adm-turno-c", "Empleado": "— (turno de operación)", "Revocación": "—"},
+    )
+    hs = reglas.cruce_personal_cuentas(REGISTROS + [compartida])
+    assert "Tabla 1, cuenta adm-turno-c" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_personal_cuentas_revocada_tarde_necesita_parametro():
+    """Sin `Parametro` no se puede comparar el plazo de revocación: no se adivina el umbral."""
+    sin_parametro = reglas.cruce_personal_cuentas(REGISTROS)
+    assert "Tabla 1, cuenta u1087" not in {h.ubicacion for h in sin_parametro}
+
+    con_parametro = reglas.cruce_personal_cuentas(REGISTROS, [PARAM_REVOCACION])
+    h = next(x for x in con_parametro if x.ubicacion == "Tabla 1, cuenta u1087")
+    assert h.clausula == "IS.I.OR.210"
+    assert "672 horas" in h.justificacion  # 2026-05-21 09:14 -> 2026-06-18 09:14 = 28 días
+
+
+def test_cruce_personal_cuentas_revocada_a_tiempo_no_es_defecto():
+    hs = reglas.cruce_personal_cuentas(REGISTROS, [PARAM_REVOCACION])
+    assert "Tabla 1, cuenta u9999 (demo)" not in {h.ubicacion for h in hs}  # 30 min: cumple de sobra
+
+
+def test_cruce_personal_cuentas_sin_registro_de_personal_no_hace_nada():
+    solo_cuentas = [r for r in REGISTROS if r.documento != "REG-PER-2026"]
+    assert reglas.cruce_personal_cuentas(solo_cuentas, [PARAM_REVOCACION]) == []
