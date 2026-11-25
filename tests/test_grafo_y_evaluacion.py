@@ -135,6 +135,21 @@ def test_fuera_de_clave_compara_densidades():
     assert (r["densidad_dentro"], r["densidad_fuera"]) == (1.5, 2.0)
 
 
+def test_inventario_cuenta_pies_de_figura(tmp_path):
+    import pymupdf
+    from evaluacion.inventario_figuras import estimacion, inventariar
+    (tmp_path / "01_especificaciones").mkdir()
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((72, 72), "Texto del apartado §2.3 con una figura.\nFigura 1. Arquitectura de red\nFigura 2: Flujo de altas")
+    p.draw_rect(pymupdf.Rect(72, 200, 300, 300))
+    doc.new_page().insert_text((72, 72), "Una página sin figuras, que menciona la Figura 1 en mitad de la frase.")
+    doc.save(tmp_path / "01_especificaciones" / "demo.pdf")
+    c = inventariar(tmp_path)["01_especificaciones"]
+    assert (c["pdf"], c["paginas"], c["con_pie"], c["figuras"], c["con_vectorial"], c["escaneadas"]) == (1, 2, 1, 2, 1, 0)
+    assert "4 a la vez: ~0.1 min" in estimacion(2, 12)
+
+
 def test_anotar_en_notas_respeta_las_secciones(tmp_path):
     from evaluacion.medir import PENDIENTE, SECCION, anotar
     notas = tmp_path / "NOTAS.md"
