@@ -39,8 +39,38 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import BaseModel, Field, ValidationError
+
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Documento, Nivel, Parametro, Requisito
+
+# ---------------------------------------------------------------- Prompt (plan B de visión para escaneados)
+
+PROMPT_VISION = """Eres un transcriptor de documentos escaneados. Recibes la imagen de UNA página y devuelves su texto
+literal, sin resumir, corregir ni traducir. Responde solo con JSON: {"markdown": "<texto de la página>"}.
+
+Reglas:
+- Copia cada palabra, cifra, fecha e identificador tal cual aparece (P-03, H-01-07, IS.I.OR.235, 2026-03-20).
+- Los títulos de apartado numerados van en su propia línea precedidos de '## ' ('## 3. Certificaciones').
+- Los pies de tabla y figura van en su propia línea tal cual ('Tabla 5. Respuestas al cuestionario.').
+- Cada tabla va en HTML (<table><tr><th>…</th></tr><tr><td>…</td></tr></table>), una fila por fila de la tabla,
+  con las celdas unidas como rowspan/colspan. No conviertas tablas en listas.
+- Omite cabeceras y pies de página repetidos (código del documento, «Página N de M»).
+- Si algo es ilegible, escribe [ilegible] en su lugar; nunca lo inventes.
+
+Ejemplo 1 (párrafo y título):
+{"markdown": "## 2. Objeto\\nEl proveedor presta servicios de mantenimiento del GCS."}
+
+Ejemplo 2 (tabla con su pie):
+{"markdown": "Tabla 1. Respuestas del proveedor.\\n<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr><tr><td>P-01</td><td>¿Cifra los datos en tránsito?</td><td>Sí, TLS 1.2</td></tr></table>"}
+"""
+
+
+class TranscripcionPagina(BaseModel):
+    """Salida estructurada del modelo de visión (plan B del OCR)."""
+
+    markdown: str = Field(description="Texto literal de la página; títulos con '## ', tablas en HTML")
+
 
 # ---------------------------------------------------------------- Constantes
 
@@ -60,7 +90,11 @@ CLAVES_CABECERA = ["Documento", "Versión", "Clasificación", "Organización", "
 FIN_CABECERA = re.compile(r"^(Documento de ejemplo|Historial de revisiones|Control del documento|Aprobaciones|1\.\s)")
 RE_FAMILIA = re.compile(r"^\d{2}_")
 # Nombre de fichero del corpus: 'Doc_016_STD-SEC-001_estandar_….pdf' → 'STD-SEC-001'.
-RE_CODIGO_FICHERO = re.compile(r"^Doc_\d+_([A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?)_")
+# Código con forma de identificador documental dentro del nombre de un archivo: bloques en mayúsculas y cifras unidos
+# por guiones ('Doc_037_SUP-SEC-HAL_declaracion.pdf' → 'SUP-SEC-HAL'). Patrón genérico, sin listas de nombres.
+RE_CODIGO_FICHERO = re.compile(r"(?<![A-Za-z0-9-])([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)(?![A-Za-z0-9-])")
+# 'Documento: X' o 'Documento X' en un mismo renglón (portadas leídas con OCR).
+RE_CODIGO_PORTADA = re.compile(r"^Documento\s*[:|]?\s+([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\s*$", re.MULTILINE)
 # Código con aspecto de identificador documental (letras y cifras con guiones, en mayúsculas).
 RE_CODIGO = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 
@@ -128,7 +162,8 @@ class Pdf:
     lineas: list[Linea] = field(default_factory=list)  # cuerpo del documento en orden de lectura
     alto: float = 842.0
     margenes: set[str] = field(default_factory=set)  # cabeceras y pies de página quitados (texto literal)
-    ocr: bool = False  # el texto viene de Document Intelligence (sin estilos de letra fiables)
+    ocr: bool = False  # el texto viene de Document Intelligence o de visión (sin estilos de letra fiables)
+    avisos: list[str] = field(default_factory=list)  # p. ej. páginas transcritas con el plan B de visión
 
 
 def limpiar(texto: str | None) -> str:
@@ -439,11 +474,75 @@ def leer(ruta: str | Path) -> Pdf:
 
 # ---------------------------------------------------------------- 5. OCR de escaneados (Document Intelligence)
 
-OCR_ACTIVO = True  # False: no se llama al servicio (los tests lo apagan); la caché en disco se sigue usando
+# OCR de escaneados (Document Intelligence + plan B de visión). APAGADO por defecto hasta el siguiente merge request:
+# con False no se llama a ningún servicio ni se lee la caché de OCR (los escaneados quedan sin texto).
+OCR_ACTIVO = False
 MODELO_OCR = "prebuilt-layout"
+MAX_HILOS_AZURE = 4  # llamadas simultáneas a Document Intelligence / visión
+REINTENTOS_AZURE = 5  # ante 429 (límite de peticiones)
+ESPERA_AZURE = 2.0  # segundos de la primera espera; se duplica en cada reintento
+ZOOM_VISION = 2.0  # resolución de la página que se envía al modelo de visión (144 ppp)
 ROLES_MARGEN = {"pageHeader", "pageFooter", "pageNumber"}
 ROLES_TITULO = {"title", "sectionHeading"}
 _log = __import__("logging").getLogger(__name__)
+_ocr_fallidos: set[str] = set()  # PDF (sha256) cuyo OCR ya falló en este proceso: no se reintenta
+_ocr_estado = {"sin_credenciales": False, "vision_sin_credenciales": False}
+
+
+class ErrorConfiguracionAzure(RuntimeError):
+    """401 o 404 de Azure: credenciales o recurso mal configurados. La ejecución se para (no tiene arreglo
+    reintentando ni con el plan B)."""
+
+
+def _estado_http(e: Exception) -> int | None:
+    return getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+
+
+def _sin_secretos(texto: str) -> str:
+    """Mensaje de error apto para logs: sin claves (por si el SDK las repitiera) y corto."""
+    import os
+
+    for var in ("AZURE_DOCINTEL_KEY", "AZURE_OPENAI_API_KEY"):
+        if v := os.getenv(var):
+            texto = texto.replace(v, "***")
+    return " ".join(texto.split())[:300]
+
+
+def _espera_indicada(e: Exception) -> float | None:
+    cab = getattr(getattr(e, "response", None), "headers", None) or {}
+    try:
+        return float(cab.get("Retry-After") or cab.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
+def con_reintentos(fn, *args, servicio: str = "Azure"):
+    """Llama a `fn(*args)`; ante 429 espera (Retry-After o 2, 4, 8… s) y reintenta; ante 401/404 para."""
+    import time
+
+    for intento in range(REINTENTOS_AZURE + 1):
+        try:
+            return fn(*args)
+        except Exception as e:
+            estado = _estado_http(e)
+            if estado in (401, 404):
+                raise ErrorConfiguracionAzure(f"{servicio} respondió {estado}: {_sin_secretos(str(e))}") from None
+            if estado == 429 and intento < REINTENTOS_AZURE:
+                time.sleep(_espera_indicada(e) or ESPERA_AZURE * 2 ** intento)
+                continue
+            raise
+
+
+def en_paralelo(fn, elementos: list, hilos: int | None = None) -> list:
+    """`[fn(x) for x in elementos]` con hasta `hilos` llamadas a la vez (MAX_HILOS_AZURE); mismo orden que en serie.
+    Un `ErrorConfiguracionAzure` en cualquier hilo se propaga y para la ejecución."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    hilos = max(1, hilos or MAX_HILOS_AZURE)
+    if hilos == 1 or len(elementos) <= 1:
+        return [fn(x) for x in elementos]
+    with ThreadPoolExecutor(max_workers=hilos) as pool:
+        return list(pool.map(fn, elementos))
 
 
 def sha256_archivo(ruta: str | Path) -> str:
@@ -478,40 +577,216 @@ def _cache_ocr(sha: str) -> Path:
     return RAIZ / "cache" / "ocr" / f"{sha}.json"
 
 
-def ocr(ruta: str | Path) -> dict | None:
-    """Resultado de Document Intelligence para un PDF, cacheado en `cache/ocr/<sha256 del PDF>.json`.
+def _di(ruta: Path) -> dict | None:
+    """Document Intelligence con reintentos. None si no está disponible (sin credenciales, sin red, error del servicio:
+    entonces entra el plan B); 401/404 paran la ejecución."""
+    sha = sha256_archivo(ruta)
+    if sha in _ocr_fallidos or _ocr_estado["sin_credenciales"]:
+        return None
+    try:
+        return con_reintentos(_analizar, ruta.read_bytes(), servicio="Document Intelligence")
+    except ErrorConfiguracionAzure:
+        raise
+    except Exception as e:
+        _ocr_fallidos.add(sha)
+        if "Falta la variable" in str(e):
+            if not _ocr_estado["sin_credenciales"]:
+                _log.warning("Document Intelligence desactivado: %s", _sin_secretos(str(e)))
+            _ocr_estado["sin_credenciales"] = True
+        else:
+            _log.warning("Document Intelligence falló en %s: %s", ruta.name, _sin_secretos(str(e)))
+        return None
 
-    Si no hay caché y el OCR está apagado, faltan las credenciales o el servicio falla, devuelve None y el documento
-    sigue como escaneado sin texto (la ejecución no se para)."""
+
+def ocr(ruta: str | Path) -> dict | None:
+    """Texto de un PDF escaneado, cacheado en `cache/ocr/<sha256 del PDF>.json`.
+
+    1. Document Intelligence 'prebuilt-layout'. Las páginas que devuelve sin texto se transcriben con visión.
+    2. Plan B: si Document Intelligence no está disponible o falla en el documento, todas las páginas con el
+       despliegue de visión (AZURE_OPENAI_DEPLOYMENT_VISION). Lo que se haga con visión queda en `_avisos`.
+    None si no hay ni una cosa ni otra (el documento sigue como escaneado sin texto y la ejecución no se para).
+    401/404 de Azure lanzan `ErrorConfiguracionAzure`."""
     import json
 
+    ruta = Path(ruta)
     sha = sha256_archivo(ruta)
     f = _cache_ocr(sha)
     if f.exists():
         return json.loads(f.read_text(encoding="utf-8"))["resultado"]
     if not OCR_ACTIVO:
         return None
-    try:
-        resultado = _analizar(Path(ruta).read_bytes())
-    except Exception as e:  # sin credenciales, sin red o error del servicio: se sigue sin OCR
-        _log.warning("OCR no disponible para %s: %s", Path(ruta).name, e)
+    resultado = _di(ruta)
+    if resultado is not None:
+        resultado = _completar_con_vision(resultado, ruta)
+    else:
+        resultado = vision_documento(ruta, motivo="Document Intelligence no disponible")
+    if resultado is None:
         return None
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": Path(ruta).name, "resultado": resultado},
+    f.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": ruta.name, "resultado": resultado},
                             ensure_ascii=False), encoding="utf-8")
     return resultado
 
 
-def precargar_ocr(rutas: list[Path], hilos: int = 4) -> None:
-    """Lanza en paralelo el OCR de los escaneados que no estén en caché (el servicio es asíncrono y lento)."""
-    from concurrent.futures import ThreadPoolExecutor
-
+def precargar_ocr(rutas: list[Path], hilos: int | None = None) -> None:
+    """OCR de los escaneados que no estén en caché, con hasta MAX_HILOS_AZURE llamadas a la vez (el servicio es lento
+    y asíncrono). El primero va solo: si faltan las credenciales, no se lanzan los demás."""
     if not OCR_ACTIVO:
         return
     pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(sha256_archivo(r)).exists()]
-    if pendientes:
-        with ThreadPoolExecutor(max_workers=hilos) as ex_:
-            list(ex_.map(ocr, pendientes))
+    if not pendientes:
+        return
+    ocr(pendientes[0])
+    en_paralelo(ocr, pendientes[1:], hilos)
+
+
+# ---------------------------------------------------------------- 5b. Plan B: transcripción con el modelo de visión
+
+
+def _vision_png(png: bytes) -> str:
+    """Transcribe una página con el despliegue de visión. Salida JSON validada con `TranscripcionPagina`; si no
+    valida, se reintenta una vez."""
+    import base64
+
+    from src.config import cliente_llm, despliegue
+
+    mensajes = [{"role": "system", "content": PROMPT_VISION},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "Transcribe esta página."},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]
+    for _ in range(2):
+        r = con_reintentos(lambda: cliente_llm().chat.completions.create(
+            model=despliegue("vision"), messages=mensajes, temperature=0, response_format={"type": "json_object"}),
+            servicio="Visión (Azure OpenAI)")
+        try:
+            return TranscripcionPagina.model_validate_json(r.choices[0].message.content or "").markdown
+        except ValidationError:
+            continue
+    raise ValueError("la salida del modelo de visión no es un JSON válido de TranscripcionPagina")
+
+
+def _cache_vision(sha_png: str) -> Path:
+    from src.config import RAIZ
+
+    return RAIZ / "cache" / "vision" / f"{sha_png}.json"
+
+
+def _vision_pagina(png: bytes) -> str | None:
+    """Transcripción de una página (cacheada por sha256 de la imagen). None si la visión no está disponible."""
+    import hashlib
+    import json
+
+    f = _cache_vision(hashlib.sha256(png).hexdigest())
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))["markdown"]
+    if not OCR_ACTIVO or _ocr_estado["vision_sin_credenciales"]:
+        return None
+    try:
+        md = _vision_png(png)
+    except ErrorConfiguracionAzure:
+        raise
+    except Exception as e:
+        if "Falta la variable" in str(e):
+            _ocr_estado["vision_sin_credenciales"] = True
+        _log.warning("Visión no disponible: %s", _sin_secretos(str(e)))
+        return None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"markdown": md}, ensure_ascii=False), encoding="utf-8")
+    return md
+
+
+def vision_paginas(ruta: Path, paginas: list[int]) -> dict[int, str]:
+    """{página: markdown} de las páginas pedidas (1-based), con las llamadas en paralelo y en orden."""
+    import pymupdf
+
+    with pymupdf.open(ruta) as doc:
+        pngs = [doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(ZOOM_VISION, ZOOM_VISION)).tobytes("png") for n in paginas]
+    textos = en_paralelo(_vision_pagina, pngs)
+    return {n: md for n, md in zip(paginas, textos) if md}
+
+
+def resultado_desde_markdown(paginas_md: dict[int, str], ancho: float = 8.5, alto: float = 11.0) -> dict:
+    """Convierte el markdown de la visión en un resultado con la forma de Document Intelligence (content, pages con
+    lines y polígonos en pulgadas, paragraphs con roles, tables con spans), para pasar por `pdf_desde_ocr`.
+    Las posiciones son sintéticas: un renglón cada 0,2 in y un hueco extra en cada línea en blanco (párrafo)."""
+    contenido, paginas, parrafos, tablas = "", [], [], []
+    for n in sorted(paginas_md):
+        y, lineas = 0.6, []
+        for trozo in re.split(r"(<table.*?</table>)", paginas_md[n], flags=re.S | re.I):
+            if trozo.lower().startswith("<table"):
+                filas = max(1, trozo.lower().count("<tr"))
+                tablas.append({"spans": [{"offset": len(contenido), "length": len(trozo)}],
+                               "boundingRegions": [{"pageNumber": n, "polygon": [0.6, y, ancho - 0.6, y, ancho - 0.6,
+                                                                                 y + 0.2 * filas, 0.6, y + 0.2 * filas]}]})
+                contenido += trozo + "\n"
+                y += 0.2 * filas + 0.2
+                continue
+            for linea in trozo.splitlines():
+                t = linea.strip()
+                if not t:
+                    y += 0.15
+                    continue
+                titulo = t.startswith("#")
+                t = re.sub(r"^#+\s*", "", t).replace("**", "").strip()
+                if not t:
+                    continue
+                span = {"offset": len(contenido), "length": len(t)}
+                contenido += t + "\n"
+                lineas.append({"content": t, "polygon": [0.6, y, ancho - 0.6, y, ancho - 0.6, y + 0.15, 0.6, y + 0.15],
+                               "spans": [span]})
+                parrafos.append({"content": t, "spans": [span], **({"role": "sectionHeading"} if titulo else {})})
+                y += 0.2
+        paginas.append({"pageNumber": n, "unit": "inch", "width": ancho, "height": alto, "lines": lineas})
+    return {"content": contenido, "pages": paginas, "paragraphs": parrafos, "tables": tablas}
+
+
+def _num_paginas(ruta: Path) -> int:
+    import pymupdf
+
+    with pymupdf.open(ruta) as d:
+        return d.page_count
+
+
+def vision_documento(ruta: Path, motivo: str) -> dict | None:
+    """Plan B completo: todas las páginas con visión. None si la visión tampoco está disponible."""
+    paginas = list(range(1, _num_paginas(ruta) + 1))
+    md = vision_paginas(ruta, paginas)
+    if not md:
+        return None
+    res = resultado_desde_markdown(md)
+    faltan = [n for n in paginas if n not in md]
+    res["_avisos"] = [f"{motivo}; texto transcrito con visión (plan B)"
+                      + (f", salvo las páginas {faltan}" if faltan else "")]
+    return res
+
+
+def _completar_con_vision(res: dict, ruta: Path) -> dict:
+    """Las páginas que Document Intelligence devuelve sin texto (o no devuelve) se transcriben con visión y se
+    añaden al resultado (desplazando los offsets del contenido)."""
+    total = _num_paginas(ruta)
+    con_texto = {p["pageNumber"] for p in res.get("pages", []) if p.get("lines")}
+    vacias = [n for n in range(1, total + 1) if n not in con_texto]
+    if not vacias:
+        return res
+    md = vision_paginas(ruta, vacias)
+    avisos = list(res.get("_avisos", []))
+    if md:
+        vis = resultado_desde_markdown(md)
+        base = len(res.get("content", ""))
+        for x in [*(l for p in vis["pages"] for l in p["lines"]), *vis["paragraphs"], *vis["tables"]]:
+            for s in x["spans"]:
+                s["offset"] += base
+        res = {**res, "content": res.get("content", "") + vis["content"],
+               "pages": sorted([p for p in res.get("pages", []) if p["pageNumber"] not in md] + vis["pages"],
+                               key=lambda p: p["pageNumber"]),
+               "paragraphs": res.get("paragraphs", []) + vis["paragraphs"],
+               "tables": res.get("tables", []) + vis["tables"]}
+        avisos.append(f"páginas {sorted(md)} sin texto en Document Intelligence: transcritas con visión (plan B)")
+    sin = [n for n in vacias if n not in md]
+    if sin:
+        avisos.append(f"páginas {sin} sin texto (ni Document Intelligence ni visión)")
+    res["_avisos"] = avisos
+    return res
 
 
 class _ParserTablas(__import__("html.parser").parser.HTMLParser):
@@ -636,7 +911,8 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas))
     return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
                escaneado=True, lineas=cuerpo, alto=alto,
-               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True)
+               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True,
+               avisos=list(res.get("_avisos", [])))
 
 
 def rutas_pdf(rutas: list[str] | str | Path | None) -> list[Path]:
@@ -765,19 +1041,37 @@ def _familia(ruta: Path) -> str | None:
 
 
 def _codigo_fichero(ruta: Path) -> str | None:
-    m = RE_CODIGO_FICHERO.match(ruta.name)
+    m = RE_CODIGO_FICHERO.search(ruta.stem)
     return m.group(1) if m else None
 
 
 def documento(ruta: str | Path) -> Documento:
     """Cabecera de un PDF → `Documento` (sin `vigente`: eso lo pone `documentos()` con LISTA-DOC)."""
-    ruta = Path(ruta)
-    pdf = leer(ruta)
+    return extraer_pdf(ruta).documento.model_copy()
+
+
+def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
+    """(Documento, avisos). El código sale de la portada. Excepciones (acordadas con el puesto 5):
+    - PDF de texto sin código en la portada → codigo="" (el grafo lo descarta) y aviso.
+    - Escaneado cuya portada no se puede leer (ni con OCR ni con visión) → código del nombre del archivo con un
+      patrón genérico (`RE_CODIGO_FICHERO`) y aviso visible."""
     portada = "\n".join(l for l in (pdf.textos[0] if pdf.textos else "").splitlines() if l.strip() not in pdf.margenes)
     titulo, cab = cabecera(portada)
     codigo = cab.get(CAB_CODIGO, "").replace(" ", "")
     if not RE_CODIGO.match(codigo):
-        codigo = _codigo_fichero(ruta) or ruta.stem
+        m = RE_CODIGO_PORTADA.search(portada)
+        codigo = m.group(1) if m else ""
+    avisos: list[str] = []
+    if not codigo and pdf.escaneado:
+        codigo = _codigo_fichero(ruta) or ""
+        motivo = "portada ilegible con OCR y visión" if pdf.ocr else "OCR no disponible"
+        if codigo:
+            avisos.append(f"{codigo}: código tomado del nombre del archivo ({motivo})")
+        else:
+            avisos.append(f"{ruta.name}: sin código ni en la portada ni en el nombre del archivo ({motivo})")
+    elif not codigo:
+        avisos.append(f"{ruta.name}: sin código en la portada (codigo vacío; el grafo lo descarta)")
+    avisos += [f"{codigo or ruta.name}: {a}" for a in pdf.avisos]
     version = cab.get(CAB_VERSION) or None
     nivel = _nivel(cab.get(CAB_TIPO, ""), titulo or ruta.stem.replace("_", " "))
     return Documento(
@@ -790,7 +1084,7 @@ def documento(ruta: str | Path) -> Documento:
         ruta=str(ruta),
         vigente=None,
         escaneado=pdf.escaneado,
-    )
+    ), avisos
 
 
 def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list[Documento]:
@@ -799,6 +1093,7 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
         return cargar_fixture("documentos_ejemplo", Documento)
     pdfs = rutas_pdf(rutas)
     precargar_ocr(pdfs)
+    precalcular(pdfs)
     docs = [documento(r) for r in pdfs]
     marcar_vigentes(docs, lista_maestra(docs))
     return docs
@@ -1404,35 +1699,42 @@ def caja_figura(page, pie: Pie, lineas: list[Linea]) -> tuple[float, float, floa
     return (page.rect.width * 0.06, tope + 2, page.rect.width * 0.94, pie.y0 - 1)
 
 
+def _figuras_de(pdf: Pdf, doc: Documento, pies: list[Pie]) -> list[tuple[dict, bytes]]:
+    """(metadatos, PNG) de cada figura del documento (los escaneados no se recortan aquí)."""
+    import hashlib
+
+    import pymupdf
+
+    pies = [p for p in pies if p.tipo == "Figura"]
+    if doc.escaneado or not pies:
+        return []
+    out = []
+    with pymupdf.open(pdf.ruta) as d:
+        for p in pies:
+            page = d[p.pagina - 1]
+            caja = caja_figura(page, p, pdf.lineas)
+            png = page.get_pixmap(matrix=pymupdf.Matrix(ZOOM_FIGURA, ZOOM_FIGURA), clip=pymupdf.Rect(caja)).tobytes("png")
+            out.append(({"documento": doc.codigo, "pagina": p.pagina, "pie": p.texto,
+                         "apartado": f"§{p.seccion}" if p.seccion else None, "ubicacion": _ubic_figura(p),
+                         "sha256": hashlib.sha256(png).hexdigest(),
+                         "archivo": re.sub(r"[^A-Za-z0-9_.-]", "_", f"{doc.codigo}_figura_{p.numero}.png"),
+                         "bbox": [round(x, 1) for x in caja]}, png))
+    return out
+
+
 def exportar_figuras(docs: list[Documento], carpeta: Path) -> list[dict]:
     """PNG recortado de cada figura + metadatos para el puesto 4 (documento, página, pie, apartado, ubicación,
     sha256 de la imagen). Escribe `carpeta/figuras.json` y devuelve la lista."""
-    import hashlib
     import json
-
-    import pymupdf
 
     carpeta.mkdir(parents=True, exist_ok=True)
     out = []
     for d in docs:
-        if not d.ruta or d.escaneado:
+        if not d.ruta:
             continue
-        pdf = leer(d.ruta)
-        pies = [p for p in recorrer(pdf)[2] if p.tipo == "Figura"]
-        if not pies:
-            continue
-        doc = pymupdf.open(d.ruta)
-        for p in pies:
-            page = doc[p.pagina - 1]
-            caja = caja_figura(page, p, pdf.lineas)
-            png = page.get_pixmap(matrix=pymupdf.Matrix(ZOOM_FIGURA, ZOOM_FIGURA), clip=pymupdf.Rect(caja)).tobytes("png")
-            nombre = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{d.codigo}_figura_{p.numero}.png")
-            (carpeta / nombre).write_bytes(png)
-            out.append({"documento": d.codigo, "pagina": p.pagina, "pie": p.texto,
-                        "apartado": f"§{p.seccion}" if p.seccion else None, "ubicacion": _ubic_figura(p),
-                        "sha256": hashlib.sha256(png).hexdigest(), "archivo": nombre,
-                        "bbox": [round(x, 1) for x in caja]})
-        doc.close()
+        for meta, png in extraer_pdf(d.ruta).figuras:
+            (carpeta / meta["archivo"]).write_bytes(png)
+            out.append(meta)
     (carpeta / "figuras.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     return out
 
@@ -1615,12 +1917,144 @@ def clausulas_documento(doc: Documento) -> list:
 
 
 def requisitos_documento(ruta: str | Path, doc: Documento | None = None) -> list[Requisito]:
-    """Requisitos de un PDF: prosa (por ID y por apartado) y tablas (una fila = un Requisito, más la tabla entera)."""
+    """Requisitos de un PDF: prosa (por ID y por apartado), tablas (una fila = un Requisito, más la tabla entera) y
+    figuras (uno por pie). Copias: quien los modifique no toca la caché."""
+    return [r.model_copy(deep=True) for r in extraer_pdf(ruta).requisitos]
+
+
+# ---------------------------------------------------------------- 7. Caché por hash del PDF
+
+CACHE_ACTIVA = True  # False: siempre se reextrae (diagnóstico)
+# Lectura local en paralelo con procesos: apagada. En la máquina del reto no compensa (el modelo de layout ya usa
+# todos los núcleos y los procesos compiten); por defecto, serie + caché por hash. Lo que va en paralelo son las
+# llamadas a Azure (hilos, MAX_HILOS_AZURE).
+PARALELO_PROCESOS = False
+MIN_PARALELO = 6  # a partir de cuántos PDF pendientes se reparten entre procesos (si PARALELO_PROCESOS)
+
+
+@dataclass
+class Extraccion:
+    """Todo lo que sale de un PDF y no depende del resto del corpus (`vigente` sí depende: va aparte)."""
+
+    documento: Documento
+    requisitos: list[Requisito]
+    figuras: list[tuple[dict, bytes]] = field(default_factory=list)
+    avisos: list[str] = field(default_factory=list)
+
+
+@lru_cache(maxsize=1)
+def version_extractor() -> str:
+    """Huella del código del extractor y de PyMuPDF: si cambian, la caché deja de valer."""
+    import hashlib
+
+    import pymupdf
+
+    h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update(pymupdf.VersionBind.encode())
+    return h.hexdigest()[:12]
+
+
+def _cache_extraccion(sha: str) -> Path:
+    from src.config import RAIZ
+
+    return RAIZ / "cache" / "extraccion" / f"{sha}-{version_extractor()}.json"
+
+
+@lru_cache(maxsize=256)
+def _sha_cache(ruta: str, mtime: float, tam: int) -> str:
+    return sha256_archivo(ruta)
+
+
+def _sha(ruta: Path) -> str:
+    st = ruta.stat()
+    return _sha_cache(str(ruta.resolve()), st.st_mtime, st.st_size)
+
+
+def _calcular(ruta: Path) -> tuple[Extraccion, bool]:
+    """Extrae un PDF de verdad. Devuelve (extracción, cacheable): un escaneado sin OCR no se cachea, para que se
+    reextraiga cuando haya OCR."""
     pdf = leer(ruta)
-    doc = doc or documento(ruta)
+    doc, avisos = _documento_de(pdf, ruta)
     recorrido = recorrer(pdf)
     apartados, _, pies = recorrido
-    return _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies) + _figuras_requisitos(doc, pies)
+    reqs = _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies) + _figuras_requisitos(doc, pies)
+    return Extraccion(doc, reqs, _figuras_de(pdf, doc, pies), avisos), not (pdf.escaneado and not pdf.ocr)
+
+
+def _guardar_cache(f: Path, ext: Extraccion) -> None:
+    import json
+    import os
+
+    pngs = f.parent / "png"
+    pngs.mkdir(parents=True, exist_ok=True)
+    for meta, png in ext.figuras:
+        (pngs / f"{meta['sha256']}.png").write_bytes(png)
+    datos = {"documento": ext.documento.model_dump(mode="json"),
+             "requisitos": [r.model_dump(mode="json") for r in ext.requisitos],
+             "figuras": [meta for meta, _ in ext.figuras], "avisos": ext.avisos}
+    tmp = f.with_suffix(f".{os.getpid()}.tmp")  # escritura atómica: varios procesos pueden coincidir
+    tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def _cargar_cache(f: Path, ruta: Path) -> Extraccion | None:
+    import json
+
+    try:
+        datos = json.loads(f.read_text(encoding="utf-8"))
+        figuras = [(m, (f.parent / "png" / f"{m['sha256']}.png").read_bytes()) for m in datos["figuras"]]
+    except (OSError, ValueError, KeyError):
+        return None
+    doc = Documento.model_validate(datos["documento"])
+    # Lo que depende de dónde está el fichero, no de su contenido, se recalcula.
+    doc.ruta, doc.familia, doc.vigente = str(ruta), _familia(ruta), None
+    return Extraccion(doc, [Requisito.model_validate(r) for r in datos["requisitos"]], figuras, datos.get("avisos", []))
+
+
+_memoria: dict[tuple[str, str, bool], Extraccion] = {}
+
+
+def extraer_pdf(ruta: str | Path) -> Extraccion:
+    """Extracción de un PDF con caché en disco por **hash del contenido** (`cache/extraccion/<sha256>-<versión>.json`):
+    si el PDF no ha cambiado (ni el código del extractor), no se vuelve a leer."""
+    ruta = Path(ruta)
+    sha = _sha(ruta)
+    clave = (sha, str(ruta.resolve()), OCR_ACTIVO)
+    if clave in _memoria:
+        return _memoria[clave]
+    f = _cache_extraccion(sha)
+    ext = _cargar_cache(f, ruta) if CACHE_ACTIVA and f.exists() else None
+    if ext is None:
+        ext, cacheable = _calcular(ruta)
+        if CACHE_ACTIVA and cacheable:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            _guardar_cache(f, ext)
+    _memoria[clave] = ext
+    return ext
+
+
+def _trabajador(ruta: str) -> str:
+    extraer_pdf(ruta)
+    return ruta
+
+
+def precalcular(pdfs: list[Path], procesos: int | None = None) -> None:
+    """Primera ejecución (sin caché): reparte los PDF pendientes entre procesos; cada uno deja su resultado en la
+    caché y luego el proceso principal solo la lee. Si el reparto falla, se sigue en serie."""
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+
+    if not (CACHE_ACTIVA and PARALELO_PROCESOS):
+        return
+    pendientes = [p for p in pdfs if not _cache_extraccion(_sha(p)).exists()]
+    if len(pendientes) < MIN_PARALELO:
+        return
+    n = procesos or max(1, min(len(pendientes), (os.cpu_count() or 2) - 1, 8))
+    try:
+        with ProcessPoolExecutor(max_workers=n) as pool:
+            list(pool.map(_trabajador, [str(p) for p in pendientes]))
+    except Exception as e:  # p. ej. sin permiso para crear procesos: se extrae en serie al pedirlo
+        _log.warning("Extracción en paralelo no disponible (%s); se sigue en serie", e)
 
 
 def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None:
@@ -1633,22 +2067,39 @@ def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None
                          or x.split(" ")[0].rsplit("-", 1)[0] in prefijos]
 
 
+def extraer_con_avisos(rutas: list[str] | str | None) -> tuple[list[Requisito], list[str]]:
+    """Requisitos de uno o varios documentos (carpetas incluidas) y avisos de la extracción (código tomado del
+    nombre del archivo, PDF sin código, páginas transcritas con el plan B de visión…)."""
+    docs = documentos(rutas)
+    out: list[Requisito] = []
+    avisos: list[str] = []
+    for d in docs:
+        out.extend(requisitos_documento(d.ruta))
+        avisos.extend(extraer_pdf(d.ruta).avisos)
+    _filtrar_referencias(out, {d.codigo for d in docs if d.codigo})
+    return out, avisos
+
+
+def avisos(rutas: list[str] | str | None) -> list[str]:
+    return [a for d in documentos(rutas) for a in extraer_pdf(d.ruta).avisos]
+
+
 def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito]:
     """Extrae los requisitos de uno o varios documentos (carpetas incluidas)."""
     if demo:
         return cargar_fixture("requisitos_ejemplo", Requisito)
-    docs = documentos(rutas)
-    out: list[Requisito] = []
-    for d in docs:
-        out.extend(requisitos_documento(d.ruta, d))
-    _filtrar_referencias(out, {d.codigo for d in docs})
-    return out
+    return extraer_con_avisos(rutas)[0]
 
 
 def nodo(estado: dict) -> dict:
+    """Devuelve `requisitos` y `avisos` (list[str]: lo que el panel debe enseñar sobre la extracción)."""
+    if estado.get("demo", False):
+        return {"requisitos": extraer(None, demo=True), "avisos": []}
     rutas = estado.get("documentos") or estado.get("documento")
-    requisitos = extraer(rutas, demo=estado.get("demo", False))
-    return {"requisitos": requisitos}
+    requisitos, avs = extraer_con_avisos(rutas)
+    for a in avs:
+        _log.warning("Extracción: %s", a)
+    return {"requisitos": requisitos, "avisos": avs}
 
 
 # ---------------------------------------------------------------- Ejecución
@@ -1678,6 +2129,9 @@ def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
                                             encoding="utf-8")
     n = {k: len(v) for k, v in salidas.items()}
     n["figuras"] = len(exportar_figuras(docs, carpeta / "figuras"))
+    avs = [a for d in docs for a in extraer_pdf(d.ruta).avisos]
+    (carpeta / "avisos.json").write_text(json.dumps(avs, ensure_ascii=False, indent=1), encoding="utf-8")
+    n["avisos"] = len(avs)
     return n
 
 
@@ -1694,5 +2148,6 @@ if __name__ == "__main__":
     n = guardar(a.rutas, a.salida)
     sys.stderr.reconfigure(encoding="utf-8")
     print(f"{n['documentos']} documentos, {n['requisitos']} requisitos, {n['parametros']} parámetros, "
-          f"{n['clausulas_estandar']} apartados del estándar, {n['figuras']} figuras en {time.time() - t0:.1f} s",
+          f"{n['clausulas_estandar']} apartados del estándar, {n['figuras']} figuras, {n['avisos']} avisos "
+          f"en {time.time() - t0:.1f} s",
           file=sys.stderr)

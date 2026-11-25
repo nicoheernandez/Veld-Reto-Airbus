@@ -8,8 +8,16 @@
   y `Clausula` (tipo estandar) por apartado; LISTA-DOC → `Documento.vigente`.
 - Diagnóstico de cobertura contra la clave (mismo emparejamiento que `puntuar.py`): `python -m src.agentes.diagnostico_extraccion --sin-nucleo`.
 
+- Caché por hash del PDF (`cache/extraccion/<sha256>-<versión del código>.json`): 75 PDF en ~90 s en frío y ~4 s en
+  caliente. Lectura en serie (`PARALELO_PROCESOS = False`).
+- `nodo` devuelve `requisitos` y `avisos` (list[str]); también en `salidas/extraccion/avisos.json`. Ojo: `Estado` de
+  `src/grafo.py` aún no tiene `avisos` y LangGraph la descarta en silencio (pedido al puesto 5).
+
 ## Pendiente
 - Ver docstrings de cada archivo: plan de la versión real.
+- **OCR de escaneados (siguiente MR)**: código hecho (Document Intelligence 'prebuilt-layout' con hilos, reintentos 429 y
+  plan B de visión) pero **apagado** (`OCR_ACTIVO = False`) hasta tener sus tests y el diagnóstico. Probado contra el
+  servicio real: 13 escaneados / 50 páginas, 79 s en serie y 40 s con 4 hilos, sin errores.
 
 ## Decisiones
 - Extractor · `Documento.fecha` es la **fecha de corte** cuando el documento la declara («Fecha de corte del registro: …»);

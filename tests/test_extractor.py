@@ -16,7 +16,13 @@ def _sin_servicios(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, "OCR_ACTIVO", False)
     monkeypatch.setattr(ex, "_cache_ocr", lambda sha: tmp_path / "cache_ocr" / f"{sha}.json")
     monkeypatch.setattr(ex, "_analizar", lambda datos: pytest.fail("un test intentó llamar al servicio de OCR"))
+    monkeypatch.setattr(ex, "_cache_extraccion", lambda sha: tmp_path / "cache_ext" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_cache_vision", lambda sha: tmp_path / "cache_vision" / f"{sha}.json")
+    monkeypatch.setattr(ex, "_vision_png", lambda png: pytest.fail("un test intentó llamar al modelo de visión"))
+    monkeypatch.setattr(ex, "_ocr_estado", {"sin_credenciales": False, "vision_sin_credenciales": False})
+    monkeypatch.setattr(ex, "_ocr_fallidos", set())
     ex._leer_cache.cache_clear()
+    ex._memoria.clear()
 
 
 # ---------------------------------------------------------------- Utilidades para fabricar PDF
@@ -91,7 +97,13 @@ def test_demo_devuelve_fixtures():
 
 def test_nodo_demo():
     salida = ex.nodo({"demo": True})
-    assert set(salida) == {"requisitos"} and salida["requisitos"]
+    assert set(salida) == {"requisitos", "avisos"} and salida["requisitos"] and salida["avisos"] == []
+
+
+def test_nodo_devuelve_avisos(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_911_SUP-SEC-XYZ_declaracion.pdf")
+    salida = ex.nodo({"documentos": [str(ruta)]})
+    assert salida["avisos"] == ["SUP-SEC-XYZ: código tomado del nombre del archivo (OCR no disponible)"]
 
 
 # ---------------------------------------------------------------- Paso 1 · cabecera → Documento
@@ -198,10 +210,30 @@ def test_documentos_expande_carpetas_y_no_duplica(tmp_path):
     assert [d.codigo for d in docs] == ["AAA-SEC-1", "BBB-SEC-2"]
 
 
-def test_codigo_fichero():
-    assert ex._codigo_fichero(Path("Doc_016_STD-SEC-001_estandar_corporativo.pdf")) == "STD-SEC-001"
-    assert ex._codigo_fichero(Path("Doc_051_LOG-INC-2025-S2_registro.pdf")) == "LOG-INC-2025-S2"
-    assert ex._codigo_fichero(Path("Doc_1_Especificacion_Requisitos.pdf")) is None
+@pytest.mark.parametrize("nombre, codigo", [
+    ("Doc_016_STD-SEC-001_estandar_corporativo.pdf", "STD-SEC-001"),
+    ("Doc_051_LOG-INC-2025-S2_registro.pdf", "LOG-INC-2025-S2"),
+    ("informe QRX-AUD-07 final.pdf", "QRX-AUD-07"),  # patrón genérico: no depende del prefijo 'Doc_NNN_'
+    ("Doc_1_Especificacion_Requisitos.pdf", None),
+    ("acta-de-revision.pdf", None),  # minúsculas con guiones: no es un código
+])
+def test_codigo_fichero(nombre, codigo):
+    assert ex._codigo_fichero(Path(nombre)) == codigo
+
+
+def test_pdf_de_texto_sin_codigo_en_portada(tmp_path):
+    """Acordado con el puesto 5: codigo="" (el grafo lo descarta), ruta rellena y aviso; nunca el nombre del archivo."""
+    ruta = _pdf_lineas(tmp_path / "Doc_912_ZZZ-SEC-9_x.pdf", ["Un documento", "1. Objeto", "Texto sin cabecera."])
+    ext = ex.extraer_pdf(ruta)
+    assert ext.documento.codigo == "" and ext.documento.ruta == str(ruta)
+    assert ext.avisos == ["Doc_912_ZZZ-SEC-9_x.pdf: sin código en la portada (codigo vacío; el grafo lo descarta)"]
+
+
+def test_escaneado_sin_codigo_legible_toma_el_del_nombre_con_aviso(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "Doc_913_ACT-QQ-2027_acta.pdf")
+    ext = ex.extraer_pdf(ruta)
+    assert ext.documento.codigo == "ACT-QQ-2027" and ext.documento.escaneado
+    assert ext.avisos == ["ACT-QQ-2027: código tomado del nombre del archivo (OCR no disponible)"]
 
 
 def test_limpiar():
@@ -741,9 +773,53 @@ def test_ocr_si_falla_el_servicio_sigue_sin_texto(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ex, "OCR_ACTIVO", True)
     monkeypatch.setattr(ex, "_analizar", falla)
+    monkeypatch.setattr(ex, "_vision_png", lambda png: (_ for _ in ()).throw(RuntimeError("Falta la variable X")))
     ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_906_GZZ-SEC-RR_x.pdf")
     d = ex.documentos([ruta])[0]
     assert d.escaneado and d.codigo == "GZZ-SEC-RR" and ex.extraer([ruta]) == []
+    assert ex.extraer_pdf(ruta).avisos == ["GZZ-SEC-RR: código tomado del nombre del archivo (OCR no disponible)"]
+
+
+# ---------------------------------------------------------------- Paso 7 · caché por hash del PDF
+
+
+def test_cache_no_reextrae_si_el_hash_no_cambia(tmp_path, monkeypatch):
+    import shutil
+
+    ruta = pdf_figuras(tmp_path / "a" / "05_registros" / "Doc_907_FIG-TST-1_x.pdf")
+    primera = ex.extraer_pdf(ruta)
+    assert primera.figuras and ex._cache_extraccion(ex.sha256_archivo(ruta)).exists()
+    ex._memoria.clear()
+    monkeypatch.setattr(ex, "_calcular", lambda r: pytest.fail("se reextrajo un PDF que no había cambiado"))
+    otra = tmp_path / "b" / "06_otra_familia" / "copia.pdf"  # mismo contenido en otra carpeta
+    otra.parent.mkdir(parents=True)
+    shutil.copy(ruta, otra)
+    segunda = ex.extraer_pdf(otra)
+    assert [r.model_dump() for r in segunda.requisitos] == [r.model_dump() for r in primera.requisitos]
+    assert segunda.figuras == primera.figuras
+    assert (segunda.documento.ruta, segunda.documento.familia) == (str(otra), "06_otra_familia")  # según dónde está
+
+
+def test_cache_reextrae_si_cambia_el_contenido(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "Doc_908_AAA-SEC-1_x.pdf", codigo="AAA-SEC-1")
+    assert ex.extraer_pdf(ruta).documento.codigo == "AAA-SEC-1"
+    ex._memoria.clear()
+    pdf_con_texto(ruta, codigo="AAA-SEC-2")  # mismo nombre, contenido distinto
+    assert ex.extraer_pdf(ruta).documento.codigo == "AAA-SEC-2"
+
+
+def test_cache_no_guarda_escaneados_sin_ocr(tmp_path):
+    ruta = pdf_escaneado(tmp_path / "Doc_909_SUP-SEC-ZZ_x.pdf")
+    ex.extraer_pdf(ruta)
+    assert not ex._cache_extraccion(ex.sha256_archivo(ruta)).exists()  # se reextraerá cuando haya OCR
+
+
+def test_requisitos_documento_devuelve_copias(tmp_path):
+    ruta = pdf_con_texto(tmp_path / "Doc_910_AAA-SEC-1_x.pdf")
+    pdf_prosa(ruta)
+    reqs = ex.requisitos_documento(ruta)
+    reqs[0].referencias.append("CAMBIADO")
+    assert "CAMBIADO" not in ex.requisitos_documento(ruta)[0].referencias
 
 
 def test_quitar_cabeceras_y_pies():
