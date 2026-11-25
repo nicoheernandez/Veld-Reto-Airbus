@@ -258,28 +258,107 @@ def test_las_reglas_nuevas_citan_texto_real():
         assert h.citas[0].texto_literal in r.texto
 
 
+# Falsos positivos reales de la medición oficial del puesto 4 sobre main (9 FP de valor_prosa:
+# python -m evaluacion.evaluar --sin-nucleo). Patrón reproducido con valores de prueba, no los
+# reales de STD-SEC-001.
+PARAM_RETENCION_AUDITORIA = Parametro(
+    clave="conservacion_de_registros_tecnicos_de_auditoria", valor=1, unidad="anios",
+    texto="Conservación de registros técnicos de auditoría: al menos 1 año de prueba.",
+    fuente="STD-SEC-001 (ficticio, test) §4", clausula="IS.I.OR.245", comparacion="min",
+)
+PARAM_RESPUESTA_ALTA = Parametro(
+    clave="inicio_de_la_respuesta_alta", valor=4, unidad="horas",
+    texto="Alta: 4 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_RESPUESTA_MEDIA = Parametro(
+    clave="inicio_de_la_respuesta_media", valor=24, unidad="horas",
+    texto="Media: 24 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_RESPUESTA_BAJA = Parametro(
+    clave="inicio_de_la_respuesta_baja", valor=72, unidad="horas",
+    texto="Baja: 72 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAMS_RESPUESTA = [PARAM_RESPUESTA_ALTA, PARAM_RESPUESTA_MEDIA, PARAM_RESPUESTA_BAJA]
+
+
+def test_valor_prosa_vs_estandar_ignora_el_metadato_de_verificacion():
+    """Falso positivo real (SRS-SEC-C2L/MPS/MDR, varios requisitos): el extractor añade ". Tipo:
+
+    X · IS.I.OR.NNN · Verif.: Revisión documental." al final de cada requisito en prosa; sin
+    quitarlo, "Verif.: Revisión documental" empareja por error con `PARAM_REVISION_ACCESOS` (que
+    no tiene nada que ver) en vez de con el de retención de registros, que es el concepto real de
+    la frase y con el que sí cumple de sobra (2 años >= 1 año mínimo).
+    """
+    r = Requisito(
+        id="DEMO-RET-01", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-RET-01",
+        texto="DEMO-RET-01 — Los registros de auditoría deben conservarse durante un mínimo de 2 años. "
+              "Tipo: Registros · IS.I.OR.245 · Verif.: Revisión documental.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_RETENCION_AUDITORIA, PARAM_REVISION_ACCESOS]) == []
+
+
+def test_valor_prosa_vs_estandar_metadato_con_salto_de_linea():
+    """Variante real vista en el corpus: el extractor a veces mete un salto de línea dentro del
+
+    propio metadato ("IS.I.OR.245\\n· Verif.: ..."); tiene que quitarse igual.
+    """
+    r = Requisito(
+        id="DEMO-RET-02", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-RET-02",
+        texto="DEMO-RET-02 — Los registros de auditoría deben conservarse durante un mínimo de 2 años. "
+              "Tipo: Registros · IS.I.OR.245\n· Verif.: Revisión documental.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_RETENCION_AUDITORIA, PARAM_REVISION_ACCESOS]) == []
+
+
+def test_valor_prosa_vs_estandar_severidad_cumple_no_es_defecto():
+    """Falso positivo real (SRS-SEC-C2L-039/MPS-045/MDR-045 y MPS-075): una frase con un plazo por
+
+    severidad en la misma oración comparaba TODOS los números contra el mismo `Parametro` (el
+    mejor para la frase entera), no el de su propia severidad. Con los tres valores exactos del
+    estándar de prueba, los tres cumplen y no debe salir ningún hallazgo.
+    """
+    r = Requisito(
+        id="DEMO-INC-01", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-INC-01",
+        texto="DEMO-INC-01 — La respuesta a incidentes debe iniciarse en un máximo de 4 horas para "
+              "severidad alta, 24 horas para severidad media y 72 horas para severidad baja. "
+              "Tipo: Incidentes · IS.I.OR.220 · Verif.: Simulacro.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], PARAMS_RESPUESTA) == []
+
+
+def test_valor_prosa_vs_estandar_severidad_detecta_el_incumplimiento_de_su_propio_tramo():
+    """Con valores que incumplen el de su propia severidad (no el de otra), cada número se compara
+
+    con su `Parametro` correcto: 72h > 4h de "alta" y 7 días (168h) > 24h de "media".
+    """
+    r = Requisito(
+        id="DEMO-INC-02", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-INC-02",
+        texto="DEMO-INC-02 — La respuesta a incidentes debe iniciarse en un máximo de 72 horas para "
+              "severidad alta y 7 días para severidad media. Tipo: Incidentes · IS.I.OR.220 · Verif.: Simulacro.",
+    )
+    hs = reglas.valor_prosa_vs_estandar([r], PARAMS_RESPUESTA)
+    assert len(hs) == 2
+    alta = next(h for h in hs if "72 horas" in h.justificacion)
+    media = next(h for h in hs if "7 días" in h.justificacion)
+    assert "4.0 horas" in alta.justificacion
+    assert "24.0 horas" in media.justificacion
+
+
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
     """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
 
-    nunca `nodo`. Con parámetros y documentos, deben verse hallazgos de plazo_registro y
-    cruce_personal_cuentas, no solo de las 5 reglas de base.
+    nunca `nodo`. Con parámetros y documentos, deben verse hallazgos de plazo_registro,
+    valor_prosa_vs_estandar y cruce_personal_cuentas, no solo de las 5 reglas de base.
     """
     parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA, PARAM_ROTACION, PARAM_REVOCACION]
     hs = reglas.aplicar(REGISTROS, parametros, DOCS_REGISTROS)
     reglas_vistas = {h.traza[-1] for h in hs}
     assert "regla plazo" in reglas_vistas
+    assert "regla valor_prosa" in reglas_vistas
     assert "regla cruce_per_acc" in reglas_vistas
-
-
-def test_aplicar_no_ejecuta_valor_prosa_vs_estandar():
-    """Desactivada (ver su docstring): medida sobre el corpus real da más falsos positivos que
-
-    aciertos. Sigue entera y con tests (se puede llamar directamente), pero `aplicar()` no la
-    incluye.
-    """
-    parametros = [PARAM_REVISION_ACCESOS, PARAM_PARCHEO_CRITICA, PARAM_PARCHEO_ALTA, PARAM_ROTACION, PARAM_REVOCACION]
-    hs = reglas.aplicar(REGISTROS, parametros, DOCS_REGISTROS)
-    assert "regla valor_prosa" not in {h.traza[-1] for h in hs}
 
 
 def test_aplicar_sin_parametros_sigue_ejecutando_el_cruce_de_personal():

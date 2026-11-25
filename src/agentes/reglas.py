@@ -443,24 +443,76 @@ def plazo_registro(
     return out
 
 
+RE_METADATO_REQUISITO = re.compile(r"\s*Tipo:\s[\s\S]+?·\s*Verif\.:\s[\s\S]*$")
+RE_SEVERIDAD_CERCANA = re.compile(r"[.;]| y ")
+_SEVERIDADES = {"critica", "alta", "media", "baja"}
+
+
+def _sin_metadato_requisito(texto: str) -> str:
+    """Quita el ". Tipo: X · IS.I.OR.NNN · Verif.: Y" que el extractor añade al final de cada
+
+    requisito en prosa: no es parte del propio requisito, y "Verif.: Revisión documental" (el
+    método de verificación más común) comparte "revisión"/"documental" con varios `Parametro` de
+    revisión (accesos, riesgos…) de STD-SEC-001 sin que tengan nada que ver con el contenido real
+    de la frase — falso positivo visto en el corpus real.
+    """
+    return RE_METADATO_REQUISITO.sub("", texto)
+
+
+def _severidad_cercana(texto: str, desde: int) -> str | None:
+    """La severidad (crítica/alta/media/baja) que acompaña al número en su misma cláusula, p. ej.
+
+    "...4 horas para severidad alta, 24 horas para..." → "alta" para el primer número. Se corta en
+    el siguiente punto, punto y coma o " y " para no colarse en la cláusula del número siguiente.
+    """
+    ventana = texto[desde: desde + 60]
+    corte = RE_SEVERIDAD_CERCANA.search(ventana)
+    if corte:
+        ventana = ventana[: corte.start()]
+    return next(iter(_tokens(ventana) & _SEVERIDADES), None)
+
+
+def _mejor_parametro_prosa(contexto: str, severidad: str | None, parametros: list[Parametro]) -> Parametro | None:
+    """Como `_mejor_parametro`, pero si la frase trae una severidad (ver `_severidad_cercana`) y
+
+    existe un `Parametro` hermano para esa severidad concreta (misma familia de clave, p. ej.
+    `inicio_de_la_respuesta_alta`/`_media`/`_baja`), se prefiere ese: sin esto, una frase con varios
+    plazos por severidad en la misma oración ("4 horas para alta, 24 para media, 72 para baja")
+    compara los tres contra el mismo `Parametro` (el que mejor encaja para la frase entera, no
+    necesariamente el de cada severidad).
+    """
+    if severidad:
+        hermanos = [p for p in parametros if severidad in _tokens(p.clave)]
+        if hermanos and (mejor := _mejor_parametro(contexto, hermanos)):
+            return mejor
+    return _mejor_parametro(contexto, parametros)
+
+
 def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
     """Número + unidad de tiempo en prosa (p. ej. "se rotarán cada 12 meses") frente al `Parametro`
-    de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
 
-    **Desactivada en `aplicar()`** (medido sobre la extracción real del corpus, `--sin-nucleo`:
-    11 aciertos frente a 16 falsos positivos — más FP que aciertos). Dos causas, no una:
-    - `_mejor_parametro` empareja por vocabulario de la frase entera, pero una frase de prosa no
-      tiene una columna de "Severidad" u otro contexto estructurado con el que desambiguar entre
-      parámetros del mismo concepto general (p. ej. "conservación" de registros ISMS por 5 años
-      empareja con la periodicidad de revisión de riesgos, 12 meses: ambos son "al menos X tiempo"
-      pero conceptos distintos; "respuesta a incidentes" por severidad empareja con el plazo de
-      alta de cuenta solo por compartir la palabra "horas").
-    - Cuando la frase trae varios plazos a la vez por severidad en la misma oración (p. ej. "5
-      días si es crítica, 21 si es alta y 60 si es media"), el bucle sobre cada número compara
-      TODOS contra el mismo `Parametro` mejor emparejado para la frase entera, no el de su propia
-      severidad: genera comparaciones cruzadas que no corresponden.
-    Se deja el código y sus tests (siguen en verde) para poder retomarla si se encuentra una forma
-    de desambiguar por severidad en prosa sin adivinar por documento.
+    de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
+    Dos ajustes frente al emparejamiento genérico de `_mejor_parametro`, encontrados leyendo el
+    texto de los 9 falsos positivos de la medición oficial del puesto 4 sobre `main`
+    (`python -m evaluacion.evaluar --sin-nucleo`: 11 aciertos, 9 FP, 3 cláusulas incorrectas — ver
+    `notas-claude/estado.md` para la medida antes/después):
+    - se quita el ". Tipo: … · Verif.: …" que el extractor añade al final de cada requisito en
+      prosa (ver `_sin_metadato_requisito`): sin esto, "Verif.: Revisión documental" (el método más
+      común) empareja por error con varios `Parametro` de revisión que no tienen nada que ver con
+      el contenido real de la frase — arregla 4 de los 9 (y de paso las 3 cláusulas incorrectas,
+      que eran consecuencia del mismo parámetro equivocado);
+    - si la frase trae varios plazos por severidad en la misma oración (p. ej. "4 horas para
+      severidad alta, 24 horas para severidad media…"), cada número se compara con el `Parametro`
+      hermano de SU severidad, no el mejor para la frase entera (ver `_mejor_parametro_prosa`):
+      arregla los otros 4.
+    Queda 1 de los 9 sin arreglar: "Los registros del ISMS... (evaluaciones de riesgos, incidentes,
+    cambios y aprobaciones) han de conservarse... 5 años" comparte "riesgos"+"cambios"+"evaluación"
+    con un `Parametro` de revisión de riesgos que no tiene nada que ver (son solo los NOMBRES de
+    los tipos de registro que se listan, no el tema de la frase) — ningún `Parametro` real de
+    "retención general de registros" existe en la extracción con el que comparar de verdad, y
+    subir el umbral de palabras compartidas para excluir este caso también excluía dos aciertos
+    genuinos en otros documentos (más caro que lo que arregla): se deja así, documentado, en vez
+    de forzar una regla que ya no generaliza.
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
@@ -469,12 +521,14 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
     for r in requisitos:
         if r.canal != "prosa":
             continue
+        contexto = f"{_sin_metadato_requisito(r.texto)} {r.seccion or ''}"
         for m in RE_NUM_UNIDAD.finditer(r.texto):
             valor = float(m.group(1).replace(",", "."))
             unidad = _normalizar_unidad(m.group(2))
             if unidad is None:
                 continue  # unidad no reconocida: no se adivina
-            parametro = _mejor_parametro(f"{r.texto} {r.seccion or ''}", parametros_tiempo)
+            severidad = _severidad_cercana(r.texto, m.end())
+            parametro = _mejor_parametro_prosa(contexto, severidad, parametros_tiempo)
             if parametro is None:
                 continue
             try:
@@ -1232,9 +1286,8 @@ def aplicar(
     out += cruce_version_lista_doc(requisitos, documentos)
     out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
     out += limite_vencido_con_estado_activo(requisitos, documentos)
-    # valor_prosa_vs_estandar: desactivada, ver su docstring (mide 11 aciertos / 16 FP en el
-    # corpus real). Se deja fuera de aplicar() pero se puede llamar directamente.
     if parametros:
+        out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
     return out
 
