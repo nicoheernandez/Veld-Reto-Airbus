@@ -298,6 +298,51 @@
     "referencias": []
   },
   {
+    "id": "FOR-E-1200",
+    "texto": "Empleado: E-1200 · Rol: Operador · Formación inicial: 2024-01-10 · Puntuación: 65 · Última renovación: 2026-01-10",
+    "tipo": "organizativo",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-FOR-2026",
+    "ubicacion": "Tabla 1, E-1200",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "Empleado": "E-1200",
+      "Rol": "Operador",
+      "Formación inicial": "2024-01-10",
+      "Puntuación": "65",
+      "Última renovación": "2026-01-10"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "ACC-CUENTA-U1200",
+    "texto": "Cuenta: u1200 · Empleado: E-1200 · Sistema: OPC · Tipo: Ordinaria · MFA: Sí · Alta de la cuenta: 2024-02-01 · Revocación: — · Estado: Activa",
+    "tipo": "seguridad",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-ACC-2026",
+    "ubicacion": "Tabla 1, cuenta u1200",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "Cuenta": "u1200",
+      "Empleado": "E-1200",
+      "Sistema": "OPC",
+      "Tipo": "Ordinaria",
+      "MFA": "Sí",
+      "Alta de la cuenta": "2024-02-01",
+      "Revocación": "—",
+      "Estado": "Activa"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
     "id": "VUL-2026-001",
     "texto": "ID: VUL-2026-001 · Sistema: MDR · Componente: Servicio de directorio · Severidad: Alta · Detección: 2026-01-06 · Fecha límite: 2026-02-05 · Corrección: 2026-01-07 · Cambio: RFC-2026-001 · Verificada: Sí · Excepción: —",
     "tipo": "seguridad",

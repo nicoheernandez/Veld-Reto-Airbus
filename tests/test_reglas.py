@@ -44,6 +44,11 @@ PARAM_FORMACION = Parametro(
     texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 12 meses desde la última renovación.",
     fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
 )
+PARAM_PUNTUACION = Parametro(
+    clave="evaluacion_de_la_competencia", valor=80, unidad="porcentaje",
+    texto="Evaluación de la competencia: Puntuación mínima de prueba del 80 %.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="min",
+)
 # Fechas de corte reales de los documentos copiados en fixtures/registros_ejemplo.json.
 DOCS_REGISTROS = [
     Documento(codigo="REG-ACC-2026", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro"),
@@ -454,13 +459,14 @@ def test_recuento_resumen_vs_detalle_cita_texto_real():
 def test_cruce_acceso_formacion_cuenta_de_alta_antes_de_la_formacion():
     """FOR-E-1005/ACC-CUENTA-U1005 (fixture): la cuenta se dio de alta el 2024-11-24, 52 días
 
-    antes de que REG-FOR-2026 registre la formación inicial de E-1005 (2025-01-15). No hace falta
+    antes de la formación inicial de E-1005 (2025-01-15). El hallazgo se ancla en REG-FOR-2026 (es
+    el documento que se audita contra IS.I.OR.240), citando REG-ACC-2026 como cruce. No hace falta
     ningún `Parametro`: es un orden de fechas, no un plazo.
     """
     hs = reglas.cruce_acceso_formacion(REGISTROS)
-    h = next(x for x in hs if x.ubicacion == "Tabla 1, cuenta u1005")
-    assert h.documento == "REG-ACC-2026"
-    assert h.documentos == ["REG-FOR-2026"]
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, E-1005")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
     assert h.tipo == "No cumple"
     assert h.clausula == "IS.I.OR.240"
     assert "52 días" in h.justificacion
@@ -472,7 +478,7 @@ def test_cruce_acceso_formacion_alta_posterior_a_la_formacion_no_es_defecto():
     (2021-06-01) — orden correcto, nada que reportar por este defecto.
     """
     hs = reglas.cruce_acceso_formacion(REGISTROS)
-    assert "Tabla 1, cuenta u1087" not in {h.ubicacion for h in hs}
+    assert "Tabla 1, E-1087" not in {h.ubicacion for h in hs}
 
 
 def test_cruce_acceso_formacion_caducada_con_cuenta_activa():
@@ -482,13 +488,15 @@ def test_cruce_acceso_formacion_caducada_con_cuenta_activa():
     `Parametro` ni `documentos` no se puede calcular este caso.
     """
     sin_nada = reglas.cruce_acceso_formacion(REGISTROS)
-    assert "Tabla 1, cuenta u9045" not in {h.ubicacion for h in sin_nada}
+    assert "Tabla 1, E-9045" not in {h.ubicacion for h in sin_nada}
 
     con_todo = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
-    h = next(x for x in con_todo if x.ubicacion == "Tabla 1, cuenta u9045")
+    h = next(x for x in con_todo if x.ubicacion == "Tabla 1, E-9045")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
     assert h.tipo == "No cumple"
     assert h.clausula == "IS.I.OR.240"
-    assert "637 días" in h.justificacion
+    assert "2025-01-01" in h.justificacion and "12.0 meses" in h.justificacion
 
 
 def test_cruce_acceso_formacion_caducada_pero_cuenta_revocada_no_es_defecto():
@@ -497,15 +505,43 @@ def test_cruce_acceso_formacion_caducada_pero_cuenta_revocada_no_es_defecto():
     revocada — una formación caducada no protege nada que ya esté cerrado.
     """
     hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
-    assert "Tabla 1, cuenta u1087" not in {h.ubicacion for h in hs}
+    assert "Tabla 1, E-1087" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_puntuacion_baja_con_cuenta_activa():
+    """FOR-E-1200/ACC-CUENTA-U1200: puntuación 65, por debajo del mínimo de prueba (80 %), con la
+
+    cuenta activa. STD-SEC-001 lo declara como "Evaluación de la competencia: Puntuación mínima
+    del 80 %" — la columna se llama "Puntuación" pero el concepto no comparte palabra con la clave
+    del `Parametro`, así que hace falta buscarlo por la palabra "puntuación" en clave+texto.
+    """
+    sin_parametro = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, E-1200" not in {h.ubicacion for h in sin_parametro}
+
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_PUNTUACION])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, E-1200")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "65" in h.justificacion
+
+
+def test_cruce_acceso_formacion_puntuacion_suficiente_no_es_defecto():
+    """FOR-E-9045: puntuación 95, por encima del mínimo, alta posterior a la formación — nada que
+
+    reportar (sin `PARAM_FORMACION` tampoco se calcula la caducidad, al no ser un Parametro de tiempo).
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_PUNTUACION])
+    assert "Tabla 1, E-9045" not in {h.ubicacion for h in hs}
 
 
 def test_cruce_acceso_formacion_sin_registro_de_formacion_no_hace_nada():
     sin_formacion = [r for r in REGISTROS if r.documento != "REG-FOR-2026"]
-    assert reglas.cruce_acceso_formacion(sin_formacion, [PARAM_FORMACION], DOCS_REGISTROS) == []
+    assert reglas.cruce_acceso_formacion(sin_formacion, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS) == []
 
 
 def test_cruce_acceso_formacion_cita_texto_real():
-    for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS):
+    for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS):
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto

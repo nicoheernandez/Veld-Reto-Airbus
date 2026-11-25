@@ -31,12 +31,14 @@ Hechas (con tests):
   antes de apertura…), sin necesitar ningún `Parametro`.
 - `recuento_resumen_vs_detalle`: una tabla resumen (categoría + número) frente al recuento real de
   una tabla de detalle del mismo documento que comparte columna por vocabulario.
-- `cruce_acceso_formacion` (fase B): une REG-ACC ↔ REG-FOR por "Empleado": cuenta dada de alta
-  antes de la formación inicial, o formación caducada (más allá del plazo de STD-SEC-001) con la
-  cuenta todavía activa.
+- `cruce_acceso_formacion` (fase B): une REG-FOR ↔ REG-ACC por "Empleado", anclado siempre en la
+  fila de formación: cuenta dada de alta antes de la formación inicial; puntuación de la
+  evaluación de competencia por debajo del mínimo con la cuenta activa; o formación caducada (más
+  allá del plazo de STD-SEC-001) con la cuenta todavía activa.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): versiones de referencias frente a LISTA-DOC;
-REG-KEY/REG-NOT/REG-BKP.
+Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
+(empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
+patrón de Hallazgo distinto); versiones de referencias frente a LISTA-DOC; REG-KEY/REG-NOT/REG-BKP.
 """
 
 from __future__ import annotations
@@ -724,25 +726,31 @@ _RENOVACION_FORMACION_PALABRAS = {"renovacion"}
 _ALTA_CUENTA_PALABRAS = {"alta"}
 
 
+_PUNTUACION_PALABRAS = {"puntuacion"}
+
+
 def cruce_acceso_formacion(
     requisitos: list[Requisito],
     parametros: list[Parametro] | None = None,
     documentos: list[Documento] | None = None,
 ) -> list[Hallazgo]:
-    """REG-ACC ↔ REG-FOR, uniendo por la columna "Empleado" que comparten (nunca por nombre de
+    """REG-FOR ↔ REG-ACC, uniendo por la columna "Empleado" que comparten (nunca por nombre de
 
     documento): una fila es "de formación" si tiene "Empleado" y una columna de "Formación" y no
-    tiene "Cuenta" (así no se confunde con REG-ACC, que también tiene "Empleado"). Dos defectos:
+    tiene "Cuenta" (así no se confunde con REG-ACC, que también tiene "Empleado"). El hallazgo se
+    ancla siempre en la fila de formación — es la que se audita contra IS.I.OR.240, y la cita tiene
+    que vivir en su propio documento para que trazabilidad pueda verificarla —, citando la fila de
+    cuentas solo como documento cruzado. Tres defectos, cada uno como mucho una vez por empleado:
     - la cuenta se dio de alta antes de que la persona completara la formación inicial (No cumple;
       es un orden de fechas, no hace falta ningún `Parametro`);
+    - la puntuación de la evaluación de competencia está por debajo del mínimo de STD-SEC-001 Y la
+      cuenta sigue activa (si ya está revocada, da igual: no hay acceso que proteger);
     - la formación no se ha renovado dentro del plazo de STD-SEC-001 (desde la última renovación,
       o desde la inicial si no hay ninguna) Y la cuenta sigue activa a fecha de corte del registro
-      de cuentas — si la cuenta ya está revocada, una formación caducada no protege nada que ya
-      esté cerrado, así que no se afirma nada. Hace falta el `Parametro` de periodicidad y la fecha
-      de corte del documento de cuentas; sin cualquiera de los dos no se calcula este caso.
+      de cuentas. Las dos últimas necesitan su `Parametro`; la de plazo además la fecha de corte.
     """
     filas = [r for r in requisitos if r.canal == "tabla" and r.columnas]
-    formacion: dict[str, tuple[Requisito, str, str, str | None, str | None]] = {}
+    formacion: dict[str, tuple[Requisito, str, str, str | None, str | None, str | None, str | None]] = {}
     for r in filas:
         empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
         cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
@@ -750,15 +758,28 @@ def cruce_acceso_formacion(
         if not (empleado and inicial and not cuenta):
             continue  # no es una fila de formación (REG-ACC también tiene "Empleado" pero no "Formación")
         renovacion = _col_por_palabras(r, _RENOVACION_FORMACION_PALABRAS)
+        puntuacion = _col_por_palabras(r, _PUNTUACION_PALABRAS)
         formacion[empleado[1].strip()] = (
-            r, inicial[0], inicial[1], renovacion[0] if renovacion else None, renovacion[1] if renovacion else None,
+            r, inicial[0], inicial[1],
+            renovacion[0] if renovacion else None, renovacion[1] if renovacion else None,
+            puntuacion[0] if puntuacion else None, puntuacion[1] if puntuacion else None,
         )
     if not formacion:
         return []  # no hay registro de formación en el lote: nada con lo que cruzar
 
     docs = {d.codigo: d for d in (documentos or [])}
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
+    # STD-SEC-001 declara el mínimo como "Evaluación de la competencia: Puntuación mínima del 80 %":
+    # la columna se llama "Puntuación" pero el concepto ("evaluación de la competencia") no comparte
+    # ninguna palabra con ella, así que _mejor_parametro (que exige una palabra de la CLAVE) no lo
+    # encontraría; se busca por la palabra "puntuación" en clave+texto, que sí es compartida.
+    parametro_puntuacion = next(
+        (p for p in (parametros or [])
+         if p.unidad == "porcentaje" and "puntuacion" in _tokens(f"{p.clave} {p.texto}")),
+        None,
+    )
     parametro_formacion = None
+    anclados: set[str] = set()
     out: list[Hallazgo] = []
     for r in filas:
         cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
@@ -768,30 +789,56 @@ def cruce_acceso_formacion(
         emp_id = empleado[1].strip()
         if emp_id.startswith(("—", "-")) or emp_id not in formacion:
             continue  # cuenta compartida sin titular, o sin registro de formación: fuera de alcance
-        r_for, cab_inicial, val_inicial, cab_renov, val_renov = formacion[emp_id]
+        r_for, cab_inicial, val_inicial, cab_renov, val_renov, cab_punt, val_punt = formacion[emp_id]
 
         alta = _col_por_palabras(r, _ALTA_CUENTA_PALABRAS)
         fecha_alta = _fecha(alta[1]) if alta else None
         fecha_inicial = _fecha(val_inicial)
-        if fecha_alta and fecha_inicial and fecha_alta < fecha_inicial:
+        clave_orden = f"orden:{emp_id}"
+        if fecha_alta and fecha_inicial and fecha_alta < fecha_inicial and clave_orden not in anclados:
+            anclados.add(clave_orden)
             dias = (fecha_inicial - fecha_alta).days
             out.append(_hallazgo_cruzado(
-                len(out) + 1, r, [r_for], TipoHallazgo.NO_CUMPLE, "IS.I.OR.240",
-                f"La cuenta se dio de alta el {alta[1].strip()}, {dias} días antes de que {r_for.documento} "
-                f"registre la formación inicial de {emp_id} ({val_inicial}).",
-                f"{alta[0]}: {alta[1]}", "cruce_acc_for",
+                len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE, "IS.I.OR.240",
+                f"Formación inicial el {val_inicial} ({cab_inicial}); {r.documento} registra el alta de su "
+                f"cuenta el {alta[1].strip()} ({alta[0]}): {dias} días antes, acceso anterior a la formación.",
+                f"{cab_inicial}: {val_inicial}", "cruce_acc_for",
             ))
 
         revocacion = _col_por_palabras(r, _REVOCACION_PALABRAS)
-        fecha_revocacion = _fecha(revocacion[1]) if revocacion and revocacion[1] else None
-        if fecha_revocacion is not None:
-            continue  # cuenta ya revocada: no se afirma caducidad de formación sobre un acceso ya cerrado
+        cuenta_activa = (_fecha(revocacion[1]) if revocacion and revocacion[1] else None) is None
+
+        clave_punt = f"puntuacion:{emp_id}"
+        if cuenta_activa and parametro_puntuacion and val_punt and clave_punt not in anclados:
+            try:
+                puntuacion_valor = float(val_punt.strip().replace(",", "."))
+            except ValueError:
+                puntuacion_valor = None
+            if puntuacion_valor is not None:
+                try:
+                    cumple = comparar_parametro(puntuacion_valor, "porcentaje", parametro_puntuacion)
+                except ValueError:
+                    cumple = True
+                if not cumple:
+                    anclados.add(clave_punt)
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE,
+                        parametro_puntuacion.clausula or "IS.I.OR.240",
+                        f"Puntuación de {emp_id} ({val_punt.strip()}) por debajo del mínimo de "
+                        f"{parametro_puntuacion.valor} % de {parametro_puntuacion.fuente}, con la cuenta "
+                        f"activa según {r.documento} ({cuenta[0]}: {cuenta[1]}).",
+                        f"{cab_punt}: {val_punt}", "cruce_acc_for",
+                    ))
+
+        clave_caducada = f"caducada:{emp_id}"
+        if not cuenta_activa or clave_caducada in anclados or not parametros_tiempo:
+            continue  # cuenta revocada, ya anclado, o sin Parametro de periodicidad: no se calcula
         cab_base, val_base = (cab_renov, val_renov) if val_renov else (cab_inicial, val_inicial)
         fecha_base = _fecha(val_base)
         doc = docs.get(r.documento)
         corte = _fecha(doc.fecha) if doc else None
-        if not (fecha_base and corte and parametros_tiempo):
-            continue  # sin Parametro de periodicidad o sin fecha de corte no se puede comparar el plazo
+        if not (fecha_base and corte):
+            continue  # sin fecha de corte del registro de cuentas no se puede comparar el plazo
         if parametro_formacion is None:
             contexto = " ".join(f"{k} {v}" for k, v in r_for.columnas.items())
             parametro_formacion = _mejor_parametro(contexto, parametros_tiempo)
@@ -806,16 +853,13 @@ def cruce_acceso_formacion(
             continue
         if cumple:
             continue
+        anclados.add(clave_caducada)
         out.append(_hallazgo_cruzado(
-            len(out) + 1, r, [r_for], TipoHallazgo.NO_CUMPLE, parametro_formacion.clausula or "IS.I.OR.240",
-            f"La formación de {emp_id} no se renueva desde el {val_base} ({cab_base} de {r_for.documento}); "
-            f"a fecha de corte del registro de cuentas ({doc.fecha}) han pasado {dias} días, supera el máximo "
-            f"de {parametro_formacion.valor} {parametro_formacion.unidad} de {parametro_formacion.fuente}, "
-            f"y la cuenta sigue activa ({cuenta[0]}: {cuenta[1]}).",
-            # La cita tiene que vivir en el documento de `r` (REG-ACC), no en el de `r_for` (REG-FOR):
-            # `_hallazgo_cruzado` pone `clausula_id` con `r.documento`, así que citar la fecha de
-            # renovación (que solo está en REG-FOR) no se podría verificar nunca.
-            f"{cuenta[0]}: {cuenta[1]}", "cruce_acc_for",
+            len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE, parametro_formacion.clausula or "IS.I.OR.240",
+            f"{cab_base} el {val_base}, más de {parametro_formacion.valor} {parametro_formacion.unidad} "
+            f"antes de la fecha de corte del registro de cuentas ({doc.fecha}), con la cuenta activa según "
+            f"{r.documento} ({cuenta[0]}: {cuenta[1]}).",
+            f"{cab_base}: {val_base}", "cruce_acc_for",
         ))
     return out
 
