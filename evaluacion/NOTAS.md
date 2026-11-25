@@ -53,7 +53,7 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 ## Herramientas
 - `python -m evaluacion.evaluar --sin-nucleo`: P, R, F1 y cláusulas del `puntuar.py` oficial, recall por canal/dificultad/familia, lista de fallos, reparto por origen (qué regla o agente produjo cada acierto y falso positivo) y hallazgos fuera de la clave (sobreajuste).
 - `python -m evaluacion.cobertura_extraccion --sin-nucleo`: % de ubicaciones de la clave que aparecen en `salidas/extraccion/requisitos.json` (medida del puesto 1; techo del recall). Objetivo: > 60 % el miércoles, > 85 % el jueves.
-- `python -m evaluacion.medir datos/corpus --version <etiqueta> [--anotar]`: grafo + evaluación con y sin núcleo en un comando; nunca mide un CSV viejo.
+- `python -m evaluacion.medir datos/corpus --version <etiqueta> [--anotar]`: grafo + evaluación con y sin núcleo en un comando; nunca mide un CSV viejo (si `respuestas.csv` estaba abierto en Excel, mide el `respuestas_HHMMSS.csv`). Lee `salidas/ejecucion.log`: tiempo por etapa y etapas caídas; con una etapa caída no anota (sería una referencia falsa) salvo con `--aunque-falle`, que lo marca en la línea.
 
 ## Hecho
 - 25/11 tarde · `evaluar.py` envuelve el `puntuar.py` oficial (datos/kit/) y lista falsos positivos, no detectados y cláusulas incorrectas con el mismo emparejamiento. Registro en `registro.jsonl`.
@@ -62,6 +62,7 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 - 25/11 · `cobertura_extraccion.py`, `medir.py`, reparto por origen y vigilancia de sobreajuste en `evaluar.py`.
 - 25/11 · `latencia.py`: cuota y latencia medidas a las 20:40 (tabla arriba). Los dos gpt-6.x aceptan imagen y salida estructurada.
 - 25/11 · `src/agentes/figuras.py` con visión sustituible y caché; `inventario_figuras.py` y su tabla arriba.
+- 25/11 noche · Adaptado al `main` con red de seguridad por etapa: `medir` detecta etapas caídas en el log (el grafo sale con 0 aunque caiga una) y `evaluar` atribuye el origen solo con los hallazgos que salen en el CSV y el de más confianza, como el informe.
 
 ## Pendiente
 - Medir la cobertura real en cuanto el puesto 1 genere `salidas/extraccion/requisitos.json`.

@@ -29,3 +29,4 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 noche · Los duplicados del CSV se quitan por documento y por lo que señalan (requisito o identificadores de la ubicación, con un patrón propio), sin mirar el tipo · lo que sobra cuenta como error y puntuar.py no tiene por qué estar en la ejecución final.
 - 25/11 noche · Lo que el extractor devuelve sin código de documento no se audita (aviso en el log) · puede haber un enunciado u otro PDF ajeno en la carpeta del corpus oculto.
 - 25/11 noche · Una cita con apartado (IS.I.OR.210(a)) se verifica contra su punto, y la de varias celdas contra una misma fila · la normativa se indexa por punto y la evidencia de una tabla no siempre es contigua.
+- 25/11 noche · `evaluacion.medir` no anota en NOTAS.md una medición con alguna etapa caída (solo con `--aunque-falle`, y marcada) · el grafo sigue y sale con 0 aunque caiga una etapa, y esa referencia sería falsa.

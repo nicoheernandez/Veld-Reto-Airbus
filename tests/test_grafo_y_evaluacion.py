@@ -159,3 +159,60 @@ def test_anotar_en_notas_respeta_las_secciones(tmp_path):
     assert PENDIENTE not in texto
     assert texto.index("main-2130") < texto.index("## Hecho")
     assert "\n\n## Hecho" in texto  # sigue habiendo una línea en blanco antes de la sección siguiente
+
+
+def test_leer_log_separa_etapas_caidas_errores_y_tiempos(tmp_path):
+    from evaluacion.medir import leer_log
+    log = tmp_path / "ejecucion.log"
+    log.write_text(
+        "10:00:00 INFO extractor: empieza\n"
+        "10:00:30 INFO extractor: 30.0 s · 120 requisitos · 0 hallazgos\n"
+        "10:00:30 INFO auditor: empieza\n"
+        "10:01:00 ERROR auditor: RateLimitError: Error code: 429\n"
+        "10:01:00 INFO auditor: 30.5 s · 120 requisitos · 0 hallazgos\n"
+        "10:01:01 ERROR H-003 no sale en el CSV: le falta la ubicación\n"
+        "10:01:02 INFO informe: 0.2 s · 120 requisitos · 3 hallazgos\n"
+        "10:02:00 INFO informe: 0.3 s · 120 requisitos · 3 hallazgos\n",  # tras reanudar se repite
+        encoding="utf-8")
+    r = leer_log(log)
+    assert r["etapas_caidas"] == ["auditor"]
+    assert r["errores"] == ["H-003 no sale en el CSV: le falta la ubicación"]
+    assert r["tiempos"] == {"extractor": 30.0, "auditor": 30.5, "informe": 0.5}
+    assert leer_log(tmp_path / "no_existe.log") == {"etapas_caidas": [], "errores": [], "tiempos": {}}
+
+
+def test_csv_de_esta_ejecucion_acepta_el_renombrado_y_no_uno_viejo(tmp_path):
+    import os
+    import time
+    from evaluacion.medir import csv_de_esta_ejecucion
+    respuestas = tmp_path / "respuestas.csv"
+    respuestas.write_text("viejo", encoding="utf-8")
+    os.utime(respuestas, (time.time() - 3600, time.time() - 3600))
+    inicio = time.time() - 1
+    assert csv_de_esta_ejecucion(inicio, respuestas) is None  # solo hay uno de hace una hora
+    bloqueado = tmp_path / "respuestas_101500.csv"  # el informe lo escribe así si Excel tiene abierto el otro
+    bloqueado.write_text("nuevo", encoding="utf-8")
+    assert csv_de_esta_ejecucion(inicio, respuestas) == bloqueado
+
+
+def test_linea_de_notas_marca_las_etapas_caidas():
+    from evaluacion.medir import linea_notas
+    r = {"f1": 0.5, "precision": 0.5, "recall": 0.5, "clausula_correcta": 0.8, "aciertos": 1, "defectos_clave": 2,
+         "fuera_de_clave": {"hallazgos": 0, "documentos": 0}}
+    assert "cayeron" not in linea_notas("v", "abc", r, r, 10)
+    assert linea_notas("v", "abc", r, r, 10, ["auditor"]).endswith("⚠ cayeron: auditor")
+
+
+def test_origenes_solo_de_lo_que_sale_en_el_csv_y_el_de_mas_confianza(tmp_path):
+    from evaluacion.evaluar import origenes
+    h = lambda origen, conf, **k: {"documento": "D", "ubicacion": "R-01", "requisito_ids": ["R-01"], "origen": origen,
+                                   "confianza": conf, "veredicto": "No cumple", "revision_humana": "pendiente", **k}
+    hallazgos = [
+        h("auditor", 0.6),
+        h("regla", 0.9, traza=["regla plazos"]),  # el mismo defecto con más confianza: gana
+        h("critico", 0.99, veredicto="Requiere revisión"),  # no sale en el CSV
+        h("humano", 1.0, revision_humana="rechazado"),  # tampoco
+    ]
+    ruta = tmp_path / "hallazgos.json"
+    ruta.write_text(json.dumps(hallazgos), encoding="utf-8")
+    assert origenes(ruta) == {("D", "R-01"): "regla:plazos"}

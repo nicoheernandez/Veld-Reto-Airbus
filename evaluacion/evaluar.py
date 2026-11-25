@@ -73,20 +73,26 @@ def origenes(ruta: str | Path | None = HALLAZGOS) -> dict[tuple[str, str], str]:
     """(documento, ubicación o ID de requisito) → quién produjo el hallazgo: 'regla:pxi', 'auditor', 'critico'…
 
     El CSV oficial no lleva el origen, así que se recupera de `salidas/hallazgos.json` (lo escribe el informe).
+    Ese archivo trae todos los hallazgos, no solo los del CSV: se descartan los que no salen en él (veredicto
+    distinto de No cumple o rechazados en la revisión) y, si varios señalan lo mismo, se queda el de más
+    confianza, como hace el informe al quitar duplicados.
     """
     if not ruta or not Path(ruta).exists():
         return {}
-    mapa: dict[tuple[str, str], str] = {}
+    mejores: dict[tuple[str, str], tuple[float, str]] = {}
     for h in json.loads(Path(ruta).read_text(encoding="utf-8")):
+        if h.get("veredicto", "No cumple") != "No cumple" or h.get("revision_humana") == "rechazado":
+            continue
         origen = h.get("origen") or "?"
         if origen == "regla":  # las reglas dejan 'regla <nombre>' en la traza
             nombre = next((t.split()[1] for t in h.get("traza", []) if t.startswith("regla ") and len(t.split()) > 1), "")
             origen = f"regla:{nombre}" if nombre else origen
         doc = (h.get("documento") or "").strip()
+        confianza = float(h.get("confianza") or 0.0)
         for u in [h.get("ubicacion"), *(h.get("requisito_ids") or [])]:
-            if u:
-                mapa.setdefault((doc, u.strip()), origen)
-    return mapa
+            if u and ((doc, u.strip()) not in mejores or confianza > mejores[doc, u.strip()][0]):
+                mejores[doc, u.strip()] = (confianza, origen)
+    return {k: origen for k, (_, origen) in mejores.items()}
 
 
 def origen_de(mapa: dict[tuple[str, str], str], documento: str, ubicacion: str) -> str:
