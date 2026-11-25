@@ -165,6 +165,53 @@
     "referencias": []
   },
   {
+    "id": "PER-E-1033",
+    "texto": "Empleado: E-1033 · Nombre: V. Soler · Rol: Operador · Sistema: TLM · Alta: 2023-02-14 · Baja o cambio de función: — · Tipo: —",
+    "tipo": "organizativo",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-PER-2026",
+    "ubicacion": "Tabla 1, E-1033",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "Empleado": "E-1033",
+      "Nombre": "V. Soler",
+      "Rol": "Operador",
+      "Sistema": "TLM",
+      "Alta": "2023-02-14",
+      "Baja o cambio de función": "—",
+      "Tipo": "—"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "ACC-CUENTA-U1033",
+    "texto": "Cuenta: u1033 · Empleado: E-1033 · Sistema: TLM · Tipo: Ordinaria · MFA: Sí · Alta de la cuenta: 2023-02-20 · Revocación: — · Estado: Activa",
+    "tipo": "seguridad",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-ACC-2026",
+    "ubicacion": "Tabla 1, cuenta u1033",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "Cuenta": "u1033",
+      "Empleado": "E-1033",
+      "Sistema": "TLM",
+      "Tipo": "Ordinaria",
+      "MFA": "Sí",
+      "Alta de la cuenta": "2023-02-20",
+      "Revocación": "—",
+      "Estado": "Activa"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
     "id": "ACC-REV-TLM-01",
     "texto": "Sistema: TLM · Propietario: A. Urbano · Revisión anterior: 2024-05-04 · Revisión: 2025-07-04 · Accesos revisados: 47 · Accesos revocados: 4 · Firmada por: A. Urbano",
     "tipo": "organizativo",

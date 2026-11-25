@@ -640,6 +640,42 @@ def test_cruce_acceso_formacion_cita_texto_real():
         assert h.citas[0].texto_literal in r.texto
 
 
+def test_cruce_acceso_formacion_cobertura_faltante():
+    """FOR-E-1033 no existe: PER-E-1033/ACC-CUENTA-U1033 (fixture) confirman que E-1033 es una
+
+    persona real con una cuenta activa, pero no figura en absoluto en REG-FOR-2026. Se ancla en
+    REG-FOR-2026 (no hay fila real que citar ahí) con la ubicación "Tabla 1 (falta E-1033)",
+    citando REG-ACC-2026 como cruce.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1 (falta E-1033)")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "Cobertura faltante"
+    assert h.clausula == "IS.I.OR.240"
+    assert "E-1033" in h.justificacion
+
+
+def test_cruce_acceso_formacion_cobertura_faltante_persona_inexistente_no_es_defecto():
+    """Falso positivo evitado: E-9045 (fixture) tiene una cuenta activa y tampoco figura en
+
+    REG-FOR, pero TAMPOCO figura en REG-PER — el defecto real ahí es "persona que no existe"
+    (cruce_personal_cuentas), no "sin formación"; sin confirmar que es una persona real, no se
+    adivina cuál de los dos es.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1 (falta E-9045)" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_cobertura_faltante_cuenta_revocada_no_es_defecto():
+    """E-9999 (fixture, demo): persona real, pero su cuenta está revocada — no hay acceso que
+
+    proteger, así que no hace falta formación.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1 (falta E-9999)" not in {h.ubicacion for h in hs}
+
+
 # Fila real de SRS-SEC-MPS, Tabla 2 (§1.4): tabla de "documentos de referencia" con columnas
 # Ref./Código/Título, donde el título embebe la versión citada ("…, versión X.Y").
 REF_STD_V2 = Requisito(

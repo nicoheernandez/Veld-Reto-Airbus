@@ -33,8 +33,11 @@ Hechas (con tests):
   una tabla de detalle del mismo documento que comparte columna por vocabulario.
 - `cruce_acceso_formacion` (fase B): une REG-FOR ↔ REG-ACC por "Empleado", anclado siempre en la
   fila de formación: cuenta dada de alta antes de la formación inicial; puntuación de la
-  evaluación de competencia por debajo del mínimo con la cuenta activa; o formación caducada (más
-  allá del plazo de STD-SEC-001) con la cuenta todavía activa.
+  evaluación de competencia por debajo del mínimo con la cuenta activa; formación caducada (más
+  allá del plazo de STD-SEC-001) con la cuenta todavía activa; o cobertura faltante (cuenta activa
+  de alguien que no figura en absoluto en REG-FOR — aquí no hay fila de formación que anclar, así
+  que el hallazgo cita la propia fila de REG-ACC y usa el documento/tabla de cualquier fila de
+  formación del lote para decir dónde "falta").
 - `cruce_version_lista_doc` (fase B): una fila con columna "Código" que cita "versión X.Y" de otro
   documento del lote, frente a `Documento.vigente`/`.version` (ya resueltos contra LISTA-DOC por
   el extractor): versión no vigente, o código que no corresponde a ningún documento del lote.
@@ -56,10 +59,9 @@ Hechas (con tests):
 - `incidencia_copia_fuera_de_plazo` (REG-BKP): plazo entre "Fecha" y "Corregida" de una incidencia
   de copia frente al `Parametro` de reacción a un fallo puntual.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
-(empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
-patrón de Hallazgo distinto); REG-NOT (su plazo real es contra la fecha de detección del incidente
-en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un cruce distinto).
+Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-NOT (su plazo real es contra la fecha de
+detección del incidente en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un
+cruce distinto).
 """
 
 from __future__ import annotations
@@ -853,6 +855,21 @@ def cruce_acceso_formacion(
          if p.unidad == "porcentaje" and "puntuacion" in _tokens(f"{p.clave} {p.texto}")),
         None,
     )
+    # Cualquier fila de formación sirve para saber el documento y la tabla donde "falta" una fila:
+    # son del mismo lote (nunca por nombre de documento, se toma de los datos ya agrupados arriba).
+    doc_formacion, tabla_formacion = next(iter(formacion.values()))[0].documento, next(iter(formacion.values()))[0].tabla
+
+    # Confirmación positiva de que la persona existe (REG-PER: "Empleado" + "Nombre", sin "Cuenta"):
+    # si no figura aquí TAMPOCO, el defecto real es "persona que no existe" (cruce_personal_cuentas),
+    # no "sin formación" — sin esta confirmación no se adivina cuál de los dos es.
+    personal_ids: set[str] = set()
+    for r in filas:
+        empleado_p = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        cuenta_p = _col_por_palabras(r, _CUENTA_PALABRAS)
+        nombre_p = _col_por_palabras(r, _NOMBRE_PALABRAS)
+        if empleado_p and nombre_p and not cuenta_p:
+            personal_ids.add(empleado_p[1].strip())
+
     parametro_formacion = None
     anclados: set[str] = set()
     out: list[Hallazgo] = []
@@ -862,8 +879,29 @@ def cruce_acceso_formacion(
         if not (cuenta and empleado):
             continue  # no es una fila de cuentas
         emp_id = empleado[1].strip()
-        if emp_id.startswith(("—", "-")) or emp_id not in formacion:
-            continue  # cuenta compartida sin titular, o sin registro de formación: fuera de alcance
+        if emp_id.startswith(("—", "-")):
+            continue  # cuenta compartida sin titular: no hay una persona que buscar en REG-FOR
+        if emp_id not in formacion:
+            clave_cobertura = f"cobertura:{emp_id}"
+            if emp_id not in personal_ids:
+                continue  # no confirmado como persona real: podría ser el defecto "no existe", no este
+            revocacion_cob = _col_por_palabras(r, _REVOCACION_PALABRAS)
+            cuenta_activa_cob = (_fecha(revocacion_cob[1]) if revocacion_cob and revocacion_cob[1] else None) is None
+            if cuenta_activa_cob and clave_cobertura not in anclados:
+                anclados.add(clave_cobertura)
+                out.append(Hallazgo(
+                    id=f"R-cruce_acc_for-{len(out) + 1:03d}", tipo=TipoHallazgo.COBERTURA,
+                    requisito_ids=[r.id], veredicto="No cumple",
+                    justificacion=f"{emp_id} tiene una cuenta activa en {r.documento} ({cuenta[0]}: {cuenta[1]}) "
+                                  f"pero no figura en el registro de formación.",
+                    confianza=CONFIANZA_REGLA, documento=doc_formacion,
+                    ubicacion=f"{tabla_formacion} (falta {emp_id})" if tabla_formacion else f"falta {emp_id}",
+                    clausula="IS.I.OR.240", canal="cruzado", origen="regla", documentos=[r.documento],
+                    citas=[Cita(clausula_id=f"{r.documento} {r.id}", texto_literal=f"{empleado[0]}: {empleado[1]}",
+                                tipo=TipoClausula.DOCUMENTO)],
+                    texto_resaltado=f"{empleado[0]}: {empleado[1]}", traza=["regla cruce_acc_for"],
+                ))
+            continue  # sin registro de formación: ninguno de los otros tres defectos se puede calcular
         r_for, cab_inicial, val_inicial, cab_renov, val_renov, cab_punt, val_punt = formacion[emp_id]
 
         alta = _col_por_palabras(r, _ALTA_CUENTA_PALABRAS)
