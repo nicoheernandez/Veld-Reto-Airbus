@@ -1084,3 +1084,38 @@ def test_prueba_restauracion_incoherente_cita_texto_real():
     for h in reglas.prueba_restauracion_incoherente(filas):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# REG-BKP Tabla 2 (issue-32): incidencia de copia corregida fuera de plazo.
+PARAM_REACCION_FALLO = Parametro(
+    clave="toda_prueba_o_copia_fallida_tiene", valor=24, unidad="horas",
+    texto="Toda prueba o copia fallida se corrige en un máximo de prueba de 24 horas.",
+    fuente="STD-SEC-001 (ficticio, test) §10", clausula="IS.I.OR.210", comparacion="max",
+)
+FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO = Requisito(
+    id="BKP-T2-03", texto="Fecha: 2026-01-22 21:46 · Sistema: OPC · Incidencia: Copia incompleta · "
+                           "Corregida: 2026-02-01 21:46 · Copia repetida: Sí",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, OPC (2026-01-22 21:46)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-01-22 21:46", "Sistema": "OPC", "Incidencia": "Copia incompleta",
+              "Corregida": "2026-02-01 21:46", "Copia repetida": "Sí"},
+)
+
+
+def test_incidencia_copia_fuera_de_plazo_detecta_el_retraso():
+    hs = reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO], [PARAM_REACCION_FALLO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "240" in hs[0].justificacion
+
+
+def test_incidencia_copia_fuera_de_plazo_dentro_de_plazo_no_es_defecto():
+    assert reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_COPIA_NO_REPETIDA], [PARAM_REACCION_FALLO]) == []
+
+
+def test_incidencia_copia_fuera_de_plazo_sin_parametros_no_hace_nada():
+    assert reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO]) == []
+
+
+def test_incidencia_copia_fuera_de_plazo_cita_texto_real():
+    for h in reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO], [PARAM_REACCION_FALLO]):
+        assert h.citas[0].texto_literal in FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO.texto

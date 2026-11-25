@@ -53,6 +53,8 @@ Hechas (con tests):
   es "Sí".
 - `prueba_restauracion_incoherente` (REG-BKP): prueba fallida sin acción correctiva, resultado
   satisfactorio con tiempo real por encima del RTO, o copia fallida no repetida.
+- `incidencia_copia_fuera_de_plazo` (REG-BKP): plazo entre "Fecha" y "Corregida" de una incidencia
+  de copia frente al `Parametro` de reacción a un fallo puntual.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
 (empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
@@ -1328,6 +1330,52 @@ def prueba_restauracion_incoherente(requisitos: list[Requisito]) -> list[Hallazg
     return out
 
 
+_FECHA_INCIDENCIA_PALABRAS = {"fecha"}
+_CORREGIDA_INCIDENCIA_PALABRAS = {"corregida"}
+
+
+def incidencia_copia_fuera_de_plazo(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+    """Fila con columnas "Fecha" y "Corregida" (incidencia de copia, REG-BKP): el plazo entre las
+
+    dos frente al `Parametro` de reacción a un fallo puntual (el único con "fallida" en la clave,
+    p. ej. "toda prueba o copia fallida tiene..., 24 horas") — el mismo que `_mejor_parametro_prosa`
+    excluye a propósito en `valor_prosa_vs_estandar` por ser de otro concepto allí; aquí es
+    exactamente el concepto correcto, así que se busca de forma directa, no con `_mejor_parametro`.
+    """
+    parametro = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "fallida" in _tokens(p.clave)), None,
+    )
+    if parametro is None:
+        return []
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        fecha_col = _col_por_palabras(r, _FECHA_INCIDENCIA_PALABRAS)
+        corregida = _col_por_palabras(r, _CORREGIDA_INCIDENCIA_PALABRAS)
+        if not (fecha_col and corregida and corregida[1]):
+            continue
+        inicio, fin = _fecha_hora(fecha_col[1]), _fecha_hora(corregida[1])
+        if inicio is None or fin is None:
+            continue
+        horas = (fin - inicio).total_seconds() / 3600
+        if horas < 0:
+            continue
+        try:
+            cumple = comparar_parametro(horas, "horas", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r, "IS.I.OR.220"),
+            f"{corregida[0]} el {corregida[1]}, {horas:.0f} horas después de {fecha_col[0]} ({fecha_col[1]}); "
+            f"supera el máximo de {parametro.valor} {parametro.unidad} de {parametro.fuente}.",
+            f"{corregida[0]}: {corregida[1]}", "prueba_restauracion",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1464,6 +1512,7 @@ def aplicar(
     out += revision_accesos_incoherente(requisitos)
     out += vulnerabilidad_cerrada_sin_verificar(requisitos)
     out += prueba_restauracion_incoherente(requisitos)
+    out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
