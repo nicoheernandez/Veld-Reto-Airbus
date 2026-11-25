@@ -316,6 +316,13 @@ def test_si_no_se_pueden_formar_las_filas_el_csv_sale_vacio_y_se_dice(simular, s
     assert any("el CSV sale vacío" in e for e in final["errores"]) and ubicaciones(salida) == set()
 
 
+def test_un_hallazgo_sin_documento_se_apunta_en_errores(simular, salida):
+    simular([REQ], [hallazgo(), hallazgo(id="H-2", documento=None, requisito_ids=["NO-EXISTE"])])
+    final = correr()
+    assert final["errores"] == ["H-2 no sale en el CSV: le falta el documento"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
 def test_si_fallan_documentos_o_parametros_la_extraccion_vale(simular, salida, monkeypatch):
     simular([REQ, RECOMENDACION])
     monkeypatch.setattr(extractor, "documentos", falla(NotImplementedError("pendiente")), raising=False)

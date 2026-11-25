@@ -2,6 +2,7 @@
 
 import csv
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from src import config
@@ -61,6 +62,64 @@ def test_lo_rechazado_por_el_revisor_no_sale():
 def test_duplicados_se_quedan_con_el_de_mas_confianza():
     filas = a_filas([_h(id="H-1", confianza=0.6, justificacion="a"), _h(id="H-2", confianza=0.95, justificacion="b")], REQ)
     assert [f.justificacion for f in filas] == ["b"]
+
+
+def test_la_misma_ubicacion_con_dos_tipos_es_una_fila():
+    hs = [_h(id="H-1", tipo="Inconsistencia", confianza=0.7), _h(id="H-2", tipo="No cumple", confianza=0.8)]
+    assert [f.tipo.value for f in a_filas(hs, REQ)] == ["No cumple"]
+
+
+def _filas(*ubicaciones, requisitos=(), ids=None):
+    """Un hallazgo por ubicación, con confianza decreciente, en el mismo documento."""
+    hs = [_h(id=f"H-{n}", documento="DOC", ubicacion=u, requisito_ids=[ids[n] if ids else "SIN-REQUISITO"], confianza=0.9 - n / 100)
+          for n, u in enumerate(ubicaciones)]
+    return [f.ubicacion for f in a_filas(hs, list(requisitos))]
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Tabla 3 (§5), R-17", "R-17 (§5)"),  # la regla y el auditor la escriben distinto
+    ("Tabla 3 (§5), R-17", "tabla 3 (§ 5), R–17."),  # guiones, espacios, mayúsculas
+    ("Tabla 1, cuenta u1005", "u1005"),
+    ("VUL-2026-071 ↔ RFC-2026-014", "Tabla 1, VUL-2026-071"),
+    ("Figura 1 (§2.3)", "Figura 1"),
+    ("Tabla 1, IS.I.OR.205(a)", "IS.I.OR.205(a) (§4)"),
+])
+def test_lo_que_senala_lo_mismo_es_una_fila(a, b):
+    assert _filas(a, b) == [a]
+
+
+@pytest.mark.parametrize("a, b", [
+    ("§5", "R-17 (§5)"),
+    ("Tabla 3 (§5), R-17", "Tabla 3 (§5), R-18"),
+    ("Capítulo 3 (documento completo)", "Capítulo 7 (documento completo)"),
+    ("Tabla 1, u1005 (véase REG-FOR-2026)", "Tabla 1, u1007 (véase REG-FOR-2026)"),
+    ("Tabla 1, IS.I.OR.205(a)", "Tabla 1, IS.I.OR.205(b)"),
+    ("Tabla 2, IAM (2026-04-04 02:54)", "Tabla 3, IAM"),
+    ("§1", "§13"),
+])
+def test_lo_que_senala_cosas_distintas_son_dos_filas(a, b):
+    otro = Requisito(id="X-01", texto="t", documento="REG-FOR-2026")  # para que su código sea conocido
+    assert _filas(a, b, requisitos=[otro]) == [a, b]
+
+
+def test_manda_el_requisito_si_la_ubicacion_habla_de_el():
+    turno = Requisito(id="adm-turno-a", texto="t", documento="DOC", ubicacion="Tabla 1, cuenta adm-turno-a")
+    assert _filas("Tabla 1, cuenta adm-turno-a", "Cuenta adm-turno-a (Tabla 1)", requisitos=[turno],
+                  ids=["adm-turno-a"] * 2) == ["Tabla 1, cuenta adm-turno-a"]
+    parrafo = Requisito(id="§5", texto="t", documento="DOC", ubicacion="§5")
+    assert len(_filas("DIR-04 (§5)", "DIR-05 (§5)", "§5", "Capítulo 7 (documento completo)", requisitos=[parrafo],
+                      ids=["§5"] * 4)) == 4
+
+
+def test_un_id_de_requisito_repetido_en_el_documento_no_identifica():
+    filas = [Requisito(id="IAM", texto="t", documento="DOC", ubicacion=u) for u in ("Tabla 2, IAM", "Tabla 3, IAM")]
+    assert _filas("Tabla 2, IAM", "Tabla 3, IAM", requisitos=filas, ids=["IAM"] * 2) == ["Tabla 2, IAM", "Tabla 3, IAM"]
+
+
+def test_sin_documento_no_sale_y_se_apunta():
+    errores = []
+    assert a_filas([_h(requisito_ids=["NO-EXISTE"])], REQ, errores) == []
+    assert errores == ["H no sale en el CSV: le falta el documento"]
 
 
 def test_clausula_explicita_y_guion_sin_norma():

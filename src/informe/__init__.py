@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
+import unicodedata
 from collections import Counter
 from datetime import datetime
 from html import escape
@@ -61,29 +63,73 @@ def clausula_principal(h: Hallazgo) -> str:
     return "—"
 
 
-def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[FilaSalida]:
+# Identificadores que puede llevar una ubicación, sobre texto ya normalizado (mayúsculas)
+RE_ID_GENERICO = re.compile(
+    r"\bIS\.I\.OR\.\d{3}(?:\([A-Z0-9]+\))*"  # fila de una matriz de cumplimiento
+    r"|\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[A-Z]?\b"  # C2L-SEC-025, VUL-2026-071, H-01-07, R-17
+    r"|\b[A-Z]{1,4}\d{2,}\b"  # cuentas: u1005
+)
+
+
+def normalizar(texto: str) -> str:
+    """Para comparar ubicaciones sin depender de guiones raros, espacios, mayúsculas ni puntuación final."""
+    texto = re.sub(r"[‐-―−]", "-", unicodedata.normalize("NFKC", texto))
+    return re.sub(r"\s+", " ", re.sub(r"§\s+", "§", texto)).strip(" .,;:").upper()
+
+
+def identidad(documento: str, ubicacion: str, r: Requisito | None, codigos: set[str]) -> set[str]:
+    """Qué señala un hallazgo dentro de su documento: dos que comparten algo son el mismo defecto.
+
+    Manda el requisito si la ubicación habla de él; si no, los identificadores de la ubicación; si no tiene,
+    la figura o la ubicación entera. `r` solo llega si su ID es único en el documento. Los códigos de documento
+    («véase REG-FOR-2026») no identifican una fila si hay otra cosa.
+    """
+    ub = normalizar(ubicacion)
+    ids = set(RE_ID_GENERICO.findall(ub))
+    ids = (ids - codigos) or (ids - {normalizar(documento)})
+    propio = normalizar(r.id) if r else ""
+    if ids:
+        return {propio} if propio in ids else ids
+    if r and (ub == normalizar(r.ubicacion or r.id) or re.search(rf"(?<!\w){re.escape(propio)}(?!\w|\.\d)", ub)):
+        return {propio}
+    return set(re.findall(r"\bFIGURA \d+", ub)) or {ub}
+
+
+def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list[str] | None = None) -> list[FilaSalida]:
     """CSV de entrega: una fila por defecto (solo veredicto No cumple y no rechazado por el revisor).
 
-    - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito.
-    - Se quita lo repetido (mismo documento, ubicación y tipo), quedándose con el de más confianza:
-      puntuar.py empareja cada defecto una sola vez y lo que sobra cuenta como falso positivo.
+    - documento y ubicación salen del hallazgo o, si faltan, de su primer requisito. Sin documento no sale: se
+      apunta en `errores`.
+    - De los que señalan lo mismo (ver `identidad`), aunque el tipo sea distinto, se queda el de más confianza:
+      el puntuador empareja cada defecto una sola vez y lo que sobra cuenta como falso positivo.
     """
     indice = indexar(requisitos)
-    mejores: dict[tuple, tuple[float, FilaSalida]] = {}
+    veces = Counter((r.documento, r.id) for r in requisitos)
+    codigos = {normalizar(d) for d in {r.documento for r in requisitos} | {h.documento for h in hallazgos} if d}
+    candidatas = []
     for h in hallazgos:
         if h.veredicto != Veredicto.NO_CUMPLE or h.revision_humana == "rechazado":
             continue
         r = indice.get((h.documento, h.requisito_ids[0]))
-        documento = h.documento or (r.documento if r else None) or ""
-        ubicacion = h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])
+        documento = (h.documento or (r.documento if r else None) or "").strip()
+        ubicacion = (h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])).strip()
+        if not documento or not ubicacion:
+            if errores is not None:
+                errores.append(f"{h.id} no sale en el CSV: le falta {'la ubicación' if documento else 'el documento'}")
+            continue
         fila = FilaSalida(documento=documento, ubicacion=ubicacion, tipo=h.tipo,
                           clausula=clausula_principal(h), justificacion=h.justificacion,
                           confianza=round(h.confianza, 2), pagina=r.pagina if r else None,
                           evidencia=h.citas[0].texto_literal if h.citas else None)
-        k = (documento, ubicacion, h.tipo)
-        if k not in mejores or h.confianza > mejores[k][0]:
-            mejores[k] = (h.confianza, fila)
-    return [f for _, f in mejores.values()]
+        unico = r if r and veces[r.documento, r.id] == 1 else None
+        candidatas.append((h.confianza, fila, identidad(documento, ubicacion, unico, codigos)))
+    elegidas, ocupado = [], {}  # ocupado: lo que ya tiene fila en cada documento
+    for n, (_, fila, senala) in sorted(enumerate(candidatas), key=lambda x: -x[1][0]):
+        vistos = ocupado.setdefault(fila.documento, set())
+        if vistos.isdisjoint(senala):
+            vistos |= senala
+            elegidas.append((n, fila))
+    return [fila for _, fila in sorted(elegidas, key=lambda x: x[0])]
 
 
 def escribir_csv(filas: list[FilaSalida], ruta) -> Path:
@@ -139,7 +185,7 @@ def entregar(estado: dict) -> dict:
     carpeta = carpeta_salida(estado)
     carpeta.mkdir(parents=True, exist_ok=True)
     hallazgos, errores = estado.get("hallazgos", []), []
-    filas = a_filas(hallazgos, estado.get("requisitos", []))
+    filas = a_filas(hallazgos, estado.get("requisitos", []), errores)
     ruta = escribir_csv(filas, carpeta / "respuestas.csv")
     if ruta.name != "respuestas.csv":
         errores.append(f"respuestas.csv está abierto en otro programa: la entrega de esta ejecución es {ruta.name}")
