@@ -204,3 +204,165 @@ def test_limpiar():
 def test_interruptor_de_layout_de_pymupdf_existe():
     """El extractor apaga el modelo de layout con este atributo interno; si PyMuPDF lo quita, hay que revisarlo."""
     assert isinstance(getattr(pymupdf, "_layout_enabled", None), bool)
+
+
+# ---------------------------------------------------------------- Paso 2 · prosa → Requisito
+
+
+class _Escritor:
+    """Escribe líneas con estilo (negrita/tamaño) en páginas A4, con cabecera y pie repetidos como la plantilla."""
+
+    def __init__(self, cabecera: str = "QRX-DOC-77 v9.1 — copia controlada"):
+        self.doc = pymupdf.open()
+        self.cabecera = cabecera
+        self.y = 0.0
+        self._pagina()
+
+    def _pagina(self):
+        self.page = self.doc.new_page(width=595, height=842)
+        self._html(self.page, 40, 18, self.cabecera, 6)
+        self.y = 60.0
+
+    @staticmethod
+    def _html(page, x, y, html, tam):
+        # insert_htmlbox usa fuentes Unicode internas (la Helvetica base no tiene la raya «—»).
+        page.insert_htmlbox(pymupdf.Rect(x, y, 560, y + tam * 2), f'<p style="font-size:{tam}pt;margin:0">{html}</p>')
+
+    def linea(self, texto: str, tam: float = 10, negrita: bool = False, salto: float = 13.5):
+        if self.y > 780:
+            self._pagina()
+        self._html(self.page, 45, self.y, f"<b>{texto}</b>" if negrita else texto, tam)
+        self.y += salto
+
+    def req(self, ident: str, *resto: str):
+        """Primera línea con el ID en negrita y el texto normal, como en los SRS."""
+        self.linea(f"<b>{ident} —</b> {resto[0]}")
+        for r in resto[1:]:
+            if r:
+                self.linea(r)
+        self.y += 11  # separación entre párrafos
+
+    def guardar(self, ruta: Path) -> Path:
+        n = self.doc.page_count
+        for i, page in enumerate(self.doc, start=1):
+            self._html(page, 280, 822, f"Página {i} de {n}", 6)
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        self.doc.save(ruta)
+        return ruta
+
+
+def pdf_prosa(ruta: Path) -> Path:
+    w = _Escritor()
+    w.linea("Especificación sintética", 16, True, 20)
+    for k, v in (("Documento", "QRX-DOC-77"), ("Versión", "9.1")):
+        w.linea(k, 9)
+        w.linea(v, 9)
+    w.linea("1. Objeto", 13, True, 20)
+    w.linea("Este documento sirve para probar el extractor con una maqueta distinta.")
+    w.y += 11
+    w.linea("3. Requisitos de la plataforma", 13, True, 20)
+    w.linea("3.1 Accesos (IS.I.OR.210)", 11.5, True, 18)
+    w.linea("Los accesos se gestionan de forma centralizada.")
+    w.y += 11
+    w.req("QRX-REQ-101", "Toda cuenta deberá revocarse en un máximo de 8 horas tras la baja,",
+          "según el procedimiento ZZ-PROC-04 v2.0. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Inspección.")
+    w.req("QRX-REQ-102", "El sistema deberá aplicar, en este orden, los pasos siguientes:")
+    w.y -= 11
+    w.linea("1. bloquear la cuenta;")
+    w.y += 6
+    w.linea("2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba.")
+    w.y += 11
+    w.linea("3.1.2 Revocación urgente", 11.5, True, 18)
+    while w.y < 770:
+        w.linea("Texto de relleno para llevar el siguiente requisito al final de la página.")
+    w.req("QRX-REQ-103", "Las revocaciones urgentes deberán ejecutarse sin demora y registrarse con su hora y su")
+    w.y = 900  # fuerza salto de página: la continuación va arriba de la siguiente
+    w.linea("autor. Tipo: Registros · IS.I.OR.245 · Verif.: Revisión.")
+    w.y += 11
+    w.linea("4. Procedimiento", 13, True, 20)
+    w.linea("Los pasos del procedimiento son:")
+    w.y += 11
+    w.linea("1. Recibir la solicitud", 10, True)  # lista en negrita: no es un apartado (retrocede de 4 a 1)
+    w.linea("2. Aprobarla", 10, True)
+    w.y += 11
+    w.req("PAU-07", "La directiva se aplica a todo el personal. Tipo: Personal · IS.I.OR.240 · Verif.: Revisión.")
+    w.req("QRX-REQ-101", "Identificador repetido a propósito. Tipo: Riesgo · IS.I.OR.205 · Verif.: Análisis.")
+    w.linea("Fin del documento QRX-DOC-77 v9.1.")
+    return w.guardar(ruta)
+
+
+@pytest.fixture(scope="module")
+def reqs_prosa(tmp_path_factory):
+    ruta = pdf_prosa(tmp_path_factory.mktemp("prosa") / "01_especificaciones" / "Doc_900_QRX-DOC-77_sintetico.pdf")
+    todos = ex.extraer([ruta])
+    return {r.ubicacion: r for r in todos}, todos
+
+
+def test_prosa_un_requisito_por_id_con_su_apartado(reqs_prosa):
+    _, todos = reqs_prosa
+    ids = [r.ubicacion for r in todos if not r.id.startswith("§")]
+    assert ids == ["QRX-REQ-101 (§3.1)", "QRX-REQ-102 (§3.1)", "QRX-REQ-103 (§3.1.2)", "PAU-07 (§4)", "QRX-REQ-101 (§4)"]
+
+
+def test_prosa_ids_duplicados_se_conservan(reqs_prosa):
+    _, todos = reqs_prosa
+    assert sum(r.id == "QRX-REQ-101" and r.canal == "prosa" for r in todos) == 2
+
+
+def test_prosa_texto_literal_y_clausula(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-101 (§3.1)"]
+    assert r.texto == ("QRX-REQ-101 — Toda cuenta deberá revocarse en un máximo de 8 horas tras la baja, según el "
+                       "procedimiento ZZ-PROC-04 v2.0. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Inspección.")
+    assert r.clausula_declarada == "IS.I.OR.210"
+    assert r.tipo.value == "seguridad"
+    assert "ZZ-PROC-04 v2.0" in r.referencias  # referencia a otro documento con su versión (para LISTA-DOC)
+
+
+def test_prosa_lista_dentro_de_un_requisito(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-102 (§3.1)"]
+    assert r.texto.splitlines()[1:] == ["1. bloquear la cuenta;",
+                                        "2. registrar el motivo. Tipo: Tratamiento · IS.I.OR.205 / .210 · Verif.: Prueba."]
+    assert r.clausula_declarada == "IS.I.OR.205 / IS.I.OR.210"
+
+
+def test_prosa_requisito_partido_entre_paginas_sin_cabeceras(reqs_prosa):
+    r = reqs_prosa[0]["QRX-REQ-103 (§3.1.2)"]
+    assert r.texto.endswith("registrarse con su hora y su autor. Tipo: Registros · IS.I.OR.245 · Verif.: Revisión.")
+    assert r.pagina == 1
+    assert all("copia controlada" not in x.texto and "Página" not in x.texto for x in reqs_prosa[1])
+
+
+def test_prosa_apartados(reqs_prosa):
+    por_ubic, todos = reqs_prosa
+    assert [r.ubicacion for r in todos if r.id.startswith("§")] == ["§1", "Capítulo 3 (§3)", "§3.1", "§3.1.2", "§4"]
+    assert por_ubic["§3.1"].clausula_declarada == "IS.I.OR.210"
+    assert por_ubic["§3.1"].texto == "Los accesos se gestionan de forma centralizada."
+    assert por_ubic["§3.1"].referencias[:2] == ["QRX-REQ-101", "QRX-REQ-102"]
+    # La lista en negrita del §4 queda en el texto del apartado (no son apartados 1 y 2) y sin la marca final.
+    assert por_ubic["§4"].texto == "Los pasos del procedimiento son:\n1. Recibir la solicitud\n2. Aprobarla"
+
+
+def test_referencias_filtra_siglas_que_no_son_ids():
+    assert ex.referencias("Cifrado AES-256 y SHA-1 según PR-SEC-025 (v3.0) y STD-SEC-001 versión 2.0.") == \
+        ["AES-256", "SHA-1", "PR-SEC-025 v3.0", "STD-SEC-001 v2.0"]
+    reqs = [Requisito(id="DIR-05", texto="x", referencias=["AES-256", "DIR-07", "PR-SEC-025 v3.0"])]
+    ex._filtrar_referencias(reqs, set())
+    assert reqs[0].referencias == ["DIR-07", "PR-SEC-025 v3.0"]
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("X — algo. Tipo: Riesgo · IS.I.OR.205 / .210 · Verif.: A.", "IS.I.OR.205 / IS.I.OR.210"),
+    ("Según IS.I.OR.230(a) se notifica. Tipo: Reporte · IS.I.OR.230 · Verif.: A.", "IS.I.OR.230"),
+    ("Sin cláusula.", None),
+])
+def test_clausula_declarada(texto, esperado):
+    assert ex.clausula_declarada(texto) == esperado
+
+
+def test_quitar_cabeceras_y_pies():
+    def L(p, y, t):
+        return ex.Linea(pagina=p, y0=y, y1=y + 6, x0=40, texto=t, tam=6, negrita=False)
+
+    lineas = [L(1, 20, "DOC-1 v1 — copia"), L(1, 400, "cuerpo"), L(1, 830, "Página 1 de 2"),
+              L(2, 20, "DOC-1 v1 — copia"), L(2, 400, "más cuerpo"), L(2, 830, "Página 2 de 2"), L(2, 20, "Nota única")]
+    assert [x.texto for x in ex.quitar_cabeceras_y_pies(lineas, 842, 2)] == ["cuerpo", "más cuerpo", "Nota única"]

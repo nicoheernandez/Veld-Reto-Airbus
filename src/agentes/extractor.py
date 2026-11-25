@@ -52,6 +52,7 @@ RE_FECHA_CORTE = re.compile(r"fecha de corte[^:]{0,30}:\s*" + _ISO, re.IGNORECAS
 RE_FECHA_EMISION = re.compile(r"\bfecha(?: de (?:emisi[oó]n|edici[oó]n|aprobaci[oó]n))?\s*:?\s*" + _ISO, re.IGNORECASE)
 RE_PERIODO = re.compile(r"\bper[ií]odo\b[^.]{0,40}?" + _ISO + r"\s*(?:a|al|hasta|–|—|-)\s*(?:el\s+)?" + _ISO, re.IGNORECASE)
 RE_PIE_TABLA = re.compile(r"^\s*Tabla \d+\.", re.MULTILINE)
+RE_NUM_PAGINA = re.compile(r"^(p[aá]gina|p[aá]g\.)\s*\d+(\s*(de|/)\s*\d+)?$", re.IGNORECASE)
 # Claves de la tabla de cabecera de la portada, en el orden en que aparecen en la plantilla. El valor de cada
 # una es el texto hasta la siguiente clave (o hasta el aviso «Documento de ejemplo…» / el historial).
 CLAVES_CABECERA = ["Documento", "Versión", "Clasificación", "Organización", "Proveedor", "Contratante",
@@ -101,12 +102,30 @@ class Tabla:
 
 
 @dataclass
+class Linea:
+    """Una línea de texto fuera de tablas, cabeceras y pies de página, con su estilo."""
+
+    pagina: int  # 1-based
+    y0: float
+    y1: float
+    x0: float
+    texto: str
+    tam: float  # tamaño de letra del primer fragmento
+    negrita: bool  # el primer fragmento va en negrita
+    inicio_negrita: str = ""  # texto inicial en negrita (para reconocer «ID —»)
+    cursiva: bool = False
+    x1: float = 0.0
+
+
+@dataclass
 class Pdf:
     ruta: Path
     paginas: int
     textos: list[str]  # texto de cada página (orden de lectura)
     tablas: list[Tabla] = field(default_factory=list)
     escaneado: bool = False
+    lineas: list[Linea] = field(default_factory=list)  # cuerpo del documento en orden de lectura
+    alto: float = 842.0
 
 
 def limpiar(texto: str | None) -> str:
@@ -166,6 +185,78 @@ def _tablas_documento(doc, con_texto: list[bool]) -> list[Tabla]:
     return tablas
 
 
+def _es_negrita(span: dict) -> bool:
+    return bool(span["flags"] & 16) or "bold" in span["font"].lower()
+
+
+def _es_cursiva(span: dict) -> bool:
+    return bool(span["flags"] & 2) or any(k in span["font"].lower() for k in ("italic", "oblique"))
+
+
+def _dentro(bbox, cajas, margen: float = 1.0) -> bool:
+    cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+    return any(c[0] - margen <= cx <= c[2] + margen and c[1] - margen <= cy <= c[3] + margen for c in cajas)
+
+
+def _lineas_pagina(page, num: int, cajas_tabla: list) -> list[Linea]:
+    import pymupdf
+
+    out = []
+    datos = page.get_text("dict", sort=True, flags=pymupdf.TEXTFLAGS_TEXT)
+    for bloque in datos["blocks"]:
+        for l in bloque.get("lines", []):
+            if abs(l["dir"][0] - 1) > 0.01:  # texto girado (marcas de agua, rótulos verticales)
+                continue
+            spans = [s for s in l["spans"] if s["text"].strip()]
+            if not spans or _dentro(l["bbox"], cajas_tabla):
+                continue
+            texto = "".join(s["text"] for s in l["spans"]).strip()
+            inicio = ""
+            for s in l["spans"]:
+                if s["text"].strip() and not _es_negrita(s):
+                    break
+                inicio += s["text"]
+            out.append(Linea(pagina=num, y0=l["bbox"][1], y1=l["bbox"][3], x0=l["bbox"][0], x1=l["bbox"][2],
+                             texto=texto, tam=round(spans[0]["size"], 1), negrita=_es_negrita(spans[0]),
+                             inicio_negrita=inicio.strip(), cursiva=_es_cursiva(spans[0])))
+    return unir_misma_linea(out)
+
+
+def unir_misma_linea(lineas: list[Linea], tolerancia: float = 1.5) -> list[Linea]:
+    """Une fragmentos de una misma línea visual (misma altura, uno a continuación del otro) que el PDF guarda por
+    separado, p. ej. el ID en negrita y el resto del enunciado. Conserva el estilo del primero."""
+    out: list[Linea] = []
+    for l in sorted(lineas, key=lambda x: (round(x.y0 / tolerancia), x.x0)):
+        p = out[-1] if out else None
+        if p and abs(l.y0 - p.y0) <= tolerancia and l.x0 >= p.x1 - 1 and l.x0 - p.x1 < 3 * p.tam:
+            hueco = "" if p.texto.endswith(" ") else " "
+            if p.inicio_negrita == p.texto and l.negrita:
+                p.inicio_negrita = (p.texto + hueco + l.inicio_negrita).strip()
+            p.texto = (p.texto + hueco + l.texto).strip()
+            p.x1 = l.x1
+            p.y1 = max(p.y1, l.y1)
+        else:
+            out.append(l)
+    return out
+
+
+def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int) -> list[Linea]:
+    """Quita las líneas de margen que se repiten en varias páginas (con los números normalizados) y «Página N de M».
+
+    Margen = 8 % superior o inferior de la página. Repetida = en al menos la mitad de las páginas (mínimo 2).
+    """
+    def margen(l: Linea) -> bool:
+        return l.y1 < alto * 0.08 or l.y0 > alto * 0.92
+
+    clave = lambda l: re.sub(r"\d+", "#", l.texto)  # noqa: E731
+    paginas_por_clave: dict[str, set[int]] = {}
+    for l in lineas:
+        if margen(l):
+            paginas_por_clave.setdefault(clave(l), set()).add(l.pagina)
+    umbral = max(2, paginas // 2)
+    return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral or RE_NUM_PAGINA.match(l.texto)))]
+
+
 @lru_cache(maxsize=128)
 def _leer_cache(ruta: str, mtime: float) -> Pdf:
     import pymupdf
@@ -175,7 +266,15 @@ def _leer_cache(ruta: str, mtime: float) -> Pdf:
     con_texto = [len(t.strip()) >= MIN_CARACTERES_TEXTO or not page.get_images() for t, page in zip(textos, doc)]
     escaneado = doc.page_count > 0 and con_texto.count(False) * 2 >= doc.page_count
     tablas = [] if escaneado else _tablas_documento(doc, con_texto)
-    pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado)
+    lineas: list[Linea] = []
+    alto = doc[0].rect.height if doc.page_count else 842.0
+    if not escaneado:
+        for i, page in enumerate(doc, start=1):
+            if con_texto[i - 1]:
+                lineas.extend(_lineas_pagina(page, i, [t.bbox for t in tablas if t.pagina == i]))
+        lineas = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
+    pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado,
+              lineas=lineas, alto=alto)
     doc.close()
     return pdf
 
@@ -346,7 +445,273 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     return [documento(r) for r in rutas_pdf(rutas)]
 
 
-# ---------------------------------------------------------------- 2–4. Requisitos y parámetros (pendiente)
+# ---------------------------------------------------------------- 2. Prosa → Requisito
+
+# Identificador de requisito o directriz al principio de la línea, seguido de raya: 'C2L-SEC-025 —', 'DIR-05 —',
+# 'SEC-REQ-004 –', 'REQ-SUP-01 —'. Forma genérica: bloques en mayúsculas/cifras unidos por guiones, terminando en número.
+_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{1,4}[A-Z]?"
+RE_INICIO_REQ = re.compile(rf"^({_ID})\s*[—–]\s*")
+# Apartado numerado: '6.4 Identidad…', '5. Clasificación…', '6.4.2 Revocación…'.
+RE_APARTADO = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,4})\.?\s+(\S.*)$")
+RE_PIE = re.compile(r"^(Tabla|Figura)\s+(\d+)\s*[.:—–-]\s*(.*)$")
+# Marcadores de lista dentro de un requisito o apartado: '1.', '2)', 'a)', '–', '•'.
+RE_LISTA = re.compile(r"^(\d{1,2}[.)]|[a-z][.)]|[-–•·▪◦])(\s|$)")
+RE_CLAUSULA_DECL = re.compile(r"IS\.(?:I\.OR|D\.OR|AR)\.\d{3}(?:\s*\([a-z0-9]+\))*((?:\s*(?:/|,|y)\s*\.\d{3})*)")
+# Referencias a otros IDs o documentos (con versión opcional): 'PR-SEC-025', 'STD-SEC-001 v2.0', 'C2L-SEC-021'.
+RE_REFERENCIA = re.compile(r"\b([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b(?:\s*\(?\s*(?:v|versi[oó]n\s*)(\d+(?:\.\d+)*)\)?)?")
+TIPO_POR_PALABRA = [  # «Tipo: …» del requisito → TipoRequisito
+    ("gobern", "organizativo"), ("organiz", "organizativo"), ("formaci", "organizativo"), ("personal", "organizativo"),
+    ("riesgo", "proceso"), ("incident", "proceso"), ("proceso", "proceso"), ("registro", "proceso"),
+    ("interfaz", "interfaz"), ("funcional", "funcional"),
+    ("tratamiento", "seguridad"), ("seguridad", "seguridad"), ("técnic", "seguridad"), ("tecnic", "seguridad"),
+]
+RE_FIN_DOCUMENTO = re.compile(r"^Fin del (documento|extracto)\b", re.IGNORECASE)
+# Salto de párrafo: separación vertical mayor que este múltiplo del interlineado normal.
+FACTOR_PARRAFO = 1.45
+
+
+@dataclass
+class _Apartado:
+    num: str
+    titulo: str
+    pagina: int
+    parrafos: list[str] = field(default_factory=list)
+    ids: list[str] = field(default_factory=list)
+    subapartados: int = 0
+
+
+@dataclass
+class _Bloque:
+    """Requisito con ID en construcción."""
+
+    id: str
+    seccion: str | None
+    pagina: int
+    parrafos: list[list[str]]
+
+
+@dataclass
+class Pie:
+    """Pie de tabla o figura ('Tabla 3. Registro de riesgos') con su apartado."""
+
+    tipo: str  # 'Tabla' | 'Figura'
+    numero: int
+    texto: str
+    pagina: int
+    y0: float
+    seccion: str | None
+
+
+def _tam_cuerpo(lineas: list[Linea]) -> float:
+    pesos: dict[float, int] = {}
+    for l in lineas:
+        pesos[l.tam] = pesos.get(l.tam, 0) + len(l.texto)
+    return max(pesos, key=pesos.get) if pesos else 10.0
+
+
+def _interlineado(lineas: list[Linea], cuerpo: float) -> float:
+    saltos: dict[float, int] = {}
+    for a, b in zip(lineas, lineas[1:]):
+        if a.pagina == b.pagina and a.tam == cuerpo == b.tam and 0 < b.y0 - a.y0 < cuerpo * 3:
+            k = round(b.y0 - a.y0, 0)
+            saltos[k] = saltos.get(k, 0) + 1
+    return max(saltos, key=saltos.get) if saltos else cuerpo * 1.35
+
+
+def _num_tupla(num: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in num.split("."))
+
+
+def es_apartado(l: Linea, cuerpo: float) -> re.Match | None:
+    """Encabezado de apartado: empieza por numeración, va en negrita y no es más pequeño que el cuerpo."""
+    if not l.negrita or l.tam < cuerpo - 0.6 or len(l.texto) > 160:
+        return None
+    m = RE_APARTADO.match(l.texto)
+    if not m or RE_INICIO_REQ.match(l.texto):
+        return None
+    return m
+
+
+def _inicio_req(l: Linea, exigir_negrita: bool = True) -> str | None:
+    m = RE_INICIO_REQ.match(l.texto)
+    if not m:
+        return None
+    if exigir_negrita and not (l.negrita and l.inicio_negrita.startswith(m.group(1))):
+        return None
+    return m.group(1)
+
+
+def clausula_declarada(texto: str) -> str | None:
+    """Cláusula que cita el propio texto: 'Tipo: Riesgo · IS.I.OR.205 / .210 · …' → 'IS.I.OR.205 / IS.I.OR.210'.
+
+    Si hay un «Tipo: …», manda la cláusula que va detrás; si no, la primera del texto.
+    """
+    tramo = texto[texto.rfind("Tipo:"):] if "Tipo:" in texto else texto
+    m = RE_CLAUSULA_DECL.search(tramo) or RE_CLAUSULA_DECL.search(texto)
+    if not m:
+        return None
+    base = re.sub(r"\s+", "", m.group(0).split("/")[0].split(",")[0])
+    base = re.sub(r"\(.*$", "", base) if "(" in base else base
+    raiz = base.rsplit(".", 1)[0]
+    extra = [f"{raiz}{x}" for x in re.findall(r"\.\d{3}", m.group(1) or "")]
+    return " / ".join([base, *extra])
+
+
+def _tipo_requisito(texto: str) -> str:
+    m = re.search(r"Tipo:\s*([^·.]+)", texto)
+    if m:
+        t = m.group(1).strip().lower()
+        for palabra, tipo in TIPO_POR_PALABRA:
+            if palabra in t:
+                return tipo
+    return "otro"
+
+
+def referencias(texto: str, propio: str | None = None, codigo_doc: str | None = None) -> list[str]:
+    """IDs y documentos citados en el texto, en orden y sin repetir; con versión si se indica ('STD-SEC-001 v2.0').
+
+    Solo tokens con al menos un dígito o tres bloques (descarta siglas sueltas). Los de dos bloques ('DIR-05',
+    'AES-256') se filtran después en `extraer()` contra los prefijos de ID que existen de verdad en el corpus.
+    """
+    out: list[str] = []
+    for m in RE_REFERENCIA.finditer(texto):
+        token = m.group(1).rstrip("-")
+        if token in (propio, codigo_doc) or token.startswith("IS."):
+            continue
+        partes = token.split("-")
+        if len(partes) < 3 and not re.search(r"\d", token):
+            continue
+        ref = f"{token} v{m.group(2)}" if m.group(2) else token
+        if ref not in out:
+            out.append(ref)
+    return out
+
+
+def _cerrar_parrafo(lineas: list[str]) -> str:
+    """Une las líneas de un párrafo. Cada elemento de lista empieza en su propia línea ('1. …\\n2. …'); un marcador
+    suelto en su línea ('1.') se une con el texto que le sigue."""
+    trozos: list[list[str]] = []
+    for linea in lineas:
+        marcador_suelto = bool(trozos) and RE_LISTA.fullmatch(" ".join(trozos[-1]).strip()) is not None
+        if not trozos or (RE_LISTA.match(linea) and not marcador_suelto):
+            trozos.append([linea])
+        else:
+            trozos[-1].append(linea)
+    return "\n".join(limpiar("\n".join(t)) for t in trozos)
+
+
+def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], list[_Bloque], list[Pie]]:
+    """Recorre las líneas del cuerpo en orden y las reparte en apartados, requisitos con ID y pies de tabla/figura.
+
+    - Apartado: `es_apartado` (numeración + negrita + tamaño ≥ cuerpo) con numeración creciente en el primer nivel.
+    - Requisito: línea que empieza por «ID —» (en negrita). Sigue hasta el siguiente requisito, apartado o pie, o
+      hasta un salto de párrafo (separación > FACTOR_PARRAFO × interlineado) que no sea un elemento de lista.
+      Entre páginas continúa si la línea anterior no terminaba en punto.
+    - El texto que no es requisito queda como párrafos del apartado.
+    """
+    lineas = pdf.lineas
+    cuerpo = _tam_cuerpo(lineas)
+    salto = _interlineado(lineas, cuerpo) * FACTOR_PARRAFO
+    apartados: list[_Apartado] = []
+    bloques: list[_Bloque] = []
+    pies: list[Pie] = []
+    actual: _Apartado | None = None
+    req: _Bloque | None = None
+    parrafo: list[str] = []  # párrafo en curso (de req o de apartado)
+    previa: Linea | None = None
+    ultimo_titulo: Linea | None = None
+
+    def volcar():
+        nonlocal parrafo
+        if parrafo:
+            if req is not None:
+                req.parrafos.append(parrafo)
+            elif actual is not None:
+                actual.parrafos.append(_cerrar_parrafo(parrafo))
+        parrafo = []
+
+    def cerrar_req():
+        nonlocal req
+        volcar()
+        if req is not None:
+            bloques.append(req)
+        req = None
+
+    for l in lineas:
+        nuevo_parrafo = previa is None or (
+            (l.pagina == previa.pagina and l.y0 - previa.y0 > salto)
+            or (l.pagina != previa.pagina and re.search(r"[.:;]$", previa.texto) is not None)
+        )
+        m_ap = es_apartado(l, cuerpo)
+        if m_ap and actual and "." not in m_ap.group(1) and _num_tupla(m_ap.group(1))[0] < _num_tupla(actual.num)[0]:
+            m_ap = None  # numeración que retrocede en el primer nivel: es una lista en negrita, no un apartado
+        if m_ap:
+            cerrar_req()
+            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina)
+            padre = actual.num.rsplit(".", 1)[0] if "." in actual.num else None
+            for a in reversed(apartados):
+                if a.num == padre:
+                    a.subapartados += 1
+                    break
+            apartados.append(actual)
+            previa = ultimo_titulo = l
+            continue
+        # Título de apartado partido en dos líneas: misma letra en negrita, justo debajo.
+        if ultimo_titulo is previa and previa is not None and actual and l.negrita and l.tam == previa.tam \
+                and l.pagina == previa.pagina and l.y0 - previa.y0 <= salto and not _inicio_req(l, exigir_negrita):
+            actual.titulo = limpiar(actual.titulo + "\n" + l.texto)
+            previa = ultimo_titulo = l
+            continue
+        if m_pie := RE_PIE.match(l.texto):
+            cerrar_req()
+            pies.append(Pie(tipo=m_pie.group(1), numero=int(m_pie.group(2)), texto=limpiar(l.texto), pagina=l.pagina,
+                            y0=l.y0, seccion=actual.num if actual else None))
+            previa = l
+            continue
+        if actual is None or RE_FIN_DOCUMENTO.match(l.texto):  # portada e historial; marca final de plantilla
+            previa = l
+            continue
+        if ident := _inicio_req(l, exigir_negrita):
+            cerrar_req()
+            req = _Bloque(id=ident, seccion=actual.num, pagina=l.pagina, parrafos=[])
+            actual.ids.append(ident)
+            parrafo = [l.texto]
+            previa = l
+            continue
+        if nuevo_parrafo:
+            if req is not None and not RE_LISTA.match(l.texto):
+                cerrar_req()
+            else:
+                volcar()
+        parrafo.append(l.texto)
+        previa = l
+    cerrar_req()
+    return apartados, bloques, pies
+
+
+def _prosa(pdf: Pdf, doc: Documento) -> list[Requisito]:
+    apartados, bloques, _ = recorrer(pdf)
+    out: list[Requisito] = []
+    for b in bloques:
+        texto = "\n".join(_cerrar_parrafo(p) for p in b.parrafos)
+        out.append(Requisito(
+            id=b.id, texto=texto, tipo=_tipo_requisito(texto), seccion=b.seccion, pagina=b.pagina,
+            documento=doc.codigo, ubicacion=f"{b.id} (§{b.seccion})" if b.seccion else b.id, canal="prosa",
+            clausula_declarada=clausula_declarada(texto), referencias=referencias(texto, b.id, doc.codigo),
+        ))
+    for a in apartados:
+        texto = "\n".join(a.parrafos) or a.titulo
+        nivel_superior = "." not in a.num
+        ubic = f"Capítulo {a.num} (§{a.num})" if nivel_superior and a.subapartados else f"§{a.num}"
+        refs = [*a.ids, *[r for r in referencias(texto, None, doc.codigo) if r not in a.ids]]
+        out.append(Requisito(
+            id=f"§{a.num}", texto=texto, seccion=a.num, pagina=a.pagina, documento=doc.codigo, ubicacion=ubic,
+            canal="prosa", clausula_declarada=clausula_declarada(a.titulo), referencias=refs,
+        ))
+    return out
+
+
+# ---------------------------------------------------------------- 3–4. Tablas y parámetros (pendiente)
 
 
 def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list[Parametro]:
@@ -356,14 +721,78 @@ def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     raise NotImplementedError("Paso 4 (STD-SEC-001 → Parametro): pendiente")
 
 
+def requisitos_documento(ruta: str | Path, doc: Documento | None = None) -> list[Requisito]:
+    """Requisitos de un PDF: prosa (por ID y por apartado). Las tablas y figuras se añaden en los pasos 3 y 6."""
+    pdf = leer(ruta)
+    doc = doc or documento(ruta)
+    return _prosa(pdf, doc)
+
+
+def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None:
+    """Quita referencias de dos bloques que no son IDs reales ('AES-256', 'SHA-1'): se conservan solo si su prefijo
+    es el de algún ID extraído o si son un código de documento del corpus."""
+    prefijos = {r.id.rsplit("-", 1)[0] for r in requisitos if "-" in r.id and not r.id.startswith("§")}
+    for r in requisitos:
+        r.referencias = [x for x in r.referencias
+                         if len(x.split(" ")[0].split("-")) >= 3 or x.split(" ")[0] in codigos
+                         or x.split(" ")[0].rsplit("-", 1)[0] in prefijos]
+
+
 def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito]:
-    """Extrae los requisitos de uno o varios documentos (los 5 del reto se auditan juntos)."""
+    """Extrae los requisitos de uno o varios documentos (carpetas incluidas)."""
     if demo:
         return cargar_fixture("requisitos_ejemplo", Requisito)
-    raise NotImplementedError("Pasos 2–3 (prosa y tablas → Requisito): pendiente")
+    docs = documentos(rutas)
+    out: list[Requisito] = []
+    for d in docs:
+        out.extend(requisitos_documento(d.ruta, d))
+    _filtrar_referencias(out, {d.codigo for d in docs})
+    return out
 
 
 def nodo(estado: dict) -> dict:
     rutas = estado.get("documentos") or estado.get("documento")
     requisitos = extraer(rutas, demo=estado.get("demo", False))
     return {"requisitos": requisitos}
+
+
+# ---------------------------------------------------------------- Ejecución
+
+
+def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
+    """Extrae todo y guarda salidas/extraccion/{requisitos,documentos,parametros}.json. Devuelve los recuentos."""
+    import json
+
+    from src.config import SALIDAS
+
+    carpeta = carpeta or SALIDAS / "extraccion"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    docs = documentos(rutas)
+    reqs: list[Requisito] = []
+    for d in docs:
+        reqs.extend(requisitos_documento(d.ruta, d))
+    _filtrar_referencias(reqs, {d.codigo for d in docs})
+    try:
+        params = parametros(rutas)
+    except NotImplementedError:
+        params = []
+    salidas = {"documentos": docs, "requisitos": reqs, "parametros": params}
+    for nombre, objetos in salidas.items():
+        (carpeta / f"{nombre}.json").write_text(
+            json.dumps([o.model_dump(mode="json") for o in objetos], ensure_ascii=False, indent=1), encoding="utf-8")
+    return {k: len(v) for k, v in salidas.items()}
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+    import time
+
+    ap = argparse.ArgumentParser(description="Extrae Documento, Requisito y Parametro de los PDF del corpus.")
+    ap.add_argument("rutas", nargs="*", default=["datos/corpus"], help="PDF o carpetas (por defecto datos/corpus)")
+    ap.add_argument("--salida", type=Path, default=None, help="Carpeta de salida (por defecto salidas/extraccion)")
+    a = ap.parse_args()
+    t0 = time.time()
+    n = guardar(a.rutas, a.salida)
+    print(f"{n['documentos']} documentos, {n['requisitos']} requisitos, {n['parametros']} parámetros "
+          f"en {time.time() - t0:.1f} s", file=sys.stderr)
