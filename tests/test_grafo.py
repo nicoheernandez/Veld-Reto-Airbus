@@ -1,0 +1,470 @@
+"""Grafo: banderas de etapa, modo lote, robustez y CLI desatendida · puesto 5.
+
+Sin red: el extractor y el auditor reales se simulan con monkeypatch y las salidas van a tmp_path.
+"""
+
+import csv
+import json
+import uuid
+
+import pytest
+
+import src.grafo as grafo
+import src.informe as informe
+from src.agentes import auditor, critico, extractor, reglas
+from src.agentes.comun import cargar_fixture
+from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito
+from src.grafo import construir, ejecutar, reanudar, revisar_en_consola, supervisor
+from src.informe import validar_csv
+
+CLAUSULAS = cargar_fixture("clausulas_ejemplo", Clausula)
+REQ = Requisito(id="DEM-SEC-001", texto="El sistema registrará los accesos administrativos.", documento="SRS-SEC-DEMO",
+                ubicacion="DEM-SEC-001 (§6.1)")
+
+
+@pytest.fixture
+def salida(tmp_path, monkeypatch):
+    """Las salidas del test van a una carpeta temporal, no a salidas/."""
+    carpeta = tmp_path / "salidas"
+    monkeypatch.setattr(informe, "SALIDAS", carpeta)
+    return carpeta
+
+
+@pytest.fixture
+def simular(monkeypatch):
+    """Sustituye el extractor y el auditor reales por datos fijos."""
+
+    def _simular(requisitos=(), hallazgos=()):
+        monkeypatch.setattr(extractor, "extraer", lambda *args, **kw: list(requisitos))
+        monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [h.model_copy(deep=True) for h in hallazgos])
+
+    return _simular
+
+
+@pytest.fixture
+def normativa(tmp_path, monkeypatch):
+    """Normativa «real» de mentira: la de los fixtures, en el sitio de datos/normativa.json."""
+    ruta = tmp_path / "normativa.json"
+    ruta.write_text(json.dumps([c.model_dump(mode="json") for c in CLAUSULAS]), encoding="utf-8")
+    monkeypatch.setattr(grafo, "NORMATIVA", ruta)
+    return ruta
+
+
+@pytest.fixture
+def corpus(tmp_path):
+    """Carpeta con PDF falsos: uno de ellos en una subcarpeta y con la extensión en mayúsculas."""
+    carpeta = tmp_path / "corpus"
+    (carpeta / "01_especificaciones").mkdir(parents=True)
+    (carpeta / "01_especificaciones" / "SRS-SEC-DEMO.PDF").write_bytes(b"%PDF-1.4 falso")
+    (carpeta / "enunciado.pdf").write_bytes(b"%PDF-1.4 ajeno")
+    (carpeta / "notas.txt").write_text("no es un PDF", encoding="utf-8")
+    (carpeta / "carpeta.pdf").mkdir()
+    return carpeta
+
+
+def hallazgo(**kw):
+    base = dict(id="H-1", tipo="No cumple", requisito_ids=["DEM-SEC-001"], veredicto="No cumple", justificacion="j",
+                confianza=0.9, documento="SRS-SEC-DEMO", clausula="IS.I.OR.245",
+                citas=[Cita(clausula_id="IS.I.OR.245", texto_literal="durante un periodo de retención definido")])
+    return Hallazgo(**{**base, **kw})
+
+
+def correr(**entrada):
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
+    return construir().invoke({"demo": False, "modo_lote": True, "clausulas": CLAUSULAS, **entrada}, config)
+
+
+def leer_csv(ruta):
+    with open(ruta, encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+# ---------------------------------------------------------------- Supervisor con banderas
+
+
+def test_supervisor_solo_mira_banderas():
+    estado = {}
+    orden = []
+    banderas = {"extractor": "extraccion_hecha", "auditor": "auditor_hecho", "reglas": "reglas_hechas",
+                "trazabilidad": "trazabilidad_hecha", "critico": "critica_hecha", "revision_humana": "revision_hecha"}
+    for _ in banderas:
+        paso = supervisor(estado)["siguiente"]
+        orden.append(paso)
+        estado[banderas.get(paso)] = True  # sin requisitos ni hallazgos en ningún momento
+    assert orden == list(banderas) and supervisor(estado)["siguiente"] == "informe"
+    assert supervisor({**estado, "reevaluar": ["H-1"]})["siguiente"] == "auditor"
+    assert supervisor({**estado, "informe": {}})["siguiente"] == "__end__"
+
+
+def test_documento_sin_requisitos_llega_al_informe_con_csv_vacio(simular, salida):
+    simular()
+    final = correr()
+    assert final["requisitos"] == [] and final["hallazgos"] == []
+    assert leer_csv(salida / "respuestas.csv") == [] and validar_csv(salida / "respuestas.csv") == []
+
+
+def test_documento_con_requisitos_y_sin_hallazgos_llega_al_informe(simular, salida):
+    simular([REQ])
+    final = correr()
+    assert len(final["requisitos"]) == 1 and final["hallazgos"] == []
+    assert leer_csv(salida / "respuestas.csv") == [] and validar_csv(salida / "respuestas.csv") == []
+
+
+def test_el_bucle_termina_aunque_reevaluar_no_sume_rondas(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", lambda h, *args, **kw: h)  # ni copia ni cuenta la ronda
+    final = correr()
+    assert [h.rondas_reflexion for h in final["hallazgos"]] == [critico.MAX_RONDAS]
+
+
+def test_el_bucle_termina_aunque_reevaluar_devuelva_hallazgos_nuevos(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", lambda h, *args, **kw: h.model_copy(update={"id": h.id + "x"}))
+    final = correr()
+    assert final["rondas_critico"] == critico.MAX_RONDAS and final["informe"]
+
+
+# ---------------------------------------------------------------- Modo lote y revisión humana
+
+
+@pytest.mark.parametrize("bandera", ["modo_lote", "auto_aprobar"])  # auto_aprobar es el alias antiguo
+def test_modo_lote_no_para_ni_aprueba_nada(salida, bandera):
+    final, _ = ejecutar(demo=True, **{bandera: True})
+    assert "__interrupt__" not in final and final["informe"]
+    assert {h.revision_humana for h in final["hallazgos"]} == {"pendiente"}
+    assert all("exportado en lote, sin revisar" in h.traza for h in final["hallazgos"])
+
+
+def test_revisar_para_el_grafo_y_lo_rechazado_no_sale_en_el_csv(salida):
+    g = construir()
+    parcial, config = ejecutar(demo=True, grafo=g)
+    pendientes = parcial["__interrupt__"][0].value["hallazgos"]
+    respuestas = iter(["r", "falso positivo", "a", ""])  # 1.º rechazado, 2.º aprobado; después se acaba la entrada
+
+    def leer(_):
+        try:
+            return next(respuestas)
+        except StopIteration:
+            raise EOFError from None
+
+    decisiones = revisar_en_consola(pendientes, leer)
+    final = reanudar(g, config, decisiones)
+    estados = [h.revision_humana for h in final["hallazgos"] if h.veredicto != "Cumple"]
+    assert estados[:2] == ["rechazado", "aprobado"] and set(estados[2:]) == {"pendiente"}
+    rechazado = next(h for h in final["hallazgos"] if h.revision_humana == "rechazado")
+    assert rechazado.comentario_revisor == "falso positivo"
+    ubicaciones = {f["ubicacion"] for f in leer_csv(salida / "respuestas.csv")}
+    assert not any(rechazado.requisito_ids[0] in u for u in ubicaciones) and ubicaciones
+
+
+def test_reanudar_sin_ninguna_decision_termina_con_todo_pendiente(salida):
+    g = construir()
+    _, config = ejecutar(demo=True, grafo=g)
+    final = reanudar(g, config, {})
+    assert final["informe"] and {h.revision_humana for h in final["hallazgos"]} == {"pendiente"}
+
+
+def test_sin_hallazgos_no_se_espera_al_humano(simular, salida):
+    simular([REQ])
+    final = correr(modo_lote=False)
+    assert "__interrupt__" not in final and final["informe"]
+
+
+# ---------------------------------------------------------------- Ningún fixture fuera de demo
+
+
+def test_fuera_de_demo_se_usa_la_normativa_real_y_ningun_documento_de_ejemplo(simular, salida, normativa):
+    otra = Clausula(id="IS.I.OR.245", titulo="t", texto="Texto real de la norma.", tipo="norma", parte="IS.I.OR", fuente="EASA")
+    normativa.write_text(json.dumps([otra.model_dump(mode="json")]), encoding="utf-8")
+    simular([REQ], [hallazgo(citas=[Cita(clausula_id="IS.I.OR.245", texto_literal="texto real de la norma")])])
+    final, _ = ejecutar(modo_lote=True)
+    assert [c.fuente for c in final["clausulas"]] == ["EASA"] and final["hallazgos"][0].citas[0].verificada
+    guardado = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert (guardado["documento"], guardado["sha256_documento"], guardado["normativa"]) == ("", "", "EASA")
+
+
+@pytest.mark.parametrize("contenido", [None, "[{]", '[{"id": "IS.I.OR.200"}]'])
+def test_sin_normativa_valida_el_error_dice_como_generarla(salida, normativa, contenido):
+    normativa.unlink() if contenido is None else normativa.write_text(contenido, encoding="utf-8")
+    with pytest.raises((FileNotFoundError, ValueError), match="python -m src.normativa.cargar"):
+        ejecutar(modo_lote=True)
+
+
+def falla(error):
+    def _falla(*args, **kwargs):
+        raise error
+
+    return _falla
+
+
+def test_reevaluar_sin_implementar_se_anota_y_no_se_vuelve_a_pedir(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", falla(NotImplementedError("pendiente")))
+    final = correr()
+    assert final["rondas_critico"] == 1 and final["informe"]
+    assert "auditor: reevaluación no disponible, se mantiene el veredicto" in final["hallazgos"][0].traza
+
+
+# ---------------------------------------------------------------- Envoltorios de los nodos
+
+DOC = Documento(codigo="SRS-SEC-DEMO", fecha="2026-06-01")
+PARAM = Parametro(clave="revocacion_accesos", valor=24, unidad="horas", texto="t", fuente="STD-SEC-001 §4.1")
+
+
+def test_en_demo_parametros_y_documentos_salen_de_los_fixtures(salida):
+    final, _ = ejecutar(demo=True, modo_lote=True)
+    assert {d.codigo for d in final["documentos_info"]} == {"SRS-SEC-DEMO", "STD-DEMO"}
+    assert {p.clave for p in final["parametros"]} == {"revocacion_accesos", "revision_accesos"}
+
+
+def test_lo_que_deja_el_nodo_del_extractor_no_se_toca(monkeypatch):
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [REQ], "documentos_info": [DOC], "parametros": [PARAM]})
+    monkeypatch.setattr(extractor, "documentos", falla(AssertionError("no hacía falta")), raising=False)
+    monkeypatch.setattr(extractor, "parametros", falla(AssertionError("no hacía falta")), raising=False)
+    res = grafo.paso_extractor({"documentos": ["a.pdf"]})
+    assert (res["requisitos"], res["documentos_info"], res["parametros"]) == ([REQ], [DOC], [PARAM])
+
+
+def test_si_el_extractor_no_los_deja_se_piden_a_sus_funciones(simular, monkeypatch):
+    simular([REQ])
+    pedidas = []
+    monkeypatch.setattr(extractor, "documentos", lambda rutas: pedidas.append(rutas) or [DOC], raising=False)
+    monkeypatch.setattr(extractor, "parametros", lambda rutas: pedidas.append(rutas) or [PARAM], raising=False)
+    res = grafo.paso_extractor({"documentos": ["a.pdf"]})
+    assert (res["documentos_info"], res["parametros"]) == ([DOC], [PARAM]) and pedidas == [["a.pdf"], ["a.pdf"]]
+
+
+def test_si_tampoco_hay_funciones_van_vacios(simular, monkeypatch):
+    simular([REQ])
+    for nombre in ("documentos", "parametros"):
+        monkeypatch.delattr(extractor, nombre, raising=False)
+    res = grafo.paso_extractor({"documentos": ["a.pdf"]})
+    assert (res["documentos_info"], res["parametros"]) == ([], [])
+
+
+def test_las_clausulas_del_estandar_se_suman_a_la_normativa(monkeypatch):
+    std = Clausula(id="STD-SEC-001 §4.2", titulo="t", texto="t", tipo="estandar", parte="STD", fuente="STD-SEC-001")
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [REQ], "clausulas": [std]})
+    res = grafo.paso_extractor({"clausulas": CLAUSULAS})
+    assert [c.id for c in res["clausulas"]] == [c.id for c in CLAUSULAS] + ["STD-SEC-001 §4.2"]
+
+
+def test_las_reglas_reciben_parametros_documentos_y_una_lista_de_hallazgos(monkeypatch):
+    visto = {}
+    monkeypatch.setattr(reglas, "nodo", lambda estado: visto.update(estado) or {"hallazgos": estado["hallazgos"]})
+    res = grafo.paso_reglas({"parametros": [PARAM], "documentos_info": [DOC]})  # sin hallazgos: el auditor ha fallado
+    assert (visto["parametros"], visto["documentos_info"], visto["documentos_obj"]) == ([PARAM], [DOC], [DOC])
+    assert (visto["requisitos"], visto["hallazgos"], res["hallazgos"]) == ([], [], [])
+
+
+def test_ids_repetidos_se_renombran_y_se_anota():
+    hs = grafo.ids_unicos([hallazgo(id="H-1"), hallazgo(id="H-1"), hallazgo(id="H-1-2"), hallazgo(id="H-2")])
+    assert [h.id for h in hs] == ["H-1", "H-1-3", "H-1-2", "H-2"]
+    assert hs[1].traza == ["grafo: ID H-1 repetido, pasa a H-1-3"] and hs[0].traza == []
+
+
+def test_tras_las_reglas_los_ids_ya_son_unicos(monkeypatch):
+    monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [*estado["hallazgos"], hallazgo(id="H-1", origen="regla")]})
+    assert [h.id for h in grafo.paso_reglas({"hallazgos": [hallazgo(id="H-1")]})["hallazgos"]] == ["H-1", "H-1-2"]
+
+
+def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(id="H-101")])
+    monkeypatch.setattr(reglas, "aplicar", lambda *args, **kw: [hallazgo(id="H-101", origen="regla", ubicacion="otra")])
+    monkeypatch.setattr(critico, "consistencia", lambda *args, **kw: [hallazgo(id="H-101", origen="critico")])
+    final = correr()
+    assert [(h.id, h.origen) for h in final["hallazgos"]] == [
+        ("H-101", "auditor"), ("H-101-2", "regla"), ("H-101-3", "critico")]
+
+
+# ---------------------------------------------------------------- Robustez: cada etapa puede fallar
+
+RECOMENDACION = Requisito(id="DEM-SEC-005", texto="Se recomienda cifrar los datos.", documento="SRS-SEC-DEMO",
+                          ubicacion="DEM-SEC-005 (§6.3)")
+
+
+def ubicaciones(carpeta):
+    assert validar_csv(carpeta / "respuestas.csv") == []
+    return {f["ubicacion"] for f in leer_csv(carpeta / "respuestas.csv")}
+
+
+def test_si_falla_el_auditor_el_csv_sale_con_las_reglas(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION])
+    monkeypatch.setattr(auditor, "auditar", falla(RuntimeError("sin Azure")))
+    final = correr()
+    assert final["errores"] == ["auditor: RuntimeError: sin Azure"]
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+
+
+def test_si_fallan_las_reglas_el_csv_sale_con_el_auditor(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(reglas, "aplicar", falla(KeyError("columna")))
+    final = correr()
+    assert len(final["errores"]) == 1 and final["errores"][0].startswith("reglas: KeyError")
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_la_trazabilidad_o_el_critico_se_sigue(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(critico, "consistencia", falla(RuntimeError("critico roto")))
+    final = correr(clausulas=[])  # sin normativa: la trazabilidad no puede verificar nada
+    assert [e.split(":")[0] for e in final["errores"]] == ["trazabilidad", "critico"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_la_reevaluacion_no_se_repite(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", falla(TimeoutError("LLM")))
+    final = correr()
+    assert final["errores"] == ["auditor: TimeoutError: LLM"] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_el_informe_el_csv_ya_esta(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(informe, "a_html", falla(ValueError("plantilla")))
+    final = correr()
+    assert final["errores"] == ["informe: ValueError: plantilla"] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_no_se_pueden_formar_las_filas_el_csv_sale_vacio_y_se_dice(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    original = informe.a_filas
+    monkeypatch.setattr(informe, "a_filas", lambda hs, *args: falla(ValueError("fila"))() if hs else original(hs, *args))
+    final = correr()
+    assert any("el CSV sale vacío" in e for e in final["errores"]) and ubicaciones(salida) == set()
+
+
+def test_un_hallazgo_sin_documento_se_apunta_en_errores(simular, salida):
+    simular([REQ], [hallazgo(), hallazgo(id="H-2", documento=None, requisito_ids=["NO-EXISTE"])])
+    final = correr()
+    assert final["errores"] == ["H-2 no sale en el CSV: le falta el documento"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_fallan_documentos_o_parametros_la_extraccion_vale(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION])
+    monkeypatch.setattr(extractor, "documentos", falla(NotImplementedError("pendiente")), raising=False)
+    final = correr()
+    assert final["errores"] == ["extractor.documentos: NotImplementedError: pendiente"] and not final.get("error_grave")
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+
+
+def test_extractor_sin_implementar_es_error_grave(salida, normativa, corpus, monkeypatch, capsys):
+    monkeypatch.setattr(extractor, "extraer", falla(NotImplementedError("pendiente")))
+    monkeypatch.setattr(auditor, "auditar", falla(AssertionError("no hay nada que auditar")))
+    assert grafo.main([str(corpus)]) == 1
+    assert ubicaciones(salida) == set()
+    assert "El extractor no está implementado" in capsys.readouterr().err
+
+
+def test_si_el_grafo_revienta_se_rescata_el_csv(simular, salida, normativa, monkeypatch):
+    simular([REQ], [hallazgo()])
+    original = grafo.supervisor
+
+    def roto(estado):
+        if original(estado)["siguiente"] == "informe":
+            raise RuntimeError("supervisor roto")
+        return original(estado)
+
+    monkeypatch.setattr(grafo, "supervisor", roto)
+    final, _ = ejecutar(modo_lote=True)
+    assert "supervisor roto" in final["error_grave"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_ctrl_c_deja_el_csv_con_lo_que_habia(simular, salida, normativa, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(critico, "consistencia", falla(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        ejecutar(modo_lote=True)
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+
+
+def test_tiempos_y_log_por_etapa(salida):
+    final, _ = ejecutar(demo=True, modo_lote=True)
+    assert set(final["tiempos"]) == set(grafo.ETAPAS) and all(t >= 0 for t in final["tiempos"].values())
+    texto = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert all(f"{etapa}: " in texto for etapa in grafo.ETAPAS)
+    assert f"{len(final['requisitos'])} requisitos · {len(final['hallazgos'])} hallazgos" in texto
+    assert not grafo.log.handlers  # no se quedan abiertos
+
+
+# ---------------------------------------------------------------- CLI desatendida
+
+
+def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativa, corpus, tmp_path, capsys):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    destino = tmp_path / "entrega" / "jueves"
+    assert grafo.main([str(corpus), "--salida", str(destino)]) == 0
+    assert ubicaciones(destino) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+    assert {f.name for f in destino.iterdir()} == {"respuestas.csv", "informe.json", "informe.html", "hallazgos.json",
+                                                   "ejecucion.log"}
+    texto = capsys.readouterr().out
+    for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
+                     "Formato del CSV: OK"):
+        assert esperado in texto
+
+
+def test_cli_lista_los_pdf_en_el_log(simular, salida, normativa, corpus):
+    simular([REQ])
+    grafo.main([str(corpus), str(corpus / "enunciado.pdf")])  # repetido: cuenta una vez
+    texto = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert "2 PDF encontrados" in texto and "SRS-SEC-DEMO.PDF" in texto and "enunciado.pdf" in texto
+    assert "notas.txt" not in texto
+
+
+def test_un_pdf_sin_codigo_de_documento_no_se_audita(salida, normativa, corpus, monkeypatch, capsys):
+    ajeno = Requisito(id="R-1", texto="Se recomienda leer el enunciado.", ubicacion="R-1")
+    vacio = Requisito(id="DEM-SEC-009", texto="Se recomienda otra cosa.", documento=" ", ubicacion="DEM-SEC-009")
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {
+        "requisitos": [RECOMENDACION, ajeno, vacio],
+        "documentos_info": [Documento(codigo="SRS-SEC-DEMO", ruta=str(corpus / "01_especificaciones" / "SRS-SEC-DEMO.PDF")),
+                            Documento(codigo="", ruta=str(corpus / "enunciado.pdf"))]})
+    auditados = []
+    monkeypatch.setattr(auditor, "auditar", lambda reqs, *args, **kw: auditados.extend(reqs) or [])
+    assert grafo.main([str(corpus)]) == 0
+    assert [r.id for r in auditados] == ["DEM-SEC-005"] and ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+    texto = capsys.readouterr().out + (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert texto.count("enunciado.pdf: sin código de documento, no se audita") == 2  # en el resumen y en el log
+    assert "2 requisitos sin código de documento, descartados" in texto
+
+
+def test_avisos_de_los_pdf_solo_si_se_sabe_de_donde_sale_cada_codigo():
+    res = {"requisitos": [REQ], "documentos_info": [Documento(codigo="OTRO", ruta="otro.pdf")]}
+    assert grafo.descartar_ajenos(res, ["otro.pdf", "quizas-el-de-REQ.pdf"]) == []  # SRS-SEC-DEMO no dice su ruta
+    doble = {"requisitos": [REQ], "documentos_info": [Documento(codigo="SRS-SEC-DEMO", ruta=r) for r in ("a.pdf", "b.pdf")]}
+    assert grafo.descartar_ajenos(doble, ["a.pdf", "b.pdf"]) == ["SRS-SEC-DEMO: mismo código en 2 PDF"]
+
+
+@pytest.mark.parametrize("caso", ["sin_pdf", "no_existe", "sin_normativa"])
+def test_cli_si_no_puede_empezar_sale_con_1_y_no_toca_la_salida(salida, normativa, corpus, tmp_path, capsys, caso):
+    salida.mkdir()
+    (salida / "respuestas.csv").write_text("entrega anterior", encoding="utf-8")
+    (tmp_path / "vacia").mkdir()
+    rutas = {"sin_pdf": tmp_path / "vacia", "no_existe": tmp_path / "nada", "sin_normativa": corpus}
+    if caso == "sin_normativa":
+        normativa.unlink()
+    assert grafo.main([str(rutas[caso])]) == 1
+    assert "ERROR: No" in capsys.readouterr().err
+    assert [f.name for f in salida.iterdir()] == ["respuestas.csv"]
+    assert (salida / "respuestas.csv").read_text(encoding="utf-8") == "entrega anterior"
+
+
+def test_cli_sin_documentos_ni_demo_lo_dice(capsys):
+    with pytest.raises(SystemExit):
+        grafo.main([])
+    assert "--demo" in capsys.readouterr().err
+
+
+def test_cli_demo_y_csv_invalido_sale_con_1(salida, monkeypatch, capsys):
+    assert grafo.main(["--demo"]) == 0
+    monkeypatch.setattr(grafo, "validar_csv", lambda ruta: ["Línea 2: tipo «X» no es uno de los cinco"])
+    assert grafo.main(["--demo"]) == 1
+    assert "Formato del CSV con problemas" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("corte", [EOFError(), OSError("sin consola"), KeyboardInterrupt()])
+def test_cli_revisar_sin_nadie_al_teclado_termina(salida, monkeypatch, corte):
+    monkeypatch.setattr("builtins.input", falla(corte))
+    assert grafo.main(["--demo", "--revisar"]) == 0
+    assert ubicaciones(salida)

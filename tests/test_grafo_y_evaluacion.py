@@ -28,7 +28,7 @@ def test_grafo_demo_de_principio_a_fin():
     assert hallazgos["H-003"].rondas_reflexion == 1
     assert hallazgos["H-003"].veredicto == "Requiere revisión"
     assert all(c.verificada for h in final["hallazgos"] for c in h.citas)
-    assert all(h.revision_humana == "aprobado" for h in final["hallazgos"])
+    assert all(h.revision_humana == "pendiente" for h in final["hallazgos"])
     filas = list(csv.DictReader(open(SALIDAS / "respuestas.csv", encoding="utf-8")))
     assert {f["ubicacion"] for f in filas} == {
         "DEM-SEC-002 (§6.5)", "DEM-SEC-005 (§6.3)", "DEM-SEC-006 (§6.13)", "DEM-SEC-007 (§6.4)", "Tabla 8 (§9), RSK-DEM-01"}
