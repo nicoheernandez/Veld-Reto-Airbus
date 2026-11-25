@@ -25,3 +25,128 @@ def test_normas_isior_solo_puntos_200_260_de_tipo_norma(tmp_path):
     assert all(auditor.RE_PUNTO_ISIOR.match(i) for i in ids)
     assert "AMC1 IS.I.OR.245" not in ids and "IS.I.OR.100" not in ids and "IS.D.OR.205" not in ids
     assert {"IS.I.OR.205", "IS.I.OR.245"} <= set(ids)
+
+
+# ---------------------------------------------------------------- auditar() con un LLM falso
+
+import pytest
+
+from src.esquemas import Documento, Hallazgo, Parametro, Requisito, Veredicto
+
+NORMAS = [c for c in cargar_fixture("clausulas_ejemplo", Clausula) if auditor.RE_PUNTO_ISIOR.match(c.id)]
+PARAMETROS = cargar_fixture("parametros_ejemplo", Parametro)
+DOCUMENTOS = cargar_fixture("documentos_ejemplo", Documento)
+
+
+def _req(n: int, doc: str = "SRS-SEC-DEMO", texto: str = "El sistema registrará los accesos.", canal: str = "prosa"):
+    rid = f"DEM-SEC-{n:03d}"
+    return Requisito(id=rid, texto=texto, documento=doc, ubicacion=f"{rid} (§6.{n})", seccion=f"6.{n}",
+                     canal=canal, clausula_declarada="IS.I.OR.210")
+
+
+def _defecto(ubicacion, tipo="No cumple", clausula="IS.I.OR.210", confianza=0.9, **kw):
+    base = dict(ubicacion=ubicacion, tipo=tipo, clausula=clausula, justificacion="Contradice la norma.",
+                cita_literal="registrará los accesos", cita_norma="texto de la norma", confianza=confianza)
+    return auditor.DefectoLLM(**{**base, **kw})
+
+
+class LLMFalso:
+    """Responde según el mensaje de sistema: lote normal o búsqueda de contradicciones."""
+
+    def __init__(self, lote=None, pares=None, fallos=0):
+        self.lote, self.pares, self.fallos, self.llamadas = lote or {}, pares or [], fallos, []
+
+    def __call__(self, mensajes, esquema):
+        self.llamadas.append(mensajes)
+        if self.fallos:
+            self.fallos -= 1
+            raise ValueError("JSON inválido")
+        usuario = mensajes[1]["content"]
+        if mensajes[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]):
+            defectos = self.pares
+        else:
+            defectos = [d for u, d in self.lote.items() if f"«{u}»" in usuario]
+        return auditor.RespuestaLote(defectos=defectos), {"entrada": 100, "salida": 10, "razonamiento": 0, "segundos": 0.1}
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    def instalar(**kw):
+        falso = LLMFalso(**kw)
+        monkeypatch.setattr(auditor, "llamar_llm", falso)
+        return falso
+    return instalar
+
+
+def _auditar(reqs, **kw):
+    return auditor.auditar(reqs, PARAMETROS, DOCUMENTOS, normas=NORMAS, cache=kw.pop("cache", None), **kw)
+
+
+def test_demo_sigue_devolviendo_el_fixture():
+    assert auditor.auditar([], demo=True) == cargar_fixture("hallazgos_ejemplo", Hallazgo)
+
+
+def test_lotes_por_documento_y_una_llamada_de_contradicciones(llm):
+    falso = llm()
+    reqs = [_req(i) for i in range(1, 24)] + [_req(1, doc="SRS-SEC-OTRO")] + [_req(50, canal="tabla")]
+    assert _auditar(reqs) == []
+    # SRS-SEC-DEMO: 23 → 3 lotes + 1 de pares; SRS-SEC-OTRO: 1 lote y sin pares (un solo requisito); tablas fuera
+    assert len(falso.llamadas) == 5
+    assert auditor.consumo["llamadas"] == 5 and auditor.consumo["entrada"] == 500
+
+
+def test_prompt_lleva_normas_parametros_y_tipo_de_documento(llm):
+    falso = llm()
+    _auditar([_req(1)])
+    sistema, usuario = falso.llamadas[0][0]["content"], falso.llamadas[0][1]["content"]
+    assert all(c.id in sistema for c in NORMAS)
+    assert PARAMETROS[0].texto in sistema
+    assert "Especificación de ejemplo" in usuario and "«DEM-SEC-001 (§6.1)»" in usuario
+
+
+def test_defecto_se_convierte_en_hallazgo_con_dos_citas(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", cita_norma=PARAMETROS[0].texto[:30])})
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.origen == "auditor" and h.veredicto == Veredicto.NO_CUMPLE
+    assert h.documento == "SRS-SEC-DEMO" and h.ubicacion == "DEM-SEC-002 (§6.2)"  # reconstruida
+    assert h.requisito_ids == ["DEM-SEC-002"] and h.clausula == "IS.I.OR.210"
+    assert [c.tipo.value for c in h.citas] == ["documento", "estandar"]
+    assert h.citas[0].clausula_id == "SRS-SEC-DEMO DEM-SEC-002" and h.citas[1].clausula_id == PARAMETROS[0].fuente
+
+
+def test_contradiccion_con_ubicacion_de_par(llm):
+    par = _defecto("DEM-SEC-007 (§6.7) ↔ DEM-SEC-002 (§6.2)", tipo="Inconsistencia", cita_norma="otro texto")
+    llm(pares=[par])
+    [h] = _auditar([_req(i) for i in range(1, 9)])
+    assert h.tipo.value == "Inconsistencia"
+    assert h.ubicacion == "DEM-SEC-007 (§6.7) ↔ DEM-SEC-002 (§6.2)"
+    assert h.requisito_ids == ["DEM-SEC-007", "DEM-SEC-002"]
+    assert [c.clausula_id for c in h.citas] == ["SRS-SEC-DEMO DEM-SEC-007", "SRS-SEC-DEMO DEM-SEC-002"]
+
+
+def test_ubicacion_inventada_o_par_incompleto_se_descartan(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-999 (§6.1)")}, pares=[_defecto("DEM-SEC-001 ↔ DEM-SEC-999")])
+    assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_clausula_invalida_o_confianza_baja_quedan_en_revisar(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", clausula="IS.I.OR.999"),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.3)})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "—"
+    assert hs["DEM-SEC-002"].veredicto == Veredicto.REVISAR
+
+
+def test_un_reintento_y_si_vuelve_a_fallar_se_sigue(llm):
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")}, fallos=1)
+    assert len(_auditar([_req(1)])) == 1 and len(falso.llamadas) == 2
+    falso = llm(fallos=99)
+    assert _auditar([_req(1)]) == [] and len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+
+
+def test_cache_evita_repetir_la_llamada(llm, tmp_path):
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")})
+    primero = _auditar([_req(1)], cache=tmp_path)
+    segundo = _auditar([_req(1)], cache=tmp_path)
+    assert len(falso.llamadas) == 1 and auditor.consumo["cache"] == 1
+    assert [h.ubicacion for h in primero] == [h.ubicacion for h in segundo]
