@@ -8,16 +8,26 @@ La que cuenta para la nota es la de **sin núcleo**; objetivo de la organizació
 
 ## Cuota y latencia de Azure OpenAI
 (Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)
-| Despliegue | TPM | RPM | Latencia media (s) | Tokens entrada/salida por llamada | Medido |
+Medido el 25/11 a las 20:40 con `evaluacion/latencia.py` (3 llamadas mínimas con salida estructurada) y las
+cabeceras `x-ratelimit-*` de la respuesta. El recurso es Azure OpenAI (`*.cognitiveservices.azure.com`).
+| Despliegue | TPM | RPM | Latencia media (s) | Tokens entrada/salida | Imagen + salida estructurada |
 | --- | --- | --- | --- | --- | --- |
-| chat | | | | | |
-| visión | | | | | |
+| `gpt-6.1-sol` | 4.875.000 | 4.875 | 2,56 | 47 / 23–40 | Sí · 2,4 s · 765 / 50 |
+| `gpt-6-luna` | 4.875.000 | 4.875 | 1,15 | 47 / 11–48 | Sí · 1,9 s · 765 / 50 |
 
-Estimación para los 75 PDF: nº de llamadas × latencia / llamadas en paralelo, limitado por TPM.
-| Llamadas en paralelo | Tiempo estimado | ¿Cabe en 30 min? |
-| --- | --- | --- |
-| 4 | | |
-| 8 | | |
+- **Ninguno admite `temperature=0`** (error 400: solo el valor por defecto, 1). Afecta a la regla «temperatura 0» de `.claude/rules/agentes.md` y a todo el que llame al LLM: hay que quitar el parámetro.
+- Otros despliegues del recurso: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `text-embedding-3-large`, `text-embedding-3-small`, `Cohere-rerank-v4.0-fast`, `Cohere-rerank-v4.0-pro`, `Decision-1`.
+- La cuota es por despliegue y sobra: 4,9 M tokens/min frente a unos pocos millones en toda la ejecución.
+
+**Estimación para los 75 PDF** (supuestos, a confirmar con el auditor real): ~400 llamadas de chat de ~6.000 tokens
+y ~10 s cada una (el prompt real es mucho más largo que el de la medida), más 59 de visión de ~2,5 s.
+| Llamadas en paralelo | Chat (400 × 10 s) | Visión (59 × 2,5 s) | ¿Cabe en 30 min? |
+| --- | --- | --- | --- |
+| 4 | ~17 min | ~0,6 min | Sí, justo |
+| 8 | ~8 min | ~0,3 min | Sí |
+| 16 | ~4 min | ~0,2 min | Sí; la cuota (RPM/TPM) no limita |
+
+La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto 5: 8 llamadas a la vez.
 
 ## Inventario de figuras (25/11 20:22, `python -m evaluacion.inventario_figuras`)
 | Familia | PDF | Páginas | Con imagen | Con dibujo vectorial | Con pie de figura | Figuras | Escaneadas |
@@ -50,12 +60,11 @@ Estimación para los 75 PDF: nº de llamadas × latencia / llamadas en paralelo,
 - Se quitan el gold de práctica y el gold de ejemplo: la referencia es `clave_desarrollo.csv` (213 defectos en 19 documentos). `fixtures/clave_ejemplo.json` es solo para los tests.
 - 25/11 19:15 · Kit comprobado con un CSV de 3 filas (acierto, acierto con cláusula mal, falso positivo): `evaluar` y `puntuar.py` dan lo mismo, con y sin núcleo.
 - 25/11 · `cobertura_extraccion.py`, `medir.py`, reparto por origen y vigilancia de sobreajuste en `evaluar.py`.
-- 25/11 · `latencia.py` listo (sin medir: la clave de LLM da 401 en todos los endpoints, lo arregla la organización).
+- 25/11 · `latencia.py`: cuota y latencia medidas a las 20:40 (tabla arriba). Los dos gpt-6.x aceptan imagen y salida estructurada.
 - 25/11 · `src/agentes/figuras.py` con visión sustituible y caché; `inventario_figuras.py` y su tabla arriba.
 
 ## Pendiente
 - Medir la cobertura real en cuanto el puesto 1 genere `salidas/extraccion/requisitos.json`.
-- Cuota y latencia (falta `.env` completo y los TPM/RPM del portal).
 - Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
 - Pedir al puesto 5 una columna `origen` en el CSV (columna extra, el puntuador la ignora) para no depender de `hallazgos.json`.
 

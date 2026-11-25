@@ -107,8 +107,8 @@ def vision_azure(png: bytes, figura: EntradaFigura) -> FiguraDescrita:
         ]},
     ]
     for intento in (1, 2):
-        r = cliente_llm().chat.completions.parse(
-            model=despliegue("vision"), temperature=0, messages=mensajes, response_format=FiguraDescrita)
+        r = cliente_llm().chat.completions.parse(  # sin temperature: gpt-6.x solo admite el valor por defecto (1)
+            model=despliegue("vision"), messages=mensajes, response_format=FiguraDescrita)
         descrita = r.choices[0].message.parsed
         if descrita is not None:
             return descrita

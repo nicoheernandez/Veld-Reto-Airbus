@@ -33,8 +33,8 @@ def medir(n: int = 3, tipo: str = "chat") -> dict:
     llamadas, cabeceras = [], {}
     for _ in range(n):
         inicio = time.perf_counter()
-        crudo = cliente.chat.completions.with_raw_response.parse(
-            model=modelo, temperature=0, response_format=Eco,
+        crudo = cliente.chat.completions.with_raw_response.parse(  # sin temperature: gpt-6.x solo admite 1
+            model=modelo, response_format=Eco,
             messages=[{"role": "user", "content": "Responde solo con la palabra: ok"}])
         segundos = time.perf_counter() - inicio
         r = crudo.parse()
