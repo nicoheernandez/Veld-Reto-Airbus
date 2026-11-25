@@ -1,0 +1,108 @@
+[
+  {
+    "id": "ACC-001",
+    "texto": "ID: ACC-001 · Fecha baja: 2026-01-01 · Fecha revocación acceso: 2026-01-05",
+    "tipo": "organizativo",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-ACC-DEMO",
+    "ubicacion": "Tabla 1, ACC-001",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "ID": "ACC-001",
+      "Fecha baja": "2026-01-01",
+      "Fecha revocación acceso": "2026-01-05"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "ACC-002",
+    "texto": "ID: ACC-002 · Fecha baja: 2026-02-01 · Fecha revocación acceso: 2026-02-01",
+    "tipo": "organizativo",
+    "seccion": "2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-ACC-DEMO",
+    "ubicacion": "Tabla 1, ACC-002",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "ID": "ACC-002",
+      "Fecha baja": "2026-02-01",
+      "Fecha revocación acceso": "2026-02-01"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "VUL-001",
+    "texto": "ID: VUL-001 · Fecha detección: 2026-01-01 · Fecha corrección: Pendiente",
+    "tipo": "seguridad",
+    "seccion": "3",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-VUL-DEMO",
+    "ubicacion": "Tabla 1, VUL-001",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "ID": "VUL-001",
+      "Fecha detección": "2026-01-01",
+      "Fecha corrección": "Pendiente"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "VUL-002",
+    "texto": "ID: VUL-002 · Fecha detección: 2026-03-01 · Fecha corrección: 2026-03-10",
+    "tipo": "seguridad",
+    "seccion": "3",
+    "pagina": null,
+    "figuras": [],
+    "documento": "REG-VUL-DEMO",
+    "ubicacion": "Tabla 1, VUL-002",
+    "canal": "tabla",
+    "tabla": "Tabla 1",
+    "columnas": {
+      "ID": "VUL-002",
+      "Fecha detección": "2026-03-01",
+      "Fecha corrección": "2026-03-10"
+    },
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "PROSA-001",
+    "texto": "Las claves de acceso a los sistemas críticos se rotarán cada 12 meses.",
+    "tipo": "seguridad",
+    "seccion": "5.2",
+    "pagina": null,
+    "figuras": [],
+    "documento": "POL-SEG-DEMO",
+    "ubicacion": "PROSA-001 (§5.2)",
+    "canal": "prosa",
+    "tabla": null,
+    "columnas": {},
+    "clausula_declarada": null,
+    "referencias": []
+  },
+  {
+    "id": "PROSA-002",
+    "texto": "Las copias de seguridad y sus registros se retendrán durante 5 años conforme al ISMS.",
+    "tipo": "organizativo",
+    "seccion": "5.4",
+    "pagina": null,
+    "figuras": [],
+    "documento": "POL-SEG-DEMO",
+    "ubicacion": "PROSA-002 (§5.4)",
+    "canal": "prosa",
+    "tabla": null,
+    "columnas": {},
+    "clausula_declarada": null,
+    "referencias": []
+  }
+]
