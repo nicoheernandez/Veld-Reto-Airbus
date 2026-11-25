@@ -71,6 +71,7 @@ datos/normativa.json   python -m src.normativa.cargar <xml de las Easy Access Ru
 python -m src.grafo datos/corpus                 # una carpeta = todos sus PDF
 python -m src.grafo doc1.pdf doc2.pdf --salida salidas/prueba
 python -m src.grafo datos/corpus --revisar       # se para a preguntar por cada hallazgo
+python -m src.grafo datos/corpus --sin-auditor   # solo reglas, para comparar con «reglas + auditor»
 python -m evaluacion.evaluar --sin-nucleo        # P, R, F1 y fallos con el puntuador oficial
 ```
 

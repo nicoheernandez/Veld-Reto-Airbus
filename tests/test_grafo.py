@@ -36,6 +36,8 @@ def simular(monkeypatch):
 
     def _simular(requisitos=(), hallazgos=()):
         monkeypatch.setattr(extractor, "extraer", lambda *args, **kw: list(requisitos))
+        for funcion in ("documentos", "parametros"):  # las de verdad abrirían los PDF falsos
+            monkeypatch.setattr(extractor, funcion, lambda rutas: [], raising=False)
         monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [h.model_copy(deep=True) for h in hallazgos])
 
     return _simular
@@ -403,6 +405,41 @@ def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativ
     for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
                      "Formato del CSV: OK"):
         assert esperado in texto
+
+
+def test_cli_sin_auditor_da_solo_reglas_y_no_es_un_error(simular, salida, normativa, corpus, monkeypatch, capsys):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    assert grafo.main([str(corpus), "--sin-auditor"]) == 0
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}  # solo la fila de la regla
+    texto = capsys.readouterr().out
+    assert "Errores" not in texto and texto.count("auditor desactivado por opción") == 1
+    log = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert "WARNING auditor desactivado por opción" in log and " ERROR " not in log
+
+    assert grafo.main([str(corpus)]) == 0  # sin la opción, un auditor que falla sí se apunta como error
+    texto = capsys.readouterr().out
+    assert "Errores (1)" in texto and "desactivado" not in texto
+
+
+def test_sin_auditor_en_demo(salida, monkeypatch):
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    final, _ = ejecutar(demo=True, modo_lote=True, sin_auditor=True)
+    assert final["errores"] == [] and final["avisos"] == ["auditor desactivado por opción"]
+    assert {h.origen for h in final["hallazgos"]} == {"regla", "critico"}
+    assert set(final["tiempos"]) == set(grafo.ETAPAS)  # la etapa pasa, pero no hace nada
+
+
+def test_sin_auditor_tampoco_se_reevalua_y_el_bucle_termina(simular, salida, monkeypatch):
+    simular([REQ])
+    dudoso = hallazgo(confianza=0.1, origen="auditor")
+    monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [dudoso]})
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    final = correr(sin_auditor=True)
+    assert final["errores"] == [] and final["avisos"] == ["auditor desactivado por opción"]
+    [h] = final["hallazgos"]
+    assert h.veredicto == "No cumple" and h.rondas_reflexion == critico.MAX_RONDAS
+    assert any(p.startswith("auditor desactivado por opción: no se reevalúa") for p in h.traza)
 
 
 def test_cli_lista_los_pdf_en_el_log(simular, salida, normativa, corpus):
