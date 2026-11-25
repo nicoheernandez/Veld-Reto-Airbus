@@ -39,6 +39,11 @@ PARAM_REVOCACION = Parametro(
     texto="La revocación de una cuenta tras la baja o el cambio de función tiene un plazo de prueba de 48 horas.",
     fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
 )
+PARAM_FORMACION = Parametro(
+    clave="renovacion_formacion_seguridad", valor=12, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 12 meses desde la última renovación.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
 # Fechas de corte reales de los documentos copiados en fixtures/registros_ejemplo.json.
 DOCS_REGISTROS = [
     Documento(codigo="REG-ACC-2026", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro"),
@@ -433,4 +438,64 @@ def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
 def test_recuento_resumen_vs_detalle_cita_texto_real():
     for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
         r = next(x for x in REGISTROS if x.id.startswith("EVR-DEMO") and x.ubicacion == h.ubicacion)
+        assert h.citas[0].texto_literal in r.texto
+
+
+def test_cruce_acceso_formacion_cuenta_de_alta_antes_de_la_formacion():
+    """FOR-E-1005/ACC-CUENTA-U1005 (fixture): la cuenta se dio de alta el 2024-11-24, 52 días
+
+    antes de que REG-FOR-2026 registre la formación inicial de E-1005 (2025-01-15). No hace falta
+    ningún `Parametro`: es un orden de fechas, no un plazo.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, cuenta u1005")
+    assert h.documento == "REG-ACC-2026"
+    assert h.documentos == ["REG-FOR-2026"]
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "52 días" in h.justificacion
+
+
+def test_cruce_acceso_formacion_alta_posterior_a_la_formacion_no_es_defecto():
+    """FOR-E-1087/ACC-CUENTA-U1087: la cuenta (2021-10-01) es posterior a la formación inicial
+
+    (2021-06-01) — orden correcto, nada que reportar por este defecto.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, cuenta u1087" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_caducada_con_cuenta_activa():
+    """FOR-E-9045/ACC-CUENTA-U9045: última renovación 2025-01-01, cuenta activa; a fecha de corte
+
+    de REG-ACC-2026 (2026-09-30) han pasado 637 días, supera el máximo de prueba (12 meses). Sin
+    `Parametro` ni `documentos` no se puede calcular este caso.
+    """
+    sin_nada = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, cuenta u9045" not in {h.ubicacion for h in sin_nada}
+
+    con_todo = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
+    h = next(x for x in con_todo if x.ubicacion == "Tabla 1, cuenta u9045")
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "637 días" in h.justificacion
+
+
+def test_cruce_acceso_formacion_caducada_pero_cuenta_revocada_no_es_defecto():
+    """FOR-E-1087/ACC-CUENTA-U1087: última renovación de 2021 (muy caducada), pero la cuenta está
+
+    revocada — una formación caducada no protege nada que ya esté cerrado.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
+    assert "Tabla 1, cuenta u1087" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_sin_registro_de_formacion_no_hace_nada():
+    sin_formacion = [r for r in REGISTROS if r.documento != "REG-FOR-2026"]
+    assert reglas.cruce_acceso_formacion(sin_formacion, [PARAM_FORMACION], DOCS_REGISTROS) == []
+
+
+def test_cruce_acceso_formacion_cita_texto_real():
+    for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto

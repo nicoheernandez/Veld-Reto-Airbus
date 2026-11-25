@@ -31,9 +31,12 @@ Hechas (con tests):
   antes de apertura…), sin necesitar ningún `Parametro`.
 - `recuento_resumen_vs_detalle`: una tabla resumen (categoría + número) frente al recuento real de
   una tabla de detalle del mismo documento que comparte columna por vocabulario.
+- `cruce_acceso_formacion` (fase B): une REG-ACC ↔ REG-FOR por "Empleado": cuenta dada de alta
+  antes de la formación inicial, o formación caducada (más allá del plazo de STD-SEC-001) con la
+  cuenta todavía activa.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR (acceso antes de formación,
-formación caducada con cuenta activa); versiones de referencias frente a LISTA-DOC.
+Pendiente (ver docs/puestos/puesto-3.md, fase B): versiones de referencias frente a LISTA-DOC;
+REG-KEY/REG-NOT/REG-BKP.
 """
 
 from __future__ import annotations
@@ -701,6 +704,107 @@ def cruce_vulnerabilidad_excepcion_cambio(
     return out
 
 
+_FORMACION_PALABRAS = {"formacion"}
+_RENOVACION_FORMACION_PALABRAS = {"renovacion"}
+_ALTA_CUENTA_PALABRAS = {"alta"}
+
+
+def cruce_acceso_formacion(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """REG-ACC ↔ REG-FOR, uniendo por la columna "Empleado" que comparten (nunca por nombre de
+
+    documento): una fila es "de formación" si tiene "Empleado" y una columna de "Formación" y no
+    tiene "Cuenta" (así no se confunde con REG-ACC, que también tiene "Empleado"). Dos defectos:
+    - la cuenta se dio de alta antes de que la persona completara la formación inicial (No cumple;
+      es un orden de fechas, no hace falta ningún `Parametro`);
+    - la formación no se ha renovado dentro del plazo de STD-SEC-001 (desde la última renovación,
+      o desde la inicial si no hay ninguna) Y la cuenta sigue activa a fecha de corte del registro
+      de cuentas — si la cuenta ya está revocada, una formación caducada no protege nada que ya
+      esté cerrado, así que no se afirma nada. Hace falta el `Parametro` de periodicidad y la fecha
+      de corte del documento de cuentas; sin cualquiera de los dos no se calcula este caso.
+    """
+    filas = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    formacion: dict[str, tuple[Requisito, str, str, str | None, str | None]] = {}
+    for r in filas:
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        inicial = _col_por_palabras(r, _FORMACION_PALABRAS)
+        if not (empleado and inicial and not cuenta):
+            continue  # no es una fila de formación (REG-ACC también tiene "Empleado" pero no "Formación")
+        renovacion = _col_por_palabras(r, _RENOVACION_FORMACION_PALABRAS)
+        formacion[empleado[1].strip()] = (
+            r, inicial[0], inicial[1], renovacion[0] if renovacion else None, renovacion[1] if renovacion else None,
+        )
+    if not formacion:
+        return []  # no hay registro de formación en el lote: nada con lo que cruzar
+
+    docs = {d.codigo: d for d in (documentos or [])}
+    parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
+    parametro_formacion = None
+    out: list[Hallazgo] = []
+    for r in filas:
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        if not (cuenta and empleado):
+            continue  # no es una fila de cuentas
+        emp_id = empleado[1].strip()
+        if emp_id.startswith(("—", "-")) or emp_id not in formacion:
+            continue  # cuenta compartida sin titular, o sin registro de formación: fuera de alcance
+        r_for, cab_inicial, val_inicial, cab_renov, val_renov = formacion[emp_id]
+
+        alta = _col_por_palabras(r, _ALTA_CUENTA_PALABRAS)
+        fecha_alta = _fecha(alta[1]) if alta else None
+        fecha_inicial = _fecha(val_inicial)
+        if fecha_alta and fecha_inicial and fecha_alta < fecha_inicial:
+            dias = (fecha_inicial - fecha_alta).days
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r, [r_for], TipoHallazgo.NO_CUMPLE, "IS.I.OR.240",
+                f"La cuenta se dio de alta el {alta[1].strip()}, {dias} días antes de que {r_for.documento} "
+                f"registre la formación inicial de {emp_id} ({val_inicial}).",
+                f"{alta[0]}: {alta[1]}", "cruce_acc_for",
+            ))
+
+        revocacion = _col_por_palabras(r, _REVOCACION_PALABRAS)
+        fecha_revocacion = _fecha(revocacion[1]) if revocacion and revocacion[1] else None
+        if fecha_revocacion is not None:
+            continue  # cuenta ya revocada: no se afirma caducidad de formación sobre un acceso ya cerrado
+        cab_base, val_base = (cab_renov, val_renov) if val_renov else (cab_inicial, val_inicial)
+        fecha_base = _fecha(val_base)
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if not (fecha_base and corte and parametros_tiempo):
+            continue  # sin Parametro de periodicidad o sin fecha de corte no se puede comparar el plazo
+        if parametro_formacion is None:
+            contexto = " ".join(f"{k} {v}" for k, v in r_for.columnas.items())
+            parametro_formacion = _mejor_parametro(contexto, parametros_tiempo)
+        if parametro_formacion is None:
+            continue
+        dias = (corte - fecha_base).days
+        if dias < 0:
+            continue  # renovación posterior a la fecha de corte: no es este el caso que falla aquí
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro_formacion)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo_cruzado(
+            len(out) + 1, r, [r_for], TipoHallazgo.NO_CUMPLE, parametro_formacion.clausula or "IS.I.OR.240",
+            f"La formación de {emp_id} no se renueva desde el {val_base} ({cab_base} de {r_for.documento}); "
+            f"a fecha de corte del registro de cuentas ({doc.fecha}) han pasado {dias} días, supera el máximo "
+            f"de {parametro_formacion.valor} {parametro_formacion.unidad} de {parametro_formacion.fuente}, "
+            f"y la cuenta sigue activa ({cuenta[0]}: {cuenta[1]}).",
+            # La cita tiene que vivir en el documento de `r` (REG-ACC), no en el de `r_for` (REG-FOR):
+            # `_hallazgo_cruzado` pone `clausula_id` con `r.documento`, así que citar la fecha de
+            # renovación (que solo está en REG-FOR) no se podría verificar nunca.
+            f"{cuenta[0]}: {cuenta[1]}", "cruce_acc_for",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -829,6 +933,7 @@ def aplicar(
     out = [h for regla in REGLAS for h in regla(requisitos)]
     out += cruce_personal_cuentas(requisitos, parametros)
     out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
+    out += cruce_acceso_formacion(requisitos, parametros, documentos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
