@@ -21,7 +21,8 @@ def sha256(ruta) -> str:
     return h.hexdigest()
 
 
-COLUMNAS = ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
+COLUMNAS = ["documento", "ubicacion", "tipo", "clausula", "justificacion"]  # obligatorias y en este orden
+EXTRA = ["confianza", "pagina", "evidencia"]  # opcionales, al final (la guía lo permite)
 
 
 def clausula_principal(h: Hallazgo) -> str:
@@ -52,7 +53,9 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[Fila
         documento = h.documento or (r.documento if r else None) or ""
         ubicacion = h.ubicacion or (r.ubicacion or r.id if r else h.requisito_ids[0])
         fila = FilaSalida(documento=documento, ubicacion=ubicacion, tipo=h.tipo,
-                          clausula=clausula_principal(h), justificacion=h.justificacion)
+                          clausula=clausula_principal(h), justificacion=h.justificacion,
+                          confianza=round(h.confianza, 2), pagina=r.pagina if r else None,
+                          evidencia=h.citas[0].texto_literal if h.citas else None)
         k = (documento, ubicacion, h.tipo)
         if k not in mejores or h.confianza > mejores[k][0]:
             mejores[k] = (h.confianza, fila)
@@ -61,10 +64,38 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[Fila
 
 def escribir_csv(filas: list[FilaSalida], ruta) -> None:
     with open(ruta, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNAS)
+        w = csv.DictWriter(f, fieldnames=COLUMNAS + EXTRA)
         w.writeheader()
         for fila in filas:
             w.writerow(fila.model_dump(mode="json"))
+
+
+def validar_csv(ruta) -> list[str]:
+    """Comprobador de formato antes de entregar (guía §11). Devuelve la lista de problemas; vacía = OK."""
+    from src.esquemas import RE_CLAUSULA, TipoHallazgo
+
+    problemas, vistos = [], set()
+    try:
+        filas = list(csv.DictReader(open(ruta, encoding="utf-8-sig")))
+        cabecera = next(csv.reader(open(ruta, encoding="utf-8-sig")))
+    except Exception as e:  # noqa: BLE001 - cualquier fallo de lectura = CSV inválido
+        return [f"No se puede leer: {e}"]
+    if cabecera[:5] != COLUMNAS:
+        problemas.append(f"Cabecera {cabecera[:5]} ≠ {COLUMNAS}")
+    tipos = {t.value for t in TipoHallazgo}
+    for i, f in enumerate(filas, start=2):
+        if not f.get("documento") or not f.get("ubicacion"):
+            problemas.append(f"Línea {i}: documento o ubicación vacíos")
+        if f.get("tipo") not in tipos:
+            problemas.append(f"Línea {i}: tipo «{f.get('tipo')}» no es uno de los cinco")
+        c = f.get("clausula", "")
+        if c != "—" and not RE_CLAUSULA.fullmatch(c):
+            problemas.append(f"Línea {i}: cláusula «{c}» no tiene el formato IS.I.OR.2xx")
+        k = (f.get("documento"), f.get("ubicacion"))
+        if k in vistos:
+            problemas.append(f"Línea {i}: fila repetida {k}")
+        vistos.add(k)
+    return problemas
 
 
 def generar(estado: dict) -> dict:

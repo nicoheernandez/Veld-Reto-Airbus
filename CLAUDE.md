@@ -10,11 +10,13 @@ Auditoría automática de cumplimiento normativo de la documentación de segurid
 - Cuatro niveles: 1 arranque (9 PDF), 2 volumen y normativa, 3 registros (calcular plazos con código y cruzar registros), 4 multimodal (escaneados y diagramas).
 - Kit oficial: `puntuar.py` + `clave_desarrollo.csv` (213 defectos en 19 documentos). Van en `datos/kit/`; el corpus en `datos/corpus/`. **Nada de esto se sube al repo.**
 
-## Cómo se puntúa (decide las prioridades)
-- 30 % detección (precisión, recall, F1 con el `puntuar.py` oficial; también cuenta acertar la cláusula) · objetivo F1 ≥ 0,90 en `--sin-nucleo`
-- 20 % trazabilidad hallazgo → cláusula correcta + cobertura · objetivo ≥ 97 % bien enlazados
-- 15 % justificaciones citadas · 15 % diseño agéntico (LangGraph, reflexión, HITL) · 10 % panel · 10 % memoria
-- Cualquier cambio en prompts, búsqueda o agentes se mide con `python -m evaluacion.evaluar` antes de subirlo. Si baja el F1, no entra.
+## Cómo se puntúa (guía oficial 01_Guia_Reto_Airbus, decide las prioridades)
+- 30 % detección: P/R/F1 del `puntuar.py` oficial sobre el corpus oculto, ejecución desatendida · 20 % diseño técnico y agéntico (herramientas: cálculo, cruces, OCR, visión; generalización; coste) · 15 % trazabilidad (cláusula correcta y ubicación exacta) · 15 % visualización y usabilidad · 10 % justificaciones · 10 % documentación.
+- Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es "muy sólido". Nuestro objetivo: superarlo en `--sin-nucleo`.
+- El puntuador solo mira documento, ubicación y cláusula. El tipo y la justificación los valora el jurado.
+- Cláusula: **un único punto** `IS.I.OR.2xx` (sin apartados); «—» solo en referencias rotas. Un defecto, una fila: un duplicado cuenta como error.
+- Calendario: jueves 13:00 CSV de prueba (formato) · 18:30 nos dan el corpus oculto · **19:15 límite (45 min de ejecución)** · congelar código antes de las 18:30 · viernes pitch.
+- Cualquier cambio en prompts, búsqueda, reglas o agentes se mide con `python -m evaluacion.evaluar --sin-nucleo` antes de subirlo. Si baja el F1, no entra.
 
 ## Comandos
 - Entorno: `python -m venv .venv`, activar (`source .venv/bin/activate`; Windows: `.venv\Scripts\activate`) y `pip install -r requirements.txt`

@@ -11,10 +11,11 @@ La entrega es un CSV con una fila por **defecto**: documento, ubicacion, tipo, c
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ---------------------------------------------------------------- Normativa
@@ -162,7 +163,7 @@ class Hallazgo(BaseModel):
     documento: str | None = Field(default=None, description="Código del documento donde está el defecto (columna del CSV)")
     ubicacion: str | None = Field(default=None, description="Ubicación exacta (columna del CSV); si falta se toma del requisito")
     clausula: str | None = Field(
-        default=None, description="Punto de Part-IS para el CSV ('IS.I.OR.210', 'IS.I.OR.205/.210' o '—'); si falta se deduce de las citas"
+        default=None, description="Punto de Part-IS para el CSV ('IS.I.OR.210' o '—'); si falta se deduce de las citas"
     )
     canal: Canal | None = None
     origen: Origen = "auditor"
@@ -181,18 +182,32 @@ class Hallazgo(BaseModel):
         return self
 
 
-class FilaSalida(BaseModel):
-    """Una fila del CSV de entrega: documento, ubicacion, tipo, clausula, justificacion.
+RE_CLAUSULA = re.compile(r"IS\.I\.OR\.2\d\d")
 
-    Un acierto exige el mismo documento y el mismo identificador de ubicación que la clave (ver puntuar.py);
-    la cláusula se compara como texto exacto.
+
+class FilaSalida(BaseModel):
+    """Una fila del CSV de entrega: documento, ubicacion, tipo, clausula, justificacion (+ columnas extra).
+
+    Guía oficial (§4): la cláusula es **un único punto** con tres dígitos, sin apartados ni letras
+    ('IS.I.OR.210'); '—' solo si es una referencia rota sin punto aplicable. Se compara por igualdad exacta.
+    Las columnas extra (confianza, pagina, evidencia) van al final: el puntuador las ignora y el jurado las ve.
     """
 
     documento: str
     ubicacion: str
     tipo: TipoHallazgo
-    clausula: str = Field(description="'IS.I.OR.210', 'IS.I.OR.205/.210' o '—'")
+    clausula: str = Field(description="'IS.I.OR.210' o '—'")
     justificacion: str
+    confianza: float | None = None
+    pagina: int | None = None
+    evidencia: str | None = Field(default=None, description="Cita literal que respalda el hallazgo")
+
+    @field_validator("clausula", mode="before")
+    @classmethod
+    def _un_solo_punto(cls, v: str | None) -> str:
+        """'IS.I.OR.205/.210' → 'IS.I.OR.205'; 'IS.I.OR.245(a)' → 'IS.I.OR.245'; nada válido → '—'."""
+        m = RE_CLAUSULA.search((v or "").replace(" ", ""))
+        return m.group(0) if m else "—"
 
 
 class InformeAuditoria(BaseModel):

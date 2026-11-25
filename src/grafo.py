@@ -140,3 +140,7 @@ if __name__ == "__main__":
     print(f"Requisitos: {len(final['requisitos'])} · Hallazgos: {len(final['hallazgos'])} · {resumen}")
     print(f"Cláusulas sin cubrir: {', '.join(final.get('clausulas_sin_cubrir', [])) or 'ninguna'}")
     print(f"Informe: {final['informe']['html']} · Entrega (CSV oficial): {final['informe']['entrega']}")
+    from src.informe import validar_csv
+
+    problemas = validar_csv(final["informe"]["entrega"])
+    print("Formato del CSV: OK" if not problemas else "Formato del CSV con problemas:\n  " + "\n  ".join(problemas))

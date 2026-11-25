@@ -3,7 +3,7 @@
 import csv
 
 from src.esquemas import Cita, Hallazgo, Requisito
-from src.informe import a_filas, escribir_csv
+from src.informe import a_filas, escribir_csv, validar_csv
 
 
 def _h(**kw):
@@ -30,12 +30,24 @@ def test_clausula_explicita_y_guion_sin_norma():
     h = _h(id="H-1", tipo="Trazabilidad incorrecta", clausula=None,
            citas=[Cita(clausula_id="SRS-SEC-C2L C2L-SEC-025", texto_literal="t", tipo="documento")])
     assert a_filas([h], REQ)[0].clausula == "—"
-    assert a_filas([_h(clausula="IS.I.OR.205/.210")], REQ)[0].clausula == "IS.I.OR.205/.210"
+    # Guía §4: un único punto, sin apartados
+    assert a_filas([_h(clausula="IS.I.OR.205/.210")], REQ)[0].clausula == "IS.I.OR.205"
+    assert a_filas([_h(clausula="IS.I.OR.245(a)")], REQ)[0].clausula == "IS.I.OR.245"
 
 
 def test_csv_con_cabecera_oficial(tmp_path):
     ruta = tmp_path / "respuestas.csv"
     escribir_csv(a_filas([_h()], REQ), ruta)
     filas = list(csv.DictReader(open(ruta, encoding="utf-8")))
-    assert list(filas[0]) == ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
+    assert list(filas[0])[:5] == ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
     assert filas[0]["tipo"] == "No cumple"
+    assert validar_csv(ruta) == []
+
+
+def test_validador_detecta_errores_de_formato(tmp_path):
+    ruta = tmp_path / "malo.csv"
+    ruta.write_text("documento,ubicacion,tipo,clausula,justificacion\n"
+                    "SRS-X,SEC-REQ-001,Defecto,210,j\nSRS-X,SEC-REQ-001,No cumple,IS.I.OR.210,j\n", encoding="utf-8")
+    problemas = validar_csv(ruta)
+    assert any("tipo" in p for p in problemas) and any("cláusula" in p for p in problemas)
+    assert any("repetida" in p for p in problemas)

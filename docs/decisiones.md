@@ -23,3 +23,4 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 tarde · Plazos, fechas, recuentos y P × I con reglas en código (src/agentes/reglas.py), nodo propio en el grafo · lo pide el enunciado y generaliza al corpus oculto.
 - 25/11 tarde · Las citas pueden ser de Part-IS, de STD-SEC-001 o del propio documento (TipoClausula estandar / documento) y se verifican en código · muchos defectos se prueban con el estándar o con otro registro.
 - 25/11 tarde · Puestos por niveles: 1 lectura de PDF y catálogo, 2 auditor y RAG, 3 reglas y registros, 4 evaluación y multimodal, 5 orquestación, trazabilidad, crítico, panel y pitch.
+- 25/11 tarde · Guía oficial: la cláusula del CSV se normaliza a un único punto IS.I.OR.2xx (o «—»); columnas extra confianza, pagina, evidencia al final; validar_csv antes de entregar · §4 y §11 de 01_Guia_Reto_Airbus.
