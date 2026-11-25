@@ -77,6 +77,19 @@ redacción de la propia Part-IS y se verifica con evidencias);
 - un requisito redactado como recomendación («se recomienda», «debería»): lo revisa el código.
 En "No verificable", `clausula` es el punto del tema del requisito y `cita_norma` un fragmento literal de ese punto.
 
+Señala como tipo "Trazabilidad incorrecta" el requisito cuya cláusula declarada (la de su cola «Tipo: … · \
+IS.I.OR.2xx · Verif.: …», que el lote indica como «cláusula declarada») NO corresponde a lo que exige: su obligación \
+pertenece claramente a otro punto de la Part-IS y no encaja razonablemente en el declarado. Compara el contenido del \
+requisito con el texto del punto declarado y con la guía de puntos de `clausula`. El apartado (y el punto que declara) \
+y la etiqueta «Tipo:» son pistas del tema, no prueba: un requisito puede estar en un apartado de otro tema y declarar \
+bien su punto. En "Trazabilidad incorrecta", `clausula` es el punto CORRECTO según el contenido (distinto del \
+declarado), `cita_literal` un fragmento del requisito que muestra su tema y `cita_norma` un fragmento literal del \
+punto correcto. NO es Trazabilidad incorrecta:
+- un contenido que encaja razonablemente en el punto declarado, aunque también encaje en otro o el apartado sea de \
+otro tema; si declara varios puntos, basta con que encaje en uno;
+- un requisito con otro defecto (No cumple, No verificable): señala solo ese, con sus reglas (No verificable lleva \
+la cláusula declarada).
+
 Reglas:
 - Un requisito más exigente que la norma o el estándar NO es defecto. Que un requisito no trate un tema tampoco: \
 juzga lo que dice, no lo que le falta.
@@ -113,6 +126,12 @@ de ser responsable de ella.
 No verificable: no fija objetivo, medida ni método con que comprobarlo.
 5. «EJ-SEC-053 (§6.9)»: «Los registros de auditoría se revisarán periódicamente por el responsable de seguridad.» → \
 sin defecto como No verificable: nombra un control concreto y un responsable, y se comprueba con evidencias.
+6. «EJ-SEC-061 (§6.4)», cláusula declarada IS.I.OR.260: «Las cuentas privilegiadas se revisarán cada seis meses y \
+se retirarán las que no estén justificadas.» → Trazabilidad incorrecta, IS.I.OR.210: es una medida de control de \
+accesos, no de mejora continua.
+7. «EJ-SEC-066 (§6.9)», apartado que declara IS.I.OR.240, cláusula declarada IS.I.OR.245: «Las actas de los cursos \
+de seguridad se conservarán durante seis años.» → sin defecto de trazabilidad: conservar registros es IS.I.OR.245, \
+aunque el apartado trate de personal.
 """
 
 PROMPT_COBERTURA = """Eres auditor de cumplimiento de seguridad de la información en aviación. Recibes TODOS los \
@@ -363,10 +382,19 @@ def _tipo_documento(codigo: str, documentos: dict[str, Documento]) -> str:
     return " · ".join(x for x in (d.titulo, f"nivel {d.nivel}", d.familia) if x)
 
 
-def _texto_requisito(r: Requisito) -> str:
+def _texto_requisito(r: Requisito, apartados: dict[str, str] | None = None) -> str:
+    """Línea del requisito en el lote. `apartados` ({sección: cláusula que declara el apartado}) añade la del apartado
+    como pista para Trazabilidad incorrecta; sin él (contradicciones) la línea queda como antes."""
     apartado = f" | apartado: {r.seccion}" if r.seccion else ""
+    if apartados and r.seccion in apartados:
+        apartado += f" (el apartado declara {apartados[r.seccion]})"
     declarada = f" | cláusula declarada: {r.clausula_declarada}" if r.clausula_declarada else ""
     return f"- «{_ubicacion(r)}»{apartado}{declarada}\n  {r.texto}"
+
+
+def _declaradas_apartados(rs: list[Requisito]) -> dict[str, str]:
+    """{sección: cláusula declarada} de las unidades de apartado sueltas ('§6.8') del documento."""
+    return {r.seccion: r.clausula_declarada for r in rs if _es_apartado(r) and r.seccion and r.clausula_declarada}
 
 
 # ---------------------------------------------------------------- DefectoLLM → Hallazgo
@@ -389,7 +417,7 @@ def _literal_en(cita: str, textos: list[str]) -> bool:
 
 def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], parametros: list[Parametro],
                 puntos: set[str], par: bool, estandar: list[Clausula] | None = None,
-                normas: list[Clausula] | None = None) -> Hallazgo | None:
+                normas: list[Clausula] | None = None, apartados: dict[str, str] | None = None) -> Hallazgo | None:
     citados = _requisitos_citados(d.ubicacion, candidatos)
     if par:
         citados = citados[:2]
@@ -406,7 +434,19 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
     clausula = m.group(0) if m and m.group(0) in puntos else None
     traza = [f"auditor: {d.tipo} propuesto por el LLM (confianza {d.confianza:.2f})"]
     primero = citados[0]
-    declarada = next((p for p in RE_PUNTO.findall(primero.clausula_declarada or "") if p in puntos), None)
+    declaradas = [p for p in RE_PUNTO.findall(primero.clausula_declarada or "") if p in puntos]
+    declarada = declaradas[0] if declaradas else None
+    if d.tipo == TipoHallazgo.TRAZABILIDAD.value:
+        # Solo hay defecto si el requisito declara un punto y el que propone el LLM por su contenido es otro.
+        # Si declara lo mismo que su apartado y lo propuesto no es de ese apartado, el LLM discute el tema de todo el
+        # apartado, no una cola mal puesta: el documento lo clasifica así de forma coherente.
+        del_apartado = set(RE_PUNTO.findall((apartados or {}).get(primero.seccion or "", "")))
+        coherente = bool(del_apartado) and set(declaradas) <= del_apartado and clausula not in del_apartado
+        if par or not declaradas or clausula is None or clausula in declaradas or coherente:
+            log.info("auditor: trazabilidad descartada en %s: declara %s (apartado %s), propone %s", d.ubicacion,
+                     primero.clausula_declarada, " / ".join(sorted(del_apartado)) or "—", d.clausula)
+            return None
+        traza.append(f"auditor: declara {' / '.join(declaradas)}; por su contenido corresponde {clausula}")
     if d.tipo == TipoHallazgo.NO_VERIFICABLE.value and declarada and declarada != clausula:
         # No verificable no discute el tema del requisito (eso sería Trazabilidad incorrecta): va con la cláusula que
         # el propio requisito declara.
@@ -446,9 +486,15 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
 
 
 def un_defecto_por_requisito(hallazgos: list[Hallazgo]) -> list[Hallazgo]:
-    """Si dos hallazgos comparten requisito (p. ej. 'A' suelto y el par 'A ↔ B'), queda uno: el de más confianza
-    y, a igualdad, el par. Un mismo defecto en dos filas cuenta como falso positivo. Conserva el orden original."""
-    orden = sorted(enumerate(hallazgos), key=lambda x: (-x[1].confianza, -len(x[1].requisito_ids), x[0]))
+    """Si dos hallazgos comparten requisito (p. ej. 'A' suelto y el par 'A ↔ B'), queda uno. Trazabilidad incorrecta
+    cede ante cualquier otro defecto del requisito (el de contenido es el que importa y su cláusula ya es la del
+    contenido); entre los demás, el de más confianza y, a igualdad, el par. Un mismo defecto en dos filas cuenta como
+    falso positivo. Conserva el orden original."""
+    def prioridad(x: tuple[int, Hallazgo]):
+        n, h = x
+        return h.tipo == TipoHallazgo.TRAZABILIDAD, -h.confianza, -len(h.requisito_ids), n
+
+    orden = sorted(enumerate(hallazgos), key=prioridad)
     usados: set[tuple[str | None, str]] = set()
     elegidos = []
     for n, h in orden:
@@ -581,8 +627,10 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
     prosa = _prosa_por_doc(requisitos)
     for doc, lotes in _lotes(requisitos).items():
         tipo = _tipo_documento(doc, docs)
+        apartados = _declaradas_apartados(prosa[doc])
         for lote in lotes:
-            usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo, requisitos="\n".join(map(_texto_requisito, lote)))
+            usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo,
+                                         requisitos="\n".join(_texto_requisito(r, apartados) for r in lote))
             tareas.append((doc, lote, mensajes(sistema, usuario), "lote"))
         todos = [r for lote in lotes for r in lote]
         if len(todos) >= 2:
@@ -601,8 +649,8 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
         if clase == "cobertura":
             nuevos = [_a_hallazgo_cobertura(f, doc, candidatos, puntos) for f in resp.faltantes]
         else:
-            nuevos = [_a_hallazgo(d, doc, candidatos, parametros, puntos, clase == "pares", estandar, normas)
-                      for d in resp.defectos]
+            nuevos = [_a_hallazgo(d, doc, candidatos, parametros, puntos, clase == "pares", estandar, normas,
+                                  _declaradas_apartados(prosa[doc])) for d in resp.defectos]
         for h in nuevos:
             if h is None:
                 continue
