@@ -166,6 +166,25 @@ class Pdf:
     avisos: list[str] = field(default_factory=list)  # p. ej. páginas transcritas con el plan B de visión
 
 
+class PdfIlegible(Exception):
+    """Un PDF que no se puede leer (dañado, cifrado, sin páginas, no es un PDF): no se audita, el resto sigue."""
+
+
+def motivo_error(e: BaseException, ruta: str | Path | None = None) -> str:
+    """Motivo corto de un error, apto para avisos: sin rutas internas ni secretos."""
+    if isinstance(e, PdfIlegible):
+        return str(e)
+    t = str(e)
+    if ruta is not None:
+        r = Path(ruta)
+        for x in sorted({str(r), str(r.resolve()), str(r.parent), str(r.resolve().parent), r.name}, key=len, reverse=True):
+            if x and x != ".":
+                t = t.replace(x, "")
+    t = re.sub(r"(?:[A-Za-z]:[\\/]|(?<![\w.])/)[^\s'\"]*", "", t)  # cualquier otra ruta absoluta
+    t = _sin_secretos(t).strip(" :;,.'\"()")
+    return f"{type(e).__name__}: {t}" if t else type(e).__name__
+
+
 def limpiar(texto: str | None) -> str:
     """Une líneas y espacios: 'ISMS-POL-\\nNIMBUS' → 'ISMS-POL-NIMBUS'; 'a \\n b' → 'a b'."""
     if not texto:
@@ -251,6 +270,13 @@ def _con_bordes(page) -> bool:
         return bool(page.get_drawings())
 
 
+def _con_bordes_seguro(page) -> bool:
+    try:
+        return _con_bordes(page)
+    except Exception:  # noqa: BLE001 - sin dibujos legibles: se prueba como si no tuviera bordes
+        return False
+
+
 def _rejilla(t) -> tuple[list[float], list[float]]:
     """Límites de columna (x0 de cada una y x1 final) de una tabla de PyMuPDF."""
     fila = max(t.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -320,7 +346,18 @@ def _filas_sin_bordes(t, idx: IndicePagina, ef: bool) -> tuple[list[list[str]], 
     return filas, (x0t, ys[0][0], x1t, ys[-1][1])
 
 
-def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool) -> list[Tabla]:
+def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool,
+                   avisos: list[str] | None = None) -> list[Tabla]:
+    """Tablas de una página. Si `find_tables` falla en ella, se pierden las tablas de esa página (con aviso)."""
+    try:
+        return _tablas_pagina_(page, num, idx, ef, sin_bordes)
+    except Exception as e:  # noqa: BLE001
+        if avisos is not None:
+            avisos.append(f"página {num}: tablas no legibles ({motivo_error(e)}); se pierden las de esa página")
+        return []
+
+
+def _tablas_pagina_(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool) -> list[Tabla]:
     out = []
     for t in page.find_tables().tables:
         if sin_bordes:
@@ -333,7 +370,8 @@ def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool
     return out
 
 
-def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str], ef: bool) -> list[Tabla]:
+def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str], ef: bool,
+                      avisos: list[str] | None = None) -> list[Tabla]:
     """Tablas de todas las páginas con texto.
 
     Primero con la estrategia de líneas (rápida), solo en páginas con trazos dibujados. Si en todo el documento no
@@ -347,12 +385,12 @@ def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str]
         pymupdf._layout_enabled = layout  # interruptor de pymupdf.layout (el público está en pymupdf4llm)
         try:
             return [t for i, page in enumerate(doc, start=1) if i in paginas and indices[i - 1] is not None
-                    for t in _tablas_pagina(page, i, indices[i - 1], ef, sin_bordes=layout)]
+                    for t in _tablas_pagina(page, i, indices[i - 1], ef, sin_bordes=layout, avisos=avisos)]
         finally:
             if anterior is not None:
                 pymupdf._layout_enabled = anterior
 
-    tablas = pasada(False, {i for i, page in enumerate(doc, start=1) if _con_bordes(page)})
+    tablas = pasada(False, {i for i, page in enumerate(doc, start=1) if _con_bordes_seguro(page)})
     con_pie = {i for i, t in enumerate(textos, start=1) if RE_PIE_TABLA.search(t)}
     if not tablas and con_pie:
         tablas = pasada(True, con_pie | {i + 1 for i in con_pie})
@@ -441,29 +479,67 @@ def _leer_cache(ruta: str, mtime: float, con_ocr: bool = True) -> Pdf:
 
     if con_ocr and es_escaneado(ruta) and (resultado := ocr(ruta)) is not None:
         return pdf_desde_ocr(resultado, Path(ruta))
-    doc = pymupdf.open(ruta)
-    indices: list[IndicePagina | None] = [IndicePagina(page) for page in doc]
-    textos = [i.texto() for i in indices]
-    con_texto = [len(t.strip()) >= MIN_CARACTERES_TEXTO or not page.get_images() for t, page in zip(textos, doc)]
+    doc = abrir_pdf(ruta)
+    avisos: list[str] = []
+    indices: list[IndicePagina | None] = [_indice_pagina(page, i, avisos) for i, page in enumerate(doc, start=1)]
+    textos = [i.texto() if i else "" for i in indices]
+    con_texto = [i is not None and (len(t.strip()) >= MIN_CARACTERES_TEXTO or not _imagenes(page))
+                 for i, t, page in zip(indices, textos, doc)]
     indices = [i if c else None for i, c in zip(indices, con_texto)]
-    escaneado = doc.page_count > 0 and con_texto.count(False) * 2 >= doc.page_count
+    escaneado = con_texto.count(False) * 2 >= doc.page_count and any(_imagenes(page) for page in doc)
     ef = espacio_al_final(textos)
-    tablas = [] if escaneado else _tablas_documento(doc, indices, textos, ef)
+    tablas = [] if escaneado else _tablas_documento(doc, indices, textos, ef, avisos)
     lineas: list[Linea] = []
     alto = doc[0].rect.height if doc.page_count else 842.0
     if not escaneado:
         for i, idx in enumerate(indices, start=1):
             if idx is not None:
-                lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
+                try:
+                    lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
+                except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
+                    avisos.append(f"página {i}: texto no legible ({motivo_error(e)}); se pierde esa página")
         cuerpo = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
         margenes = {l.texto for l in lineas} - {l.texto for l in cuerpo}
         lineas = cuerpo
     else:
         margenes = set()
     pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado,
-              lineas=lineas, alto=alto, margenes=margenes)
+              lineas=lineas, alto=alto, margenes=margenes, avisos=avisos)
     doc.close()
     return pdf
+
+
+def abrir_pdf(ruta: str | Path):
+    """Abre un PDF o lanza `PdfIlegible` con un motivo claro: no es un PDF o está dañado, cifrado, sin páginas."""
+    import pymupdf
+
+    try:
+        doc = pymupdf.open(ruta, filetype="pdf")
+    except Exception as e:  # noqa: BLE001
+        raise PdfIlegible(f"no es un PDF válido o está dañado: {motivo_error(e, ruta)}") from None
+    if doc.needs_pass and not doc.authenticate(""):
+        doc.close()
+        raise PdfIlegible("PDF cifrado con contraseña")
+    if doc.page_count == 0:
+        doc.close()
+        raise PdfIlegible("PDF sin páginas")
+    return doc
+
+
+def _imagenes(page) -> bool:
+    try:
+        return bool(page.get_images())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _indice_pagina(page, num: int, avisos: list[str]) -> IndicePagina | None:
+    """Índice de caracteres de una página; si la página está dañada se pierde ella sola (con aviso)."""
+    try:
+        return IndicePagina(page)
+    except Exception as e:  # noqa: BLE001
+        avisos.append(f"página {num}: texto no legible ({motivo_error(e)}); se pierde esa página")
+        return None
 
 
 def leer(ruta: str | Path) -> Pdf:
@@ -571,16 +647,25 @@ def es_escaneado(ruta: str | Path) -> bool:
 def _es_escaneado(ruta: str, mtime: float, tam: int) -> bool:
     import pymupdf
 
-    with PYMUPDF, pymupdf.open(ruta) as doc:
-        n, vacias, llenas = doc.page_count, 0, 0
-        for page in doc:  # una página sin imágenes no es escaneada: no hace falta leer su texto
-            if page.get_images() and len(page.get_text("text").strip()) < MIN_CARACTERES_TEXTO:
-                vacias += 1
-            else:
-                llenas += 1
-            if vacias * 2 >= n or llenas * 2 > n:  # ya se sabe la respuesta
-                break
-        return n > 0 and vacias * 2 >= n
+    try:
+        with PYMUPDF, pymupdf.open(ruta, filetype="pdf") as doc:
+            return _contar_escaneado(doc)
+    except Exception:  # noqa: BLE001 - un PDF dañado no es «escaneado»: lo dirá `leer`
+        return False
+
+
+def _contar_escaneado(doc) -> bool:
+    if doc.needs_pass:
+        return False
+    n, vacias, llenas = doc.page_count, 0, 0
+    for page in doc:  # una página sin imágenes no es escaneada: no hace falta leer su texto
+        if page.get_images() and len(page.get_text("text").strip()) < MIN_CARACTERES_TEXTO:
+            vacias += 1
+        else:
+            llenas += 1
+        if vacias * 2 >= n or llenas * 2 > n:  # ya se sabe la respuesta
+            break
+    return n > 0 and vacias * 2 >= n
 
 
 def _analizar(datos: bytes) -> dict:
@@ -934,9 +1019,9 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
       salen de `boundingRegions` (en pulgadas en los PDF → × 72).
     """
     contenido = res.get("content", "")
-    paginas = res.get("pages", [])
+    paginas = [p for p in res.get("pages", []) if isinstance(p, dict) and isinstance(p.get("pageNumber"), int)]
     factor = {p["pageNumber"]: (72.0 if p.get("unit", "inch") == "inch" else 1.0) for p in paginas}
-    alto = paginas[0]["height"] * factor[paginas[0]["pageNumber"]] if paginas else 842.0
+    alto = (paginas[0].get("height") or 11.0) * factor[paginas[0]["pageNumber"]] if paginas else 842.0
     roles = sorted((s["offset"], s["offset"] + s["length"], p.get("role"))
                    for p in res.get("paragraphs", []) if p.get("role") for s in p.get("spans", []))
 
@@ -945,47 +1030,71 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
 
     tablas: list[Tabla] = []
     exclusiones: dict[int, list[tuple]] = {}
+    avisos = list(res.get("_avisos", []))
     for t in res.get("tables", []):
-        regiones = t.get("boundingRegions") or []
-        if not regiones:
+        try:
+            tabla = _tabla_ocr(t, contenido, factor, exclusiones)
+        except Exception as e:  # noqa: BLE001 - se pierde esa tabla, no el documento
+            avisos.append(f"una tabla del OCR no se puede leer ({motivo_error(e)})")
             continue
-        for reg in regiones:
-            n = reg["pageNumber"]
-            exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
-        html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
-        filas = next(iter(tablas_html(html)), None)
-        if filas is None:  # sin HTML: rejilla desde las celdas
-            n_f, n_c = t.get("rowCount", 0), t.get("columnCount", 0)
-            filas = [["" for _ in range(n_c)] for _ in range(n_f)]
-            for c in t.get("cells", []):
-                filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
-        filas = [f for f in filas if any(f)]
-        if filas:
-            n = regiones[0]["pageNumber"]
-            tablas.append(Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas))
+        if tabla:
+            tablas.append(tabla)
     textos, lineas, de_margen = [], [], set()
     for p in paginas:
-        n, f = p["pageNumber"], factor[p["pageNumber"]]
-        textos.append("\n".join(l["content"] for l in p.get("lines", [])))
-        for l in p.get("lines", []):
-            off = l["spans"][0]["offset"] if l.get("spans") else -1
-            r = rol(off)
-            caja = _caja(l["polygon"], f)
-            if r in ROLES_MARGEN:
-                de_margen.add(l["content"].strip())
-                continue
-            if _dentro(caja, exclusiones.get(n, [])):
-                continue
-            texto = l["content"].strip()
-            titulo = r in ROLES_TITULO or bool(RE_APARTADO.match(texto) and len(texto) < 90 and not texto.endswith("."))
-            lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
-                                tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
+        try:
+            texto, de_la_pagina = "\n".join(l["content"] for l in p.get("lines", [])), \
+                _lineas_ocr(p, factor, rol, exclusiones, de_margen)
+        except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
+            avisos.append(f"página {p['pageNumber']}: OCR no legible ({motivo_error(e)}); se pierde esa página")
+            textos.append("")
+            continue
+        textos.append(texto)
+        lineas.extend(de_la_pagina)
     lineas.sort(key=lambda l: (l.pagina, round(l.y0), l.x0))
     cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas))
     return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
                escaneado=True, lineas=cuerpo, alto=alto,
-               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True,
-               avisos=list(res.get("_avisos", [])))
+               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
+
+
+def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabla | None:
+    regiones = t.get("boundingRegions") or []
+    if not regiones:
+        return None
+    for reg in regiones:
+        n = reg["pageNumber"]
+        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
+    html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
+    filas = next(iter(tablas_html(html)), None)
+    if filas is None:  # sin HTML: rejilla desde las celdas
+        n_f, n_c = t.get("rowCount", 0), t.get("columnCount", 0)
+        filas = [["" for _ in range(n_c)] for _ in range(n_f)]
+        for c in t.get("cells", []):
+            filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
+    filas = [f for f in filas if any(f)]
+    if not filas:
+        return None
+    n = regiones[0]["pageNumber"]
+    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas)
+
+
+def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set) -> list[Linea]:
+    lineas = []
+    n, f = p["pageNumber"], factor.get(p["pageNumber"], 72.0)
+    for l in p.get("lines", []):
+        off = l["spans"][0]["offset"] if l.get("spans") else -1
+        r = rol(off)
+        caja = _caja(l["polygon"], f)
+        if r in ROLES_MARGEN:
+            de_margen.add(l["content"].strip())
+            continue
+        if _dentro(caja, exclusiones.get(n, [])):
+            continue
+        texto = l["content"].strip()
+        titulo = r in ROLES_TITULO or bool(RE_APARTADO.match(texto) and len(texto) < 90 and not texto.endswith("."))
+        lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
+                            tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
+    return lineas
 
 
 def rutas_pdf(rutas: list[str] | str | Path | None) -> list[Path]:
@@ -1214,9 +1323,9 @@ def _documentos(rutas) -> list[Documento]:
     precalcular(texto)
     for r in texto:
         with PYMUPDF:
-            extraer_pdf(r)
+            extraer_o_aviso(r)  # un PDF ilegible se salta aquí y se avisa en `avisos()`
     ocr_en_curso.join()
-    docs = [documento(r) for r in pdfs]
+    docs = [ext.documento.model_copy() for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
     marcar_vigentes(docs, lista_maestra(docs))
     return docs
 
@@ -1241,7 +1350,12 @@ def lista_maestra(docs: list[Documento]) -> dict[str, list[dict]]:
     for d in docs:
         if d.nivel != "lista_maestra" or not d.ruta:
             continue
-        for r in requisitos_documento(d.ruta, d):
+        try:
+            reqs = requisitos_documento(d.ruta, d)
+        except Exception as e:  # noqa: BLE001 - sin esa lista, la vigencia queda sin decidir
+            _log.warning("Lista maestra %s no legible: %s", d.codigo, motivo_error(e, d.ruta))
+            continue
+        for r in reqs:
             if not r.columnas:
                 continue
             col = {_sin_tildes(k): v for k, v in r.columnas.items()}
@@ -1900,13 +2014,16 @@ CLAUSULA_POR_TEMA = [
     ("autoridad competente", "IS.I.OR.230"), ("hallazgo", "IS.I.OR.225"),
     ("proveedor", "IS.I.OR.235"), ("subcontrat", "IS.I.OR.235"), ("contratad", "IS.I.OR.235"),
     ("incidente", "IS.I.OR.220"), ("respuesta", "IS.I.OR.220"), ("recuperaci", "IS.I.OR.220"),
+    # Restaurar y corregir un fallo es recuperación (IS.I.OR.220 «detección, respuesta y recuperación»); tener la
+    # copia (frecuencia, antigüedad, fuera de línea) es una medida técnica (IS.I.OR.210, más abajo con «copia»).
+    ("restauraci", "IS.I.OR.220"), ("fallid", "IS.I.OR.220"),
     ("formaci", "IS.I.OR.240"), ("competencia", "IS.I.OR.240"), ("personal", "IS.I.OR.240"),
     ("conservaci", "IS.I.OR.245"), ("retenci", "IS.I.OR.245"), ("registro", "IS.I.OR.245"),
     ("sincronizaci", "IS.I.OR.245"),
     # Medidas técnicas: son tratamiento del riesgo (IS.I.OR.210).
     ("acceso", "IS.I.OR.210"), ("revoca", "IS.I.OR.210"), ("contrase", "IS.I.OR.210"), ("sesi[oó]n", "IS.I.OR.210"), ("cuenta", "IS.I.OR.210"),
     ("cifrado", "IS.I.OR.210"), ("clave", "IS.I.OR.210"), ("cript", "IS.I.OR.210"), ("vulnerab", "IS.I.OR.210"),
-    ("parche", "IS.I.OR.210"), ("copia", "IS.I.OR.210"), ("restauraci", "IS.I.OR.210"), ("excepci", "IS.I.OR.210"),
+    ("parche", "IS.I.OR.210"), ("copia", "IS.I.OR.210"), ("excepci", "IS.I.OR.210"),
     ("manual", "IS.I.OR.250"), ("cambio", "IS.I.OR.255"),
     ("auditor", "IS.I.OR.260"), ("revisi[oó]n por la direcci", "IS.I.OR.260"), ("correctiva", "IS.I.OR.260"),
     ("evaluaci[oó]n de riesgos", "IS.I.OR.205"), ("nivel", "IS.I.OR.205"), ("riesgo", "IS.I.OR.210"),
@@ -1930,15 +2047,31 @@ def _comparacion(contexto: str) -> str:
 def _clausula_tema(citas: list[str], *textos: str) -> str | None:
     """Punto de Part-IS de un parámetro: el que citen su celda de valor o su columna «Origen» (`citas`); si no, por
     tema, mirando los textos en orden (nombre del parámetro, título del apartado): manda el primero reconocible."""
-    for texto in citas:
+    return clausula_parametro([("", c) for c in citas], [("", t) for t in textos])[0]
+
+
+def clausula_parametro(citas: list[tuple[str, str]], temas: list[tuple[str, str]]) -> tuple[str | None, str]:
+    """(cláusula, de dónde sale). `citas` y `temas` son pares (origen, texto) ordenados del más cercano al más
+    lejano: primero la cláusula que **cite** cualquiera de las citas (celda del valor, columna «Origen», título del
+    subapartado y luego del apartado padre); si ninguna cita una, el primer **tema** reconocible (nombre del
+    parámetro o frase, títulos de los apartados, texto del apartado)."""
+    for origen, texto in citas:
         if m := RE_CLAUSULA_DECL.search(texto or ""):
-            return m.group(0).split("/")[0].strip()
-    for texto in textos:
+            return m.group(0).split("/")[0].strip(), f"cita en {origen}" if origen else "cita"
+    for origen, texto in temas:
         t = _sin_tildes(texto or "")
         for patron, clausula in CLAUSULA_POR_TEMA:
             if re.search(_sin_tildes(patron), t):
-                return clausula
-    return None
+                return clausula, f"tema «{patron}» en {origen}" if origen else f"tema «{patron}»"
+    return None, "sin cláusula"
+
+
+def _cadena_apartados(num: str | None) -> list[str]:
+    """'10.4.2' → ['10.4.2', '10.4', '10']: del subapartado más cercano al apartado padre."""
+    if not num:
+        return []
+    partes = num.split(".")
+    return [".".join(partes[:i]) for i in range(len(partes), 0, -1)]
 
 
 def valores(texto: str, nombre: str = "") -> list[tuple[str, float, str, str]]:
@@ -1984,23 +2117,34 @@ def estandar_vigente(docs: list[Documento]) -> Documento | None:
 
 def parametros_documento(doc: Documento) -> list[Parametro]:
     """Un `Parametro` por cada valor numérico de las tablas y de la prosa del estándar."""
+    return [p for p, _ in parametros_con_origen(doc)]
+
+
+def parametros_con_origen(doc: Documento) -> list[tuple[Parametro, str]]:
+    """Como `parametros_documento`, con de dónde sale la cláusula de cada uno (para revisarlas)."""
     fuente_base = f"{doc.codigo} v{doc.version}" if doc.version else doc.codigo
-    out: list[Parametro] = []
+    out: list[tuple[Parametro, str]] = []
     vistos: dict[str, int] = {}
+    reqs = requisitos_documento(doc.ruta, doc)
+    cuerpos = {r.id[1:]: r.texto for r in reqs if r.id.startswith("§")}
+    lineas = {r.id[1:]: r.seccion or r.id for r in reqs if r.id.startswith("§")}  # '10.4 Copias de seguridad…'
 
     def anadir(clave: str, valor: float, unidad: str, comp: str, texto: str, seccion: str | None,
-               citas: list[str], *temas: str):
+               propias: list[tuple[str, str]], tema: tuple[str, str]):
         if not clave:
             return
         n = vistos.get(clave, 0)
         vistos[clave] = n + 1
         clave = clave if n == 0 else f"{clave}_{n + 1}"
-        out.append(Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
-                             fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base,
-                             clausula=_clausula_tema(citas, *temas)))
+        cadena = _cadena_apartados(seccion)
+        titulos = [(f"el título de §{a}", lineas[a]) for a in cadena if a in lineas]
+        clausula, origen = clausula_parametro(
+            propias + titulos,
+            [tema, *titulos, *[(f"el texto de §{a}", cuerpos[a]) for a in cadena[:1] if a in cuerpos]])
+        out.append((Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
+                              fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base, clausula=clausula),
+                    origen))
 
-    reqs = requisitos_documento(doc.ruta, doc)
-    titulos = {r.id[1:]: r.texto for r in reqs if r.id.startswith("§")}  # § requisitos: seccion es el título
     for r in reqs:
         if r.columnas:  # fila de una tabla del estándar
             cab = list(r.columnas)
@@ -2008,17 +2152,17 @@ def parametros_documento(doc: Documento) -> list[Parametro]:
             for h in cab[1:]:
                 nombre = etiqueta if _sin_tildes(h) in CABECERA_VALOR else f"{h} {etiqueta}"
                 origen = [v for k, v in r.columnas.items() if _sin_tildes(k) in ("origen", "fuente", "referencia")]
+                propias = [(f"la columna «{h}»", r.columnas[h]), *[("la columna «Origen»", o) for o in origen]]
                 for et, valor, unidad, comp in valores(r.columnas[h], nombre):
                     anadir("_".join(x for x in (_slug(nombre), et) if x), valor, unidad, comp,
-                           f"{etiqueta}: {r.columnas[h]}", r.seccion, [r.columnas[h], *origen], nombre,
-                           titulos.get(r.seccion, ""))
+                           f"{etiqueta}: {r.columnas[h]}", r.seccion, propias, ("el nombre del parámetro", nombre))
         elif r.id.startswith("§"):  # prosa: frases con un valor y una cota («máximo», «al menos»…)
             for frase in re.split(r"(?<=[.;])\s+", r.texto):
                 if not re.search(r"m[aá]xim|m[ií]nim|al menos|como mucho|no (?:puede|podr[aá]) superar", frase, re.I):
                     continue
                 for et, valor, unidad, comp in valores(frase, frase):
-                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.id[1:], [frase], frase,
-                           titulos.get(r.id[1:], ""))
+                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.id[1:], [("la frase", frase)],
+                           ("la frase", frase))
     return out
 
 
@@ -2027,14 +2171,26 @@ def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     if demo:
         return cargar_fixture("parametros_ejemplo", Parametro)
     doc = estandar_vigente(_documentos(rutas))
-    return parametros_documento(doc) if doc else []
+    if not doc:
+        return []
+    try:
+        return parametros_documento(doc)
+    except Exception as e:  # noqa: BLE001 - las reglas siguen, sin los parámetros
+        _log.warning("Parámetros de %s no legibles: %s", doc.codigo, motivo_error(e, doc.ruta))
+        return []
 
 
 def clausulas_estandar(rutas: list[str] | str | Path | None) -> list:
     """Una `Clausula` (tipo estandar) por apartado del estándar vigente, con el texto de sus tablas (para el índice
     del puesto 2)."""
     doc = estandar_vigente(_documentos(rutas))
-    return clausulas_documento(doc) if doc else []
+    if not doc:
+        return []
+    try:
+        return clausulas_documento(doc)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("Apartados de %s no legibles: %s", doc.codigo, motivo_error(e, doc.ruta))
+        return []
 
 
 def clausulas_documento(doc: Documento) -> list:
@@ -2117,10 +2273,21 @@ def _calcular(ruta: Path) -> tuple[Extraccion, bool]:
     reextraiga cuando haya OCR."""
     pdf = leer(ruta)
     doc, avisos = _documento_de(pdf, ruta)
-    recorrido = recorrer(pdf)
-    apartados, _, pies = recorrido
-    reqs = _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies) + _figuras_requisitos(doc, pies)
-    return Extraccion(doc, reqs, _figuras_de(pdf, doc, pies), avisos), not (pdf.escaneado and not pdf.ocr)
+    nombre = doc.codigo or ruta.name
+
+    def etapa(que: str, fn, *args, vacio=None):
+        try:
+            return fn(*args)
+        except Exception as e:  # noqa: BLE001 - se pierde esa parte, no el documento
+            avisos.append(f"{nombre}: fallo al extraer {que} ({motivo_error(e, ruta)}); el resto del documento sigue")
+            return [] if vacio is None else vacio
+
+    apartados, bloques, pies = etapa("la estructura de apartados", recorrer, pdf, vacio=([], [], []))
+    reqs = (etapa("la prosa", _prosa, pdf, doc, (apartados, bloques, pies))
+            + etapa("las tablas", _tablas, pdf, doc, apartados, pies)
+            + etapa("las figuras", _figuras_requisitos, doc, pies))
+    figuras = etapa("el recorte de las figuras", _figuras_de, pdf, doc, pies)
+    return Extraccion(doc, reqs, figuras, avisos), not (pdf.escaneado and not pdf.ocr)
 
 
 def _guardar_cache(f: Path, ext: Extraccion) -> None:
@@ -2154,25 +2321,46 @@ def _cargar_cache(f: Path, ruta: Path) -> Extraccion | None:
 
 
 _memoria: dict[tuple[str, str, bool], Extraccion] = {}
+_ilegibles: dict[tuple[str, str, bool], str] = {}  # PDF que no se pudieron leer en este proceso → motivo
 
 
 def extraer_pdf(ruta: str | Path) -> Extraccion:
     """Extracción de un PDF con caché en disco por **hash del contenido** (`cache/extraccion/<sha256>-<versión>.json`):
     si el PDF no ha cambiado (ni el código del extractor), no se vuelve a leer."""
     ruta = Path(ruta)
-    sha = _sha(ruta)
+    try:
+        sha = _sha(ruta)
+    except OSError as e:
+        raise PdfIlegible(f"no se puede abrir el archivo: {motivo_error(e, ruta)}") from None
     clave = (sha, str(ruta.resolve()), OCR_ACTIVO)
     if clave in _memoria:
         return _memoria[clave]
+    if clave in _ilegibles:
+        raise PdfIlegible(_ilegibles[clave])
     f = _cache_extraccion(sha)
     ext = _cargar_cache(f, ruta) if CACHE_ACTIVA and f.exists() else None
     if ext is None:
-        ext, cacheable = _calcular(ruta)
+        try:
+            ext, cacheable = _calcular(ruta)
+        except Exception as e:  # noqa: BLE001 - dañado, cifrado, sin páginas, no es un PDF…
+            _ilegibles[clave] = motivo_error(e, ruta)
+            raise PdfIlegible(_ilegibles[clave]) from None
         if CACHE_ACTIVA and cacheable:
-            f.parent.mkdir(parents=True, exist_ok=True)
-            _guardar_cache(f, ext)
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                _guardar_cache(f, ext)
+            except OSError as e:  # sin caché se sigue igual
+                _log.warning("No se pudo guardar la caché de %s: %s", ruta.name, motivo_error(e, ruta))
     _memoria[clave] = ext
     return ext
+
+
+def extraer_o_aviso(ruta: Path) -> tuple[Extraccion | None, str | None]:
+    """(extracción, None) o (None, aviso «<archivo>: no se puede leer (<motivo>), no se audita»). Nunca lanza."""
+    try:
+        return extraer_pdf(ruta), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{Path(ruta).name}: no se puede leer ({motivo_error(e, ruta)}), no se audita"
 
 
 def _trabajador(ruta: str) -> str:
@@ -2226,11 +2414,48 @@ def avisos(rutas: list[str] | str | None) -> list[str]:
     """Avisos de la extracción de cada PDF (de la caché). Nunca falla: un PDF ilegible no da avisos aquí (su error
     sale al extraerlo)."""
     out: list[str] = []
+    legibles: list[Documento] = []
+    ilegibles: list[Path] = []
     for p in rutas_pdf(rutas):
-        try:
-            out.extend(extraer_pdf(p).avisos)
-        except Exception as e:  # noqa: BLE001 - los avisos son informativos
-            _log.debug("Sin avisos de %s: %s", p.name, e)
+        ext, aviso = extraer_o_aviso(p)
+        if ext is None:
+            out.append(aviso)
+            ilegibles.append(p)
+        else:
+            out.extend(ext.avisos)
+            legibles.append(ext.documento)
+    return out + avisos_de_referencia(legibles, ilegibles)
+
+
+def avisos_de_referencia(legibles: list[Documento], ilegibles: list[Path]) -> list[str]:
+    """Si algún PDF no se puede leer y entre los legibles falta el estándar corporativo o la lista maestra, se dice
+    claro: sin ellos las reglas pierden los parámetros y la vigencia. Para señalar cuál puede ser, se usa el código del
+    nombre del archivo y, si la lista maestra es legible, su título allí."""
+    if not ilegibles:
+        return []
+    titulos: dict[str, str] = {}
+    try:
+        titulos = {c: f[0].get("titulo", "") for c, f in lista_maestra(legibles).items() if f}
+    except Exception:  # noqa: BLE001
+        pass
+
+    def candidatos(nivel: str) -> str:
+        nombres = []
+        for p in ilegibles:
+            codigo = _codigo_fichero(p)
+            titulo = titulos.get(codigo or "", "")
+            if titulo and _nivel("", titulo) not in ("otro", nivel):
+                continue  # la lista maestra dice que es otra cosa
+            nombres.append(f"{codigo} ({titulo})" if titulo else (codigo or p.name))
+        return ", ".join(nombres)
+
+    out = []
+    if not any(d.nivel == "estandar" for d in legibles) and (c := candidatos("estandar")):
+        out.append(f"ESTÁNDAR CORPORATIVO NO LEGIBLE: ningún estándar (p. ej. STD-SEC-001) se ha podido leer; puede ser "
+                   f"{c}. Las reglas se quedan sin sus parámetros (plazos y valores); la ejecución sigue.")
+    if not any(d.nivel == "lista_maestra" for d in legibles) and (c := candidatos("lista_maestra")):
+        out.append(f"LISTA MAESTRA NO LEGIBLE: ninguna lista de documentos (p. ej. LISTA-DOC) se ha podido leer; puede "
+                   f"ser {c}. La vigencia de los documentos queda sin decidir; la ejecución sigue.")
     return out
 
 
@@ -2291,7 +2516,7 @@ def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
                                             encoding="utf-8")
     n = {k: len(v) for k, v in salidas.items()}
     n["figuras"] = len(exportar_figuras(docs, carpeta / "figuras"))
-    avs = [a for d in docs for a in extraer_pdf(d.ruta).avisos]
+    avs = avisos(rutas)
     (carpeta / "avisos.json").write_text(json.dumps(avs, ensure_ascii=False, indent=1), encoding="utf-8")
     n["avisos"] = len(avs)
     return n

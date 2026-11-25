@@ -28,6 +28,7 @@ def _sin_servicios(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, "_ocr_fallos", {})
     ex._leer_cache.cache_clear()
     ex._memoria.clear()
+    ex._ilegibles.clear()
 
 
 # ---------------------------------------------------------------- Utilidades para fabricar PDF
@@ -939,6 +940,222 @@ def test_quitar_cabeceras_y_pies():
               L(2, 20, "DOC-1 v1 — copia"), L(2, 400, "más cuerpo"), L(2, 830, "Página 2 de 2"), L(2, 20, "Nota única")]
     assert [x.texto for x in ex.quitar_cabeceras_y_pies(lineas, 842, 2)] == ["cuerpo", "más cuerpo", "Nota única"]
 
+
+# ---------------------------------------------------------------- Robustez: un PDF dañado no tumba la extracción
+
+
+_PROSA: list[bytes] = []
+
+
+def prosa_copia(ruta: Path) -> Path:
+    """`pdf_prosa` fabricado una sola vez (componer el HTML cuesta ~0,7 s) y copiado a `ruta`."""
+    if not _PROSA:
+        import tempfile
+
+        _PROSA.append(pdf_prosa(Path(tempfile.mkdtemp()) / "prosa.pdf").read_bytes())
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_bytes(_PROSA[0])
+    return ruta
+
+
+def _danado(ruta: Path, caso: str, bueno: Path | None = None) -> Path:
+    """Fabrica un PDF dañado de cada tipo."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    if caso == "no_es_pdf":
+        ruta.write_text("Esto no es un PDF: es el enunciado en texto plano.", encoding="utf-8")
+    elif caso == "corrupto":
+        ruta.write_bytes(b"%PDF-1.7\n" + bytes(range(256)) * 40)
+    elif caso == "truncado":
+        datos = bueno.read_bytes()
+        ruta.write_bytes(datos[: len(datos) // 3])
+    elif caso == "cifrado":
+        doc = pymupdf.open(bueno)
+        doc.save(ruta, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secreta", owner_pw="otra")
+    elif caso == "sin_paginas":
+        ruta.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+                         b"2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+    elif caso == "vacio":
+        ruta.write_bytes(b"")
+    return ruta
+
+
+@pytest.fixture
+def corpus_con_danado(tmp_path):
+    """Dos PDF buenos y, entre ellos (por orden de nombre), uno que no es un PDF."""
+    base = tmp_path / "corpus" / "01_especificaciones"
+    a = prosa_copia(base / "Doc_901_QRX-DOC-77_sintetico.pdf")
+    _danado(base / "Doc_902_ROTO-SEC-1_danado.pdf", "no_es_pdf")
+    b = _pdf_doc(base / "Doc_903_SRS-SEC-ABC_otro.pdf", "SRS-SEC-ABC", "1.0", "Especificación", "2. Inventario",
+                 "Tabla 1. Inventario.", [["Código", "Equipo"], ["EQ-1", "Servidor"], ["EQ-2", "Router"]], [100, 200])
+    return tmp_path / "corpus", a, b
+
+
+def test_un_pdf_danado_entre_dos_buenos_extraer_sigue(corpus_con_danado):
+    carpeta, _, _ = corpus_con_danado
+    reqs = ex.extraer([carpeta])
+    assert {r.documento for r in reqs} == {"QRX-DOC-77", "SRS-SEC-ABC"}
+    assert "QRX-REQ-101 (§3.1)" in {r.ubicacion for r in reqs}
+
+
+def test_un_pdf_danado_entre_dos_buenos_documentos_sigue(corpus_con_danado):
+    carpeta, _, _ = corpus_con_danado
+    assert [d.codigo for d in ex.documentos([carpeta])] == ["QRX-DOC-77", "SRS-SEC-ABC"]
+
+
+def test_un_pdf_danado_da_un_aviso_sin_rutas(corpus_con_danado, tmp_path):
+    carpeta, _, _ = corpus_con_danado
+    salida = ex.nodo({"documentos": [str(carpeta)]})
+    rotos = [a for a in salida["avisos"] if a.startswith("Doc_902_ROTO-SEC-1_danado.pdf: no se puede leer (")]
+    assert len(rotos) == 1 and rotos[0].endswith("), no se audita")
+    assert str(tmp_path) not in rotos[0] and "corpus" not in rotos[0]  # sin rutas internas
+    assert {r.documento for r in salida["requisitos"]} == {"QRX-DOC-77", "SRS-SEC-ABC"}
+
+
+@pytest.mark.parametrize("caso, motivo", [
+    ("no_es_pdf", "no es un PDF válido o está dañado"),
+    ("corrupto", "no es un PDF válido o está dañado"),
+    ("vacio", "no es un PDF válido o está dañado"),
+    ("cifrado", "PDF cifrado con contraseña"),
+    ("sin_paginas", ""),  # según la versión de MuPDF: «sin páginas» o «no es un PDF válido»
+    ("truncado", None),  # MuPDF a veces lo repara: o se lee lo que quede o se avisa; nunca se cae
+])
+def test_casos_de_pdf_danado(tmp_path, caso, motivo):
+    bueno = prosa_copia(tmp_path / "buenos" / "Doc_904_QRX-DOC-77_sintetico.pdf")
+    roto = _danado(tmp_path / "rotos" / "Doc_905_ROTO-SEC-2_x.pdf", caso, bueno)
+    reqs = ex.extraer([bueno, roto])  # nunca lanza
+    assert "QRX-REQ-101 (§3.1)" in {r.ubicacion for r in reqs if r.documento == "QRX-DOC-77"}
+    avs = [a for a in ex.avisos([bueno, roto]) if a.startswith("Doc_905_ROTO-SEC-2_x.pdf: no se puede leer")]
+    if motivo is None:
+        assert len(avs) <= 1
+    else:
+        assert len(avs) == 1 and motivo in avs[0], avs
+    if caso == "sin_paginas":
+        assert "sin páginas" in avs[0] or "no es un PDF válido" in avs[0]
+    assert "secreta" not in " ".join(ex.avisos([bueno, roto]))
+
+
+def test_una_pagina_que_falla_en_find_tables_solo_pierde_esa_pagina(tmp_path, monkeypatch):
+    original = pymupdf.Page.find_tables
+
+    def falla_en_la_primera(self, *a, **k):
+        if self.number == 0:
+            raise RuntimeError("fallo simulado en find_tables")
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(pymupdf.Page, "find_tables", falla_en_la_primera)
+    ruta = pdf_tablas(tmp_path / "05_registros" / "Doc_906_TAB-SEC-1_x.pdf")
+    ext = ex.extraer_pdf(ruta)
+    assert any(a.endswith("página 1: tablas no legibles (RuntimeError: fallo simulado en find_tables); se pierden las "
+                          "de esa página") for a in ext.avisos), ext.avisos
+    assert any(r.canal == "prosa" for r in ext.requisitos)  # el documento sigue: su prosa sale
+    assert any("EQ-030" in r.columnas.values() for r in ext.requisitos)  # y las tablas de la página 2
+
+
+def test_una_pagina_que_falla_en_el_ocr_solo_pierde_esa_pagina(tmp_path, monkeypatch):
+    res = respuesta_ocr()
+    for p in res["pages"]:
+        if p["pageNumber"] == 2:
+            p["lines"][0]["polygon"] = None  # respuesta rota en la página 2
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: res)
+    ruta = pdf_escaneado(tmp_path / "04_proveedores" / "Doc_907_GZZ-SEC-QQ_x.pdf")
+    ext = ex.extraer_pdf(ruta)
+    assert ext.documento.codigo == "GZZ-SEC-QQ"  # la portada (página 1) se lee
+    assert any("página 2: OCR no legible" in a for a in ext.avisos), ext.avisos
+
+
+def test_una_parte_que_falla_no_tumba_el_documento(tmp_path, monkeypatch):
+    monkeypatch.setattr(ex, "_tablas", lambda *a: (_ for _ in ()).throw(ValueError("tabla imposible")))
+    ext = ex.extraer_pdf(prosa_copia(tmp_path / "Doc_908_QRX-DOC-77_x.pdf"))
+    assert "QRX-REQ-101 (§3.1)" in {r.ubicacion for r in ext.requisitos}
+    assert "QRX-DOC-77: fallo al extraer las tablas (ValueError: tabla imposible); el resto del documento sigue" in ext.avisos
+
+
+def _corpus_estandar(base: Path, romper: str | None = None) -> list[Path]:
+    lista = _pdf_doc(base / "Doc_950_LST-001_lista.pdf", "LST-001", "2.0", "Lista maestra (documento de referencia)",
+                     "1. Documentos", "Tabla 1. Lista maestra.",
+                     [["Código", "Título", "Versión", "Estado"], ["NRM-900", "Estándar de parámetros", "4.0", "Vigente"],
+                      ["POL-777", "Política", "2.0", "Vigente"]], [80, 120, 60, 200])
+    norma = _pdf_doc(base / "Doc_951_NRM-900_norma.pdf", "NRM-900", "4.0", "Estándar corporativo (documento de referencia)",
+                     "2. Parámetros de acceso", "Tabla 1. Parámetros de acceso.",
+                     [["Parámetro", "Valor", "Origen"], ["Revocación de accesos", "Máximo 12 horas", "Corporativo"]],
+                     [170, 170, 120])
+    otro = pdf_con_texto(base / "Doc_952_POL-777_politica.pdf", codigo="POL-777", tipo="Política")
+    if romper == "estandar":
+        _danado(norma, "no_es_pdf")
+    if romper == "lista":
+        _danado(lista, "no_es_pdf")
+    return [lista, norma, otro]
+
+
+def test_estandar_danado_parametros_vacios_y_aviso_claro(tmp_path):
+    rutas = _corpus_estandar(tmp_path / "02_politicas", romper="estandar")
+    assert ex.parametros(rutas) == [] and ex.clausulas_estandar(rutas) == []  # sin lanzar
+    assert [d.codigo for d in ex.documentos(rutas)] == ["LST-001", "POL-777"]
+    avs = ex.avisos(rutas)
+    claro = [a for a in avs if a.startswith("ESTÁNDAR CORPORATIVO NO LEGIBLE")]
+    assert len(claro) == 1 and "NRM-900 (Estándar de parámetros)" in claro[0] and "la ejecución sigue" in claro[0]
+    assert not any(a.startswith("LISTA MAESTRA NO LEGIBLE") for a in avs)
+
+
+def test_lista_maestra_danada_vigencia_sin_decidir_y_aviso_claro(tmp_path):
+    rutas = _corpus_estandar(tmp_path / "02_politicas", romper="lista")
+    docs = ex.documentos(rutas)
+    assert [(d.codigo, d.vigente) for d in docs] == [("NRM-900", None), ("POL-777", None)]
+    assert [p.clave for p in ex.parametros(rutas)] == ["revocacion_de_accesos"]  # el estándar se sigue leyendo
+    avs = ex.avisos(rutas)
+    assert sum(a.startswith("LISTA MAESTRA NO LEGIBLE") and "LST-001" in a for a in avs) == 1
+    assert not any(a.startswith("ESTÁNDAR CORPORATIVO NO LEGIBLE") for a in avs)
+
+
+def test_sin_pdf_danados_no_hay_avisos_de_referencia(tmp_path):
+    rutas = _corpus_estandar(tmp_path / "02_politicas")
+    assert not any("NO LEGIBLE" in a for a in ex.avisos(rutas[2:]))  # sin estándar entre las rutas, pero nada roto
+
+
+def test_motivo_error_sin_rutas_ni_secretos(tmp_path, monkeypatch):
+    monkeypatch.setenv("AZURE_DOCINTEL_KEY", "clave-super-secreta")
+    ruta = tmp_path / "sub" / "x.pdf"
+    e = RuntimeError(f"cannot open {ruta}: fallo con clave-super-secreta en C:\\Users\\alguien\\x.pdf y /home/a/b.pdf")
+    m = ex.motivo_error(e, ruta)
+    assert m.startswith("RuntimeError: cannot open") and "***" in m
+    assert str(tmp_path) not in m and "Users" not in m and "/home" not in m and "secreta" not in m
+
+# ---------------------------------------------------------------- Cláusula de los Parametro del estándar
+
+
+def test_clausula_parametro_manda_lo_mas_cercano():
+    fila, sub, padre = ("la columna «Origen»", "Part-IS IS.I.OR.245"), ("el título de §7.2", "7.2 Continuidad (IS.I.OR.220)"), \
+        ("el título de §7", "7. Operación (IS.I.OR.210)")
+    tema = [("el nombre del parámetro", "Copias de seguridad")]
+    assert ex.clausula_parametro([fila, sub, padre], tema) == ("IS.I.OR.245", "cita en la columna «Origen»")
+    assert ex.clausula_parametro([sub, padre], tema) == ("IS.I.OR.220", "cita en el título de §7.2")
+    assert ex.clausula_parametro([padre], tema) == ("IS.I.OR.210", "cita en el título de §7")
+    assert ex.clausula_parametro([], tema)[0] == "IS.I.OR.210"  # sin citas: por tema («copia»)
+
+
+@pytest.mark.parametrize("nombre, clausula", [
+    ("Prueba de restauración", "IS.I.OR.220"),  # recuperación
+    ("Toda prueba o copia fallida se corrige en un máximo de 24 horas", "IS.I.OR.220"),  # respuesta a un fallo
+    ("Copias de seguridad", "IS.I.OR.210"),  # tener la copia: medida técnica
+    ("Antigüedad máxima de la copia fuera de línea", "IS.I.OR.210"),
+    ("Corrección de vulnerabilidades críticas", "IS.I.OR.210"),
+])
+def test_clausula_por_tema_copias_y_recuperacion(nombre, clausula):
+    assert ex._clausula_tema([], nombre) == clausula
+
+
+def test_parametros_del_estandar_cita_del_subapartado_frente_al_tema(tmp_path):
+    base = tmp_path / "02_politicas"
+    ruta = _pdf_doc(base / "Doc_960_NRM-901_norma.pdf", "NRM-901", "1.0", "Estándar corporativo (documento de referencia)",
+                    "7.2 Continuidad del servicio (IS.I.OR.220)", "Tabla 3. Copias.",
+                    [["Parámetro", "Valor", "Origen"], ["Copias de seguridad", "Al menos cada 2 días", "Corporativo"],
+                     ["Conservación de copias", "Al menos 6 meses", "Part-IS IS.I.OR.245"]], [170, 170, 120])
+    doc = ex.documentos([ruta])[0]
+    por_clave = {p.clave: (p.clausula, o) for p, o in ex.parametros_con_origen(doc)}
+    assert por_clave["copias_de_seguridad"] == ("IS.I.OR.220", "cita en el título de §7.2")  # el título cita: manda
+    assert por_clave["conservacion_de_copias"] == ("IS.I.OR.245", "cita en la columna «Origen»")  # la fila manda
+    assert [p.clausula for p in ex.parametros_documento(doc)] == ["IS.I.OR.220", "IS.I.OR.245"]
 
 # ---------------------------------------------------------------- No regresión de la cobertura (corpus real)
 
