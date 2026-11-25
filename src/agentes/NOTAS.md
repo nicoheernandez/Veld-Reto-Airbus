@@ -18,6 +18,14 @@
   restantes no tienen clave reconocible: solo un agente).
 - Test de no regresión contra `tests/umbral_cobertura.json`, opcional: `COBERTURA=1 python -m pytest -q -k cobertura`.
 - `nodo` devuelve `requisitos` y solo los `avisos` nuevos (el `Estado` los acumula con operator.add).
+- **Robustez por PDF**: un PDF ilegible (dañado, truncado, cifrado, sin páginas, no es un PDF) no tumba `extraer`,
+  `documentos`, `parametros` ni `clausulas_estandar`: se salta y `avisos()` da «<archivo>: no se puede leer (<motivo>), no
+  se audita» (motivo sin rutas ni secretos, `motivo_error`). Una página que falla en `find_tables`, en el texto o en el
+  OCR se pierde sola; una etapa (prosa, tablas, figuras) que falla, también. Si entre los ilegibles puede estar el
+  estándar o la lista maestra: aviso «ESTÁNDAR CORPORATIVO NO LEGIBLE» / «LISTA MAESTRA NO LEGIBLE».
+- **Cláusula de los `Parametro`**: `clausula_parametro` → la que cite la fila (valor, «Origen»), luego el título del
+  subapartado más cercano, el del apartado padre y, si nadie cita, el tema (`CLAUSULA_POR_TEMA`). `parametros_con_origen`
+  dice de dónde sale cada una. Restauración y copia fallida → IS.I.OR.220; tener la copia → IS.I.OR.210.
 
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
 - 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**. Con caché caliente: ~4 s. Diagnóstico: ~18 s.
