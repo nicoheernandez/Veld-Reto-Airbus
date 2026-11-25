@@ -8,7 +8,11 @@ Este módulo:
 - ejecuta el `puntuar.py` oficial sobre `salidas/respuestas.csv` y lee P, R, F1 y cláusulas acertadas;
 - añade la lista de fallos (defectos no encontrados y hallazgos sobrantes) usando la misma función
   de emparejamiento del puntuador (`claves`), para convertirlos en issues;
-- guarda la medición en `evaluacion/registro.jsonl`.
+- guarda la medición en `evaluacion/registro.jsonl`;
+- reparte aciertos y falsos positivos por origen (qué regla o agente los produjo), leyendo
+  `salidas/hallazgos.json`, para saber a qué puesto va cada fallo;
+- cuenta los hallazgos en documentos que no están en la clave (los 56 restantes): si ahí salen
+  muchos menos (o muchos más) por documento que en los 19 con clave, es señal de sobreajuste.
 
 La nota final usa otro corpus y `--sin-nucleo` (sin los 5 documentos originales): medid con y sin.
 
@@ -25,12 +29,14 @@ import importlib.util
 import io
 import json
 import re
+from collections import Counter
 from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 KIT = RAIZ / "datos" / "kit"
+HALLAZGOS = RAIZ / "salidas" / "hallazgos.json"
 RE_TOTAL = re.compile(r"Hallazgos presentados: (\d+) \| aciertos: (\d+) \| defectos en la clave: (\d+)")
 RE_MET = re.compile(r"Precisi[oó]n ([\d.]+) \| Recall ([\d.]+) \| F1 ([\d.]+) \| cl[aá]usula correcta en aciertos: (\d+)/(\d+)")
 
@@ -63,13 +69,48 @@ def _csv(ruta) -> list[dict]:
     return list(csv.DictReader(open(ruta, encoding="utf-8-sig")))
 
 
-def fallos(mod, clave: list[dict], resp: list[dict]) -> dict:
+def origenes(ruta: str | Path | None = HALLAZGOS) -> dict[tuple[str, str], str]:
+    """(documento, ubicación o ID de requisito) → quién produjo el hallazgo: 'regla:pxi', 'auditor', 'critico'…
+
+    El CSV oficial no lleva el origen, así que se recupera de `salidas/hallazgos.json` (lo escribe el informe).
+    """
+    if not ruta or not Path(ruta).exists():
+        return {}
+    mapa: dict[tuple[str, str], str] = {}
+    for h in json.loads(Path(ruta).read_text(encoding="utf-8")):
+        origen = h.get("origen") or "?"
+        if origen == "regla":  # las reglas dejan 'regla <nombre>' en la traza
+            nombre = next((t.split()[1] for t in h.get("traza", []) if t.startswith("regla ") and len(t.split()) > 1), "")
+            origen = f"regla:{nombre}" if nombre else origen
+        doc = (h.get("documento") or "").strip()
+        for u in [h.get("ubicacion"), *(h.get("requisito_ids") or [])]:
+            if u:
+                mapa.setdefault((doc, u.strip()), origen)
+    return mapa
+
+
+def origen_de(mapa: dict[tuple[str, str], str], documento: str, ubicacion: str) -> str:
+    """Origen de una fila del CSV. Si el hallazgo no traía ubicación, la fila lleva la del requisito,
+    que contiene su ID ('DEM-SEC-002 (§6.5)' contiene 'DEM-SEC-002')."""
+    if (documento, ubicacion) in mapa:
+        return mapa[(documento, ubicacion)]
+    for (d, u), o in mapa.items():
+        if d == documento and re.search(rf"(?<![\w-]){re.escape(u)}(?![\w-])", ubicacion):
+            return o
+    return "?"
+
+
+def fallos(mod, clave: list[dict], resp: list[dict], mapa_origen: dict | None = None) -> dict:
     """Empareja como puntuar.py (mismo documento + identificador más específico) y lista lo que falla."""
+    mapa_origen = mapa_origen or {}
     docs = {g["doc"] for g in clave}
     resp = [r for r in resp if r.get("documento", "").strip() in docs]
     libres = {g["id"]: g for g in clave}
     sobrantes, mal_clausula = [], []
+    por_origen: dict[str, Counter] = {}
     for r in resp:
+        origen = origen_de(mapa_origen, r.get("documento", "").strip(), r.get("ubicacion", "").strip()) if mapa_origen else "?"
+        cuenta = por_origen.setdefault(origen, Counter())
         e, gen = mod.claves(r.get("ubicacion", ""))
         mejor = None
         for g in libres.values():
@@ -83,25 +124,48 @@ def fallos(mod, clave: list[dict], resp: list[dict]) -> dict:
                 mejor = g
         if mejor:
             del libres[mejor["id"]]
+            cuenta["aciertos"] += 1
             if r.get("clausula", "").strip() != mejor["clausula"]:
-                mal_clausula.append(f"{r['documento']} · {r['ubicacion']}: dice {r.get('clausula')}, clave {mejor['clausula']}")
+                cuenta["clausula_incorrecta"] += 1
+                mal_clausula.append(f"{r['documento']} · {r['ubicacion']}: dice {r.get('clausula')}, clave {mejor['clausula']}"
+                                    + (f" [{origen}]" if mapa_origen else ""))
         else:
-            sobrantes.append(f"{r['documento']} · {r['ubicacion']} ({r.get('tipo', '')})")
+            cuenta["falsos_positivos"] += 1
+            sobrantes.append(f"{r['documento']} · {r['ubicacion']} ({r.get('tipo', '')})" + (f" [{origen}]" if mapa_origen else ""))
     no_encontrados = [f"{g['doc']} · {g['ubicacion']} ({g['tipo']}, {g['canal']}, {g['dificultad']})" for g in libres.values()]
-    return {"falsos_positivos": sobrantes, "no_detectados": no_encontrados, "clausula_incorrecta": mal_clausula}
+    return {"falsos_positivos": sobrantes, "no_detectados": no_encontrados, "clausula_incorrecta": mal_clausula,
+            "por_origen": {o: dict(c) for o, c in sorted(por_origen.items())}}
+
+
+def fuera_de_clave(clave_completa: list[dict], resp: list[dict]) -> dict:
+    """Hallazgos en documentos sin clave (no puntúan): sirven para vigilar el sobreajuste.
+
+    Se compara la densidad (hallazgos por documento con hallazgos) dentro y fuera de la clave.
+    """
+    docs_clave = {g["doc"] for g in clave_completa}
+    fuera = Counter(r.get("documento", "").strip() for r in resp if r.get("documento", "").strip() not in docs_clave)
+    dentro = Counter(r.get("documento", "").strip() for r in resp if r.get("documento", "").strip() in docs_clave)
+    return {
+        "hallazgos": sum(fuera.values()),
+        "documentos": len(fuera),
+        "por_documento": dict(fuera.most_common()),
+        "densidad_fuera": round(sum(fuera.values()) / len(fuera), 2) if fuera else 0.0,
+        "densidad_dentro": round(sum(dentro.values()) / len(dentro), 2) if dentro else 0.0,
+    }
 
 
 def evaluar(clave: str | Path, respuestas: str | Path, puntuar: str | Path = KIT / "puntuar.py",
-            sin_nucleo: bool = False) -> dict:
+            sin_nucleo: bool = False, hallazgos: str | Path | None = HALLAZGOS) -> dict:
     mod = cargar_puntuador(puntuar)
     salida = io.StringIO()
     with redirect_stdout(salida):
         mod.main(str(clave), str(respuestas), sin_nucleo=sin_nucleo)
-    r = leer_salida(salida.getvalue())
-    gold = _csv(clave)
-    if sin_nucleo:
-        gold = [g for g in gold if g.get("familia") != "00_nucleo"]
-    r.update(fallos(mod, gold, _csv(respuestas)))
+    r = leer_salida(salida.getvalue())  # P, R, F1 y cláusulas: siempre los del puntuador oficial
+    gold_completo = _csv(clave)
+    gold = [g for g in gold_completo if g.get("familia") != "00_nucleo"] if sin_nucleo else gold_completo
+    resp = _csv(respuestas)
+    r.update(fallos(mod, gold, resp, origenes(hallazgos)))
+    r["fuera_de_clave"] = fuera_de_clave(gold_completo, resp)
     return r
 
 
@@ -127,6 +191,13 @@ if __name__ == "__main__":
           f"cláusula correcta {r['clausula_correcta']:.0%} · {r['aciertos']}/{r['defectos_clave']} defectos")
     for linea in r["detalle"]:
         print("  " + linea)
+    if set(r["por_origen"]) - {"?"}:
+        print("\nPor origen (aciertos · falsos positivos · cláusula incorrecta):")
+        for o, c in r["por_origen"].items():
+            print(f"  {o}: {c.get('aciertos', 0)} · {c.get('falsos_positivos', 0)} · {c.get('clausula_incorrecta', 0)}")
+    f = r["fuera_de_clave"]
+    print(f"\nFuera de la clave (sobreajuste): {f['hallazgos']} hallazgos en {f['documentos']} documentos sin clave · "
+          f"{f['densidad_fuera']} por documento frente a {f['densidad_dentro']} en los de la clave")
     for nombre in ("falsos_positivos", "no_detectados", "clausula_incorrecta"):
         if r[nombre]:
             print(f"\n{nombre.replace('_', ' ').capitalize()} ({len(r[nombre])}):")
