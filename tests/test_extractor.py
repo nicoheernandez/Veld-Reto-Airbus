@@ -597,6 +597,60 @@ def test_valores(texto, nombre, esperado):
     assert ex.valores(texto, nombre) == esperado
 
 
+# ---------------------------------------------------------------- Paso 6 · figuras
+
+
+def pdf_figuras(ruta: Path) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = _portada(page, "FIG-TST-1", "1.0", "Especificación", titulo="Documento con figuras")
+    _Escritor._html(page, 45, y, "<b>4. Arquitectura</b>", 13)
+    _Escritor._html(page, 45, y + 25, "<b>4.2 Zonas</b>", 11.5)
+    _Escritor._html(page, 45, y + 50, "Las zonas se muestran en la figura siguiente.", 10)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 60), False)
+    pix.clear_with(120)
+    page.insert_image(pymupdf.Rect(80, y + 75, 480, y + 175), pixmap=pix, keep_proportion=False)
+    _Escritor._html(page, 45, y + 180, "<i>Figura 3. Zonas de confianza de la planta y sus pasarelas de</i>", 10)
+    _Escritor._html(page, 45, y + 193, "<i>acceso remoto</i>", 10)
+    _Escritor._html(page, 45, y + 230, "<b>5. Flujo</b>", 13)
+    _Escritor._html(page, 45, y + 255, "El flujo es el siguiente.", 10)
+    page.draw_rect(pymupdf.Rect(100, y + 280, 200, y + 320))  # figura vectorial, sin imagen
+    page.draw_line((200, y + 300), (300, y + 300))
+    page.draw_rect(pymupdf.Rect(300, y + 280, 400, y + 320))
+    _Escritor._html(page, 45, y + 330, "<i>Figura 4. Flujo de altas.</i>", 10)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(ruta)
+    return ruta
+
+
+def test_figuras_requisito_por_pie_con_su_apartado(tmp_path):
+    ruta = pdf_figuras(tmp_path / "Doc_903_FIG-TST-1_x.pdf")
+    figs = [r for r in ex.extraer([ruta]) if r.canal == "figura"]
+    assert [r.ubicacion for r in figs] == ["Figura 3 (§4.2)", "Figura 4 (§5)"]
+    assert figs[0].texto == "Figura 3. Zonas de confianza de la planta y sus pasarelas de acceso remoto"  # pie en 2 renglones
+    assert figs[0].tabla == "Figura 3" and figs[0].documento == "FIG-TST-1"
+
+
+def test_exportar_figuras_png_y_json(tmp_path):
+    import hashlib
+    import json
+
+    ruta = pdf_figuras(tmp_path / "Doc_903_FIG-TST-1_x.pdf")
+    salida = tmp_path / "figuras"
+    figs = ex.exportar_figuras(ex.documentos([ruta]), salida)
+    assert json.loads((salida / "figuras.json").read_text(encoding="utf-8")) == figs
+    f3, f4 = figs
+    assert {k: f3[k] for k in ("documento", "pagina", "apartado", "ubicacion")} == \
+        {"documento": "FIG-TST-1", "pagina": 1, "apartado": "§4.2", "ubicacion": "Figura 3 (§4.2)"}
+    assert f3["pie"].startswith("Figura 3. Zonas de confianza")
+    png = (salida / f3["archivo"]).read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and hashlib.sha256(png).hexdigest() == f3["sha256"]
+    x0, y0, x1, y1 = f3["bbox"]
+    assert (round(x0), round(x1), round(y1 - y0)) == (80, 480, 100)  # la imagen, no la página
+    _, fy0, _, fy1 = f4["bbox"]  # vectorial: franja entre el texto anterior y el pie
+    assert fy0 < f4["bbox"][3] and 30 < fy1 - fy0 < 80
+
+
 def test_quitar_cabeceras_y_pies():
     def L(p, y, t):
         return ex.Linea(pagina=p, y0=y, y1=y + 6, x0=40, texto=t, tam=6, negrita=False)

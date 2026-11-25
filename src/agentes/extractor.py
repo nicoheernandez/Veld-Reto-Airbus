@@ -160,7 +160,9 @@ class IndicePagina:
     def __init__(self, page):
         import pymupdf
 
-        raw = page.get_textpage(flags=pymupdf.TEXTFLAGS_TEXT).extractRAWDICT(sort=True)
+        # Ligaduras expandidas ('ﬁ' → 'fi'): el texto tiene que casar con las citas que se verifican en código.
+        flags = pymupdf.TEXTFLAGS_TEXT & ~pymupdf.TEXT_PRESERVE_LIGATURES
+        raw = page.get_textpage(flags=flags).extractRAWDICT(sort=True)
         self.lineas: list[_LineaCar] = []
         for b in raw["blocks"]:
             for l in b.get("lines", []):
@@ -704,6 +706,7 @@ class Pie:
     pagina: int
     y0: float
     seccion: str | None
+    y1: float = 0.0
 
 
 def _tam_cuerpo(lineas: list[Linea]) -> float:
@@ -824,6 +827,7 @@ def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], li
     parrafo: list[str] = []  # párrafo en curso (de req o de apartado)
     previa: Linea | None = None
     ultimo_titulo: Linea | None = None
+    ultimo_pie: Linea | None = None
 
     def volcar():
         nonlocal parrafo
@@ -869,8 +873,16 @@ def recorrer(pdf: Pdf, exigir_negrita: bool = True) -> tuple[list[_Apartado], li
         if m_pie := RE_PIE.match(l.texto):
             cerrar_req()
             pies.append(Pie(tipo=m_pie.group(1), numero=int(m_pie.group(2)), texto=limpiar(l.texto), pagina=l.pagina,
-                            y0=l.y0, seccion=actual.num if actual else None))
-            previa = l
+                            y0=l.y0, seccion=actual.num if actual else None, y1=l.y1))
+            previa = ultimo_pie = l
+            continue
+        # Pie partido en dos renglones: mismo estilo, justo debajo y sin cerrar en punto.
+        if ultimo_pie is previa and previa is not None and pies and l.pagina == previa.pagina \
+                and l.y0 - previa.y0 <= salto and (l.cursiva, l.negrita, l.tam) == (previa.cursiva, previa.negrita, previa.tam) \
+                and not previa.texto.rstrip().endswith("."):
+            pies[-1].texto = limpiar(pies[-1].texto + "\n" + l.texto)
+            pies[-1].y1 = l.y1
+            previa = ultimo_pie = l
             continue
         if actual is None or RE_FIN_DOCUMENTO.match(l.texto):  # portada e historial; marca final de plantilla
             previa = l
@@ -1149,6 +1161,72 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
     return out
 
 
+# ---------------------------------------------------------------- 6. Figuras (recortes para el puesto 4)
+
+ZOOM_FIGURA = 2.0  # 144 ppp: suficiente para leer las etiquetas de los diagramas con el VLM
+DISTANCIA_PIE = 60  # pt máximos entre el borde de la imagen y su pie
+
+
+def _ubic_figura(p: Pie) -> str:
+    return f"Figura {p.numero} (§{p.seccion})" if p.seccion else f"Figura {p.numero}"
+
+
+def _figuras_requisitos(doc: Documento, pies: list[Pie]) -> list[Requisito]:
+    """Un `Requisito` (canal figura) por pie «Figura N.»: la figura existe en la extracción aunque aún no se haya
+    descrito con el VLM; el puesto 4 completa `figuras` emparejando por documento y ubicación."""
+    return [Requisito(id=f"Figura {p.numero}", texto=p.texto, seccion=p.seccion, pagina=p.pagina, documento=doc.codigo,
+                      ubicacion=_ubic_figura(p), canal="figura", tabla=f"Figura {p.numero}",
+                      referencias=referencias(p.texto, None, doc.codigo)) for p in pies if p.tipo == "Figura"]
+
+
+def caja_figura(page, pie: Pie, lineas: list[Linea]) -> tuple[float, float, float, float]:
+    """Zona de la figura de un pie: la imagen más cercana por encima (o, si no hay, por debajo) del pie; si es un
+    dibujo vectorial, la franja entre el último renglón de texto anterior y el pie."""
+    imagenes = [tuple(i["bbox"]) for i in page.get_image_info() if i["bbox"][2] - i["bbox"][0] > 40]
+    encima = [b for b in imagenes if b[3] <= pie.y0 + 3 and pie.y0 - b[3] <= DISTANCIA_PIE]
+    if encima:
+        return max(encima, key=lambda b: b[3])
+    debajo = [b for b in imagenes if b[1] >= pie.y1 - 3 and b[1] - pie.y1 <= DISTANCIA_PIE]
+    if debajo:
+        return min(debajo, key=lambda b: b[1])
+    previas = [l.y1 for l in lineas if l.pagina == pie.pagina and l.y1 <= pie.y0 - 1]
+    tope = max(previas) if previas else page.rect.height * 0.06
+    return (page.rect.width * 0.06, tope + 2, page.rect.width * 0.94, pie.y0 - 1)
+
+
+def exportar_figuras(docs: list[Documento], carpeta: Path) -> list[dict]:
+    """PNG recortado de cada figura + metadatos para el puesto 4 (documento, página, pie, apartado, ubicación,
+    sha256 de la imagen). Escribe `carpeta/figuras.json` y devuelve la lista."""
+    import hashlib
+    import json
+
+    import pymupdf
+
+    carpeta.mkdir(parents=True, exist_ok=True)
+    out = []
+    for d in docs:
+        if not d.ruta or d.escaneado:
+            continue
+        pdf = leer(d.ruta)
+        pies = [p for p in recorrer(pdf)[2] if p.tipo == "Figura"]
+        if not pies:
+            continue
+        doc = pymupdf.open(d.ruta)
+        for p in pies:
+            page = doc[p.pagina - 1]
+            caja = caja_figura(page, p, pdf.lineas)
+            png = page.get_pixmap(matrix=pymupdf.Matrix(ZOOM_FIGURA, ZOOM_FIGURA), clip=pymupdf.Rect(caja)).tobytes("png")
+            nombre = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{d.codigo}_figura_{p.numero}.png")
+            (carpeta / nombre).write_bytes(png)
+            out.append({"documento": d.codigo, "pagina": p.pagina, "pie": p.texto,
+                        "apartado": f"§{p.seccion}" if p.seccion else None, "ubicacion": _ubic_figura(p),
+                        "sha256": hashlib.sha256(png).hexdigest(), "archivo": nombre,
+                        "bbox": [round(x, 1) for x in caja]})
+        doc.close()
+    (carpeta / "figuras.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
 # ---------------------------------------------------------------- 4b. Estándar → Parametro y Clausula
 
 _UNIDADES = [  # (patrón, unidad del contrato, factor)
@@ -1332,7 +1410,7 @@ def requisitos_documento(ruta: str | Path, doc: Documento | None = None) -> list
     doc = doc or documento(ruta)
     recorrido = recorrer(pdf)
     apartados, _, pies = recorrido
-    return _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies)
+    return _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies) + _figuras_requisitos(doc, pies)
 
 
 def _filtrar_referencias(requisitos: list[Requisito], codigos: set[str]) -> None:
@@ -1388,7 +1466,9 @@ def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
             json.dumps([o.model_dump(mode="json") for o in objetos], ensure_ascii=False, indent=1), encoding="utf-8")
     (carpeta / "lista_doc.json").write_text(json.dumps(lista_maestra(docs), ensure_ascii=False, indent=1),
                                             encoding="utf-8")
-    return {k: len(v) for k, v in salidas.items()}
+    n = {k: len(v) for k, v in salidas.items()}
+    n["figuras"] = len(exportar_figuras(docs, carpeta / "figuras"))
+    return n
 
 
 if __name__ == "__main__":
@@ -1404,4 +1484,5 @@ if __name__ == "__main__":
     n = guardar(a.rutas, a.salida)
     sys.stderr.reconfigure(encoding="utf-8")
     print(f"{n['documentos']} documentos, {n['requisitos']} requisitos, {n['parametros']} parámetros, "
-          f"{n['clausulas_estandar']} apartados del estándar en {time.time() - t0:.1f} s", file=sys.stderr)
+          f"{n['clausulas_estandar']} apartados del estándar, {n['figuras']} figuras en {time.time() - t0:.1f} s",
+          file=sys.stderr)

@@ -20,9 +20,8 @@
 - Lectura: una sola extracción de caracteres por página (`IndicePagina`); `get_text(clip=…)` por celda creaba una página de
   texto cada vez y era el 70 % del tiempo. `find_tables` solo en páginas con trazos dibujados. 75 PDF ≈ 70 s.
 - Tablas sin bordes (LibreOffice): las filas se reconstruyen por separación vertical (interlineado ≈ 1,17 × letra; entre filas
-  hay relleno de celda). Palabras cortadas sin guion ('Descripció
-n') se unen solo si el PDF deja espacio al final de los
-  renglones normales (`espacio_al_final`).
+  hay relleno de celda). Palabras cortadas sin guion ('Descripció' + 'n') se unen solo si el PDF deja espacio al final
+  de los renglones normales (`espacio_al_final`).
 - **PyMuPDF fijado a `pymupdf==2.1`.** `find_tables()` usa el modelo de layout de `pymupdf_layout` (ONNX, ~1,5 s/página)
   si el paquete está instalado. El extractor lo apaga con el interruptor interno `pymupdf._layout_enabled = False`
   (el público es `pymupdf4llm.use_layout(False)`, que no está en requirements) y solo lo enciende en los documentos
