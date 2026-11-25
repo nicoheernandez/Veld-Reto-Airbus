@@ -51,14 +51,19 @@ _VACIAS = {
     "de", "la", "el", "en", "los", "las", "un", "una", "se", "a", "por", "con", "que", "para",
     "no", "su", "al", "y", "del", "o", "es", "sin", "lo", "sus",
 }
-_INICIO_PALABRAS = {"deteccion", "apertura", "inicio", "solicitud", "baja", "alta", "creacion", "registro"}
+# Palabras de cabecera, no nombres de documento (ver docs/puestos/puesto-3.md): se revisaron los 11 PDF
+# reales de datos/corpus/05_registros_operativos/ para fijar este vocabulario.
+# "alta" se descartó aposta: en REG-ACC-2026 empareja "Alta de la cuenta" con "Revocación" (antigüedad de
+# la cuenta, no el plazo real que se cuenta desde la baja en REG-PER-2026: eso es un cruce de fase B).
+_INICIO_PALABRAS = {"deteccion", "apertura", "inicio", "solicitud", "baja", "creacion", "registro", "anterior", "aprobacion"}
 _FIN_PALABRAS = {
     "cierre", "resolucion", "correccion", "revocacion", "respuesta", "fin", "completado",
-    "remediacion", "parcheo", "restauracion", "aprobacion", "revision", "notificacion",
+    "remediacion", "parcheo", "restauracion", "aprobacion", "revision", "notificacion", "vigente",
 }
-_ABIERTA_TOKENS = {"", "-", "—", "abierto", "pendiente", "encurso", "sincerrar", "nocerrado"}
+_ABIERTA_TOKENS = {"", "abierto", "pendiente", "encurso", "sincerrar", "nocerrado"}
 
-RE_FECHA = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+RE_FECHA_ISO = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+RE_FECHA_DMY = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
 RE_NUM_UNIDAD = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(horas|hora|d[ií]as|d[ií]a|meses|mes|a[ñn]os|a[ñn]o|minutos|minuto)\b",
     re.IGNORECASE,
@@ -70,24 +75,41 @@ _UNIDAD_CANON = {
     "ano": "anios", "año": "anios", "anos": "anios", "años": "anios",
     "minuto": "minutos", "minutos": "minutos",
 }
+# Mínimo de palabras compartidas para aceptar un `Parametro`: una sola palabra en común (p. ej. "acceso")
+# se repite en demasiados parámetros distintos del estándar y empareja mal.
+MIN_PALABRAS_COMPARTIDAS = 2
 
 
 def _sin_acentos(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
 
 
+def _raiz(palabra: str) -> str:
+    """Normaliza plurales simples del español para que 'críticas'/'crítica' o 'revisiones'/'revisión'
+
+    solapen: sin esto, un plural en la cabecera o en el texto del estándar no empareja con el singular.
+    """
+    if len(palabra) > 5 and palabra.endswith("es"):
+        return palabra[:-2]
+    if len(palabra) > 3 and palabra.endswith("s"):
+        return palabra[:-1]
+    return palabra
+
+
 def _tokens(texto: str) -> set[str]:
     limpio = _sin_acentos(texto.lower())
-    return {w for w in RE_PALABRA.findall(limpio) if len(w) > 2 and w not in _VACIAS}
+    return {_raiz(w) for w in RE_PALABRA.findall(limpio) if len(w) > 2 and w not in _VACIAS}
 
 
 def _mejor_parametro(contexto: str, parametros: list[Parametro]) -> Parametro | None:
     """El `Parametro` cuyo vocabulario (clave + texto) más se solapa con el contexto de la fila/frase.
 
     Nunca compara por nombre de documento: solo por palabras compartidas, así generaliza a otro corpus.
+    Exige `MIN_PALABRAS_COMPARTIDAS`: con un documento de 75 PDF una sola palabra genérica compartida
+    (p. ej. "acceso") empareja con el parámetro equivocado.
     """
     objetivo = _tokens(contexto)
-    mejor, mejor_puntos = None, 0
+    mejor, mejor_puntos = None, MIN_PALABRAS_COMPARTIDAS - 1
     for p in parametros:
         puntos = len(objetivo & _tokens(f"{p.clave} {p.texto}"))
         if puntos > mejor_puntos:
@@ -96,19 +118,22 @@ def _mejor_parametro(contexto: str, parametros: list[Parametro]) -> Parametro | 
 
 
 def _fecha(valor: str | None) -> date | None:
+    """Admite 'AAAA-MM-DD' (con hora u otro sufijo detrás, p. ej. '2026-01-05 09:48') y 'DD/MM/AAAA'."""
     if not valor:
         return None
-    m = RE_FECHA.match(valor.strip())
-    if not m:
-        return None
-    try:
-        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    except ValueError:
-        return None
+    v = valor.strip()
+    for patron, orden in ((RE_FECHA_ISO, (1, 2, 3)), (RE_FECHA_DMY, (3, 2, 1))):
+        m = patron.match(v)
+        if m:
+            try:
+                return date(int(m.group(orden[0])), int(m.group(orden[1])), int(m.group(orden[2])))
+            except ValueError:
+                return None
+    return None
 
 
-def _normalizar_unidad(palabra: str) -> str:
-    return _UNIDAD_CANON[_sin_acentos(palabra.lower())]
+def _normalizar_unidad(palabra: str) -> str | None:
+    return _UNIDAD_CANON.get(_sin_acentos(palabra.lower()))
 
 
 def _hallazgo(n: int, r: Requisito, tipo: TipoHallazgo, clausula: str, justificacion: str, literal: str,
@@ -238,18 +263,53 @@ def _col_e_indice(items: list[tuple[str, str]], palabras: set[str], desde: int =
 
 
 def _valor_fecha_o_abierta(valor: str | None) -> tuple[date | None, bool]:
-    """(fecha, abierta). Si la celda es '-', vacía, 'abierto'/'pendiente'… la fila sigue abierta.
+    """(fecha, abierta). Si la celda es '-', '—', vacía, 'abierto'/'pendiente'/'— (abierto)'… la fila
 
-    Si no es ni una fecha ni un token de "abierta" reconocido (p. ej. 'No aplica', 'Sí'), devuelve
-    (None, False): no es interpretable y la fila se descarta en vez de adivinar.
+    sigue abierta (se compacta a solo letras para no depender del guion exacto que use el PDF). Si no
+    es ni una fecha ni un token de "abierta" reconocido (p. ej. 'No aplica', 'Sí'), devuelve (None,
+    False): no es interpretable y la fila se descarta en vez de adivinar.
     """
     if valor is None:
         return None, False
-    plano = re.sub(r"\s+", "", _sin_acentos(valor.strip().lower()))
-    if plano in _ABIERTA_TOKENS:
-        return None, True
-    primer_token = valor.strip().split()[0] if valor.strip() else ""
-    return _fecha(primer_token), False
+    fecha = _fecha(valor)
+    if fecha is not None:
+        return fecha, False
+    compacto = re.sub(r"[^a-z]", "", _sin_acentos(valor.strip().lower()))
+    return None, compacto in _ABIERTA_TOKENS
+
+
+def _cita_entre(texto: str, cab_inicio: str, val_inicio: str, cab_fin: str, val_fin: str) -> str:
+    """Recorta de `r.texto` el fragmento real entre las dos columnas, sin asumir que son contiguas
+
+    (puede haber otras columnas entre medias, p. ej. 'Fecha límite' entre 'Detección' y 'Corrección').
+    Si el texto no sigue el formato 'cabecera: valor · …', cae a citar solo el cierre.
+    """
+    frag_fin = f"{cab_fin}: {val_fin}" if val_fin else cab_fin
+    idx_inicio = texto.find(f"{cab_inicio}: {val_inicio}")
+    idx_fin = texto.find(frag_fin)
+    if idx_inicio == -1 or idx_fin == -1 or idx_fin < idx_inicio:
+        return frag_fin
+    return texto[idx_inicio: idx_fin + len(frag_fin)]
+
+
+_EXCEPCION_PALABRAS = {"excepcion"}
+_EXCEPCION_VACIA = {"", "no", "noaplica", "na"}
+
+
+def _tiene_excepcion_citada(r: Requisito) -> bool:
+    """True si alguna columna de "excepción" de la fila cita algo (no está vacía/—/"No").
+
+    Que la excepción sea válida (vigente y para el sistema correcto) requiere cruzar con
+    REG-EXC-2026: eso es de fase B. Aquí solo evitamos afirmar un incumplimiento de plazo que
+    la propia fila dice que está amparado, para no adivinar en el sentido contrario tampoco.
+    """
+    for k, v in r.columnas.items():
+        if not (_tokens(k) & _EXCEPCION_PALABRAS):
+            continue
+        compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos((v or "").strip().lower()))
+        if compacto not in _EXCEPCION_VACIA:
+            return True
+    return False
 
 
 def plazo_registro(
@@ -280,11 +340,14 @@ def plazo_registro(
         if fin_col is None:
             continue
         _, cab_fin, val_fin = fin_col
-        inicio = _fecha(val_inicio.strip().split()[0]) if val_inicio and val_inicio.strip() else None
+        inicio = _fecha(val_inicio)
         if inicio is None:
             continue
         fin, abierta = _valor_fecha_o_abierta(val_fin)
         if abierta:
+            if _tiene_excepcion_citada(r):
+                continue  # pendiente al amparo de una excepción citada: se verifica cruzando con
+                          # REG-EXC-2026 (fase B), no se afirma el incumplimiento con esto solo
             doc = docs.get(r.documento)
             fin = _fecha(doc.fecha) if doc else None
         if fin is None:
@@ -292,7 +355,11 @@ def plazo_registro(
         dias = (fin - inicio).days
         if dias < 0:
             continue  # fecha imposible: lo trata la regla de fase B, no esta
-        parametro = _mejor_parametro(f"{cab_inicio} {cab_fin} {r.seccion or ''}", parametros_tiempo)
+        # Contexto = TODA la fila (cabeceras y valores), no solo las dos columnas de fecha: así una
+        # columna como "Severidad: Alta" desempata entre varios parámetros del mismo concepto
+        # (p. ej. corrección de vulnerabilidades críticas/altas/medias, cada una con su propio plazo).
+        contexto = " ".join(f"{k} {v}" for k, v in r.columnas.items()) + f" {r.seccion or ''}"
+        parametro = _mejor_parametro(contexto, parametros_tiempo)
         if parametro is None:
             continue
         try:
@@ -306,7 +373,7 @@ def plazo_registro(
             len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r),
             f"{cab_inicio}: {val_inicio} → {cab_fin}: {fin.isoformat()} ({estado_fila}) = {dias} días; "
             f"supera el máximo de {parametro.valor} {parametro.unidad} de {parametro.fuente} («{parametro.texto}»).",
-            f"{cab_inicio}: {val_inicio} · {cab_fin}: {val_fin or '(abierta)'}", "plazo",
+            _cita_entre(r.texto, cab_inicio, val_inicio, cab_fin, val_fin), "plazo",
         ))
     return out
 
@@ -325,6 +392,8 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
         for m in RE_NUM_UNIDAD.finditer(r.texto):
             valor = float(m.group(1).replace(",", "."))
             unidad = _normalizar_unidad(m.group(2))
+            if unidad is None:
+                continue  # unidad no reconocida: no se adivina
             parametro = _mejor_parametro(f"{r.texto} {r.seccion or ''}", parametros_tiempo)
             if parametro is None:
                 continue
