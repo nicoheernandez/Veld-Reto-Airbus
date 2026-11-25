@@ -355,7 +355,8 @@ def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
     for d in [documentos] if isinstance(documentos, str) else documentos or []:
         ruta = Path(d)
         if ruta.is_dir():
-            pdf = sorted(str(x) for x in ruta.rglob("*") if x.suffix.lower() == ".pdf" and not x.name.startswith("."))
+            pdf = sorted(str(x) for x in ruta.rglob("*")
+                         if x.suffix.lower() == ".pdf" and x.is_file() and not x.name.startswith("."))
             if not pdf:
                 raise FileNotFoundError(f"No hay ningún PDF en {d}")
             rutas += pdf

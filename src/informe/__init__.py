@@ -90,7 +90,7 @@ def identidad(documento: str, ubicacion: str, r: Requisito | None, codigos: set[
     propio = normalizar(r.id) if r else ""
     if ids:
         return {propio} if propio in ids else ids
-    if r and (ub == normalizar(r.ubicacion or r.id) or re.search(rf"(?<!\w){re.escape(propio)}(?!\w|\.\d)", ub)):
+    if propio and (ub == normalizar(r.ubicacion or r.id) or re.search(rf"(?<!\w){re.escape(propio)}(?!\w|\.\d)", ub)):
         return {propio}
     return set(re.findall(r"\bFIGURA \d+", ub)) or {ub}
 
