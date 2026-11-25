@@ -46,6 +46,7 @@ from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisi
 log = logging.getLogger("auditor")
 
 UMBRAL_CONFIANZA = 0.6
+BONO_CITAS = 0.05  # si las dos citas se verifican literalmente en código (las reglas salen con 0,9)
 TAM_LOTE = 10
 MAX_PARALELO = 4
 ESFUERZO_RAZONAMIENTO = "low"  # se omite si el despliegue no lo acepta
@@ -320,8 +321,14 @@ def _requisitos_citados(ubicacion: str, candidatos: list[Requisito]) -> list[Req
     return [r for _, r in sorted(encontrados, key=lambda x: x[0])]
 
 
+def _literal_en(cita: str, textos: list[str]) -> bool:
+    literal = _normalizar(cita)
+    return bool(literal) and any(literal in _normalizar(t) for t in textos)
+
+
 def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], parametros: list[Parametro],
-                puntos: set[str], par: bool, estandar: list[Clausula] | None = None) -> Hallazgo | None:
+                puntos: set[str], par: bool, estandar: list[Clausula] | None = None,
+                normas: list[Clausula] | None = None) -> Hallazgo | None:
     citados = _requisitos_citados(d.ubicacion, candidatos)
     if par:
         citados = citados[:2]
@@ -347,6 +354,12 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
         clausula_id, tipo = std or (clausula or d.clausula, TipoClausula.NORMA)
         citas.append(Cita(clausula_id=clausula_id, texto_literal=d.cita_norma, tipo=tipo))
     confianza = min(max(d.confianza, 0.0), 1.0)
+    # Evidencia comprobada en código → +BONO_CITAS: un hallazgo explícito (0,9) y verificado supera a las reglas (0,9)
+    # cuando señalan lo mismo; uno interpretativo (0,6) sigue por debajo y, si choca con una regla, gana la regla.
+    fuentes_2 = [citados[1].texto] if par else [c.texto for c in (normas or []) + (estandar or [])] + [p.texto for p in parametros]
+    if _literal_en(d.cita_literal, [primero.texto]) and _literal_en(d.cita_norma, fuentes_2):
+        confianza = round(min(confianza + BONO_CITAS, 1.0), 2)
+        traza.append(f"auditor: las dos citas son literales → confianza {confianza:.2f}")
     veredicto = Veredicto.NO_CUMPLE
     if clausula is None:
         veredicto = Veredicto.REVISAR
@@ -437,7 +450,7 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
     mejores: dict[tuple[str, str], Hallazgo] = {}
     for (doc, candidatos, _, par), resp in zip(tareas, respuestas):
         for d in resp.defectos if resp else []:
-            h = _a_hallazgo(d, doc, candidatos, parametros, puntos, par, estandar)
+            h = _a_hallazgo(d, doc, candidatos, parametros, puntos, par, estandar, normas)
             if h is None:
                 continue
             clave = (doc, h.ubicacion)

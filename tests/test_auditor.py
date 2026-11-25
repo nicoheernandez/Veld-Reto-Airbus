@@ -237,3 +237,24 @@ def test_con_ids_no_se_juzgan_los_apartados_sueltos_y_sin_ids_si(llm):
                 for i in (3, 4)]
     _auditar(politica)
     assert any("«§3»" in m[1]["content"] for m in falso.llamadas)
+
+
+# ---------------------------------------------------------------- calibración: +BONO_CITAS con evidencia literal
+
+
+def test_bono_si_las_dos_citas_son_literales(llm):
+    literal_norma = NORMAS[0].texto.split(".")[1].strip()
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=literal_norma),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", cita_norma="frase que no está en la norma")})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].confianza == pytest.approx(0.9 + auditor.BONO_CITAS)
+    assert hs["DEM-SEC-001"].confianza > 0.9  # supera a las reglas (CONFIANZA_REGLA = 0,9)
+    assert hs["DEM-SEC-002"].confianza == pytest.approx(0.9)
+
+
+def test_bono_en_pares_con_la_segunda_cita_en_el_otro_requisito(llm):
+    reqs = [_req(1), _req(2, texto="Queda prohibido registrar los accesos.")]
+    llm(pares=[_defecto("DEM-SEC-001 ↔ DEM-SEC-002", tipo="Inconsistencia", confianza=0.6,
+                        cita_norma="prohibido registrar los accesos")])
+    [h] = _auditar(reqs)
+    assert h.confianza == pytest.approx(0.6 + auditor.BONO_CITAS)  # interpretativo: sigue por debajo de las reglas
