@@ -6,7 +6,9 @@ import csv
 import hashlib
 import json
 from collections import Counter
+from datetime import datetime
 from html import escape
+from pathlib import Path
 
 from src.agentes.comun import punto_norma
 from src.config import FIXTURES, SALIDAS
@@ -84,12 +86,20 @@ def a_filas(hallazgos: list[Hallazgo], requisitos: list[Requisito]) -> list[Fila
     return [f for _, f in mejores.values()]
 
 
-def escribir_csv(filas: list[FilaSalida], ruta) -> None:
-    with open(ruta, "w", encoding="utf-8", newline="") as f:
+def escribir_csv(filas: list[FilaSalida], ruta) -> Path:
+    """Escribe el CSV y devuelve dónde: si está abierto en Excel, Windows no deja sobrescribirlo y va a otro nombre."""
+    ruta = Path(ruta)
+    try:
+        f = open(ruta, "w", encoding="utf-8", errors="replace", newline="")
+    except PermissionError:
+        ruta = ruta.with_name(f"{ruta.stem}_{datetime.now():%H%M%S}{ruta.suffix}")
+        f = open(ruta, "w", encoding="utf-8", errors="replace", newline="")
+    with f:
         w = csv.DictWriter(f, fieldnames=COLUMNAS + EXTRA)
         w.writeheader()
         for fila in filas:
             w.writerow(fila.model_dump(mode="json"))
+    return ruta
 
 
 def validar_csv(ruta) -> list[str]:
@@ -120,7 +130,35 @@ def validar_csv(ruta) -> list[str]:
     return problemas
 
 
+def carpeta_salida(estado: dict) -> Path:
+    return Path(estado.get("salida") or SALIDAS)
+
+
+def entregar(estado: dict) -> dict:
+    """El CSV de entrega con lo que haya en el estado. No depende del resto del informe."""
+    carpeta = carpeta_salida(estado)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    hallazgos, errores = estado.get("hallazgos", []), []
+    filas = a_filas(hallazgos, estado.get("requisitos", []))
+    ruta = escribir_csv(filas, carpeta / "respuestas.csv")
+    if ruta.name != "respuestas.csv":
+        errores.append(f"respuestas.csv está abierto en otro programa: la entrega de esta ejecución es {ruta.name}")
+    return {"entrega": str(ruta), "filas": len(filas), "errores": errores,
+            "resumen": dict(Counter(h.veredicto.value for h in hallazgos))}
+
+
+def rescatar(estado: dict) -> dict:
+    """Última red: el CSV sale aunque el informe falle y, si no se pueden formar las filas, sale vacío."""
+    try:
+        return entregar(estado)
+    except Exception as e:  # noqa: BLE001 - lo que sea, antes que quedarse sin CSV
+        vacia = entregar({"salida": estado.get("salida")})
+        return {**vacia, "errores": [f"el CSV sale vacío: {type(e).__name__}: {e}", *vacia["errores"]]}
+
+
 def generar(estado: dict) -> dict:
+    salida = entregar(estado)  # primero el CSV: si el resto falla, la entrega ya está
+    carpeta = carpeta_salida(estado)
     rutas = estado.get("documentos") or ([estado["documento"]] if estado.get("documento") else [])
     if not rutas and estado.get("demo"):
         rutas = [str(FIXTURES / "requisitos_ejemplo.json")]
@@ -135,18 +173,13 @@ def generar(estado: dict) -> dict:
         hallazgos=estado["hallazgos"],
         clausulas_sin_cubrir=estado.get("clausulas_sin_cubrir", []),
     )
-    SALIDAS.mkdir(exist_ok=True)
-    (SALIDAS / "informe.json").write_text(inf.model_dump_json(indent=2), encoding="utf-8")
-    (SALIDAS / "hallazgos.json").write_text(
+    ruta_json, ruta_html = carpeta / "informe.json", carpeta / "informe.html"
+    ruta_json.write_text(inf.model_dump_json(indent=2), encoding="utf-8")
+    (carpeta / "hallazgos.json").write_text(
         json.dumps([h.model_dump(mode="json") for h in inf.hallazgos], indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    filas = a_filas(inf.hallazgos, inf.requisitos)
-    escribir_csv(filas, SALIDAS / "respuestas.csv")
-    ruta_html = SALIDAS / "informe.html"
     ruta_html.write_text(a_html(inf), encoding="utf-8")
-    resumen = dict(Counter(h.veredicto.value for h in inf.hallazgos))
-    return {"json": str(SALIDAS / "informe.json"), "html": str(ruta_html), "entrega": str(SALIDAS / "respuestas.csv"),
-            "resumen": resumen}
+    return {**salida, "json": str(ruta_json), "html": str(ruta_html)}
 
 
 def a_html(inf: InformeAuditoria) -> str:

@@ -6,7 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 from src import config
 from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
-from src.informe import a_filas, a_html, escribir_csv, validar_csv
+from src.informe import a_filas, a_html, entregar, escribir_csv, validar_csv
 
 
 def _h(**kw):
@@ -78,6 +78,25 @@ def test_csv_con_cabecera_oficial(tmp_path):
     filas = list(csv.DictReader(open(ruta, encoding="utf-8")))
     assert list(filas[0])[:5] == ["documento", "ubicacion", "tipo", "clausula", "justificacion"]
     assert filas[0]["tipo"] == "No cumple"
+    assert validar_csv(ruta) == []
+
+
+def test_csv_abierto_en_otro_programa_va_a_otro_nombre(tmp_path, monkeypatch):
+    original = open
+
+    def bloqueado(ruta, *args, **kw):
+        if str(ruta).endswith("respuestas.csv"):
+            raise PermissionError(13, "abierto en Excel")
+        return original(ruta, *args, **kw)
+
+    monkeypatch.setattr("builtins.open", bloqueado)
+    res = entregar({"salida": str(tmp_path), "hallazgos": [_h()], "requisitos": REQ})
+    assert "respuestas_" in res["entrega"] and res["filas"] == 1 and "abierto en otro programa" in res["errores"][0]
+    assert validar_csv(res["entrega"]) == []
+
+
+def test_un_caracter_que_no_existe_en_utf8_no_rompe_el_csv(tmp_path):
+    ruta = escribir_csv(a_filas([_h(justificacion="texto \ud800 roto")], REQ), tmp_path / "r.csv")
     assert validar_csv(ruta) == []
 
 

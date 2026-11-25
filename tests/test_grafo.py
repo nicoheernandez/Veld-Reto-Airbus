@@ -257,3 +257,107 @@ def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):
     final = correr()
     assert [(h.id, h.origen) for h in final["hallazgos"]] == [
         ("H-101", "auditor"), ("H-101-2", "regla"), ("H-101-3", "critico")]
+
+
+# ---------------------------------------------------------------- Robustez: cada etapa puede fallar
+
+RECOMENDACION = Requisito(id="DEM-SEC-005", texto="Se recomienda cifrar los datos.", documento="SRS-SEC-DEMO",
+                          ubicacion="DEM-SEC-005 (§6.3)")
+
+
+def ubicaciones(carpeta):
+    assert validar_csv(carpeta / "respuestas.csv") == []
+    return {f["ubicacion"] for f in leer_csv(carpeta / "respuestas.csv")}
+
+
+def test_si_falla_el_auditor_el_csv_sale_con_las_reglas(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION])
+    monkeypatch.setattr(auditor, "auditar", falla(RuntimeError("sin Azure")))
+    final = correr()
+    assert final["errores"] == ["auditor: RuntimeError: sin Azure"]
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+
+
+def test_si_fallan_las_reglas_el_csv_sale_con_el_auditor(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(reglas, "aplicar", falla(KeyError("columna")))
+    final = correr()
+    assert len(final["errores"]) == 1 and final["errores"][0].startswith("reglas: KeyError")
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_la_trazabilidad_o_el_critico_se_sigue(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(critico, "consistencia", falla(RuntimeError("critico roto")))
+    final = correr(clausulas=[])  # sin normativa: la trazabilidad no puede verificar nada
+    assert [e.split(":")[0] for e in final["errores"]] == ["trazabilidad", "critico"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_la_reevaluacion_no_se_repite(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo(confianza=0.4)])
+    monkeypatch.setattr(auditor, "reevaluar", falla(TimeoutError("LLM")))
+    final = correr()
+    assert final["errores"] == ["auditor: TimeoutError: LLM"] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_falla_el_informe_el_csv_ya_esta(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(informe, "a_html", falla(ValueError("plantilla")))
+    final = correr()
+    assert final["errores"] == ["informe: ValueError: plantilla"] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_si_no_se_pueden_formar_las_filas_el_csv_sale_vacio_y_se_dice(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    original = informe.a_filas
+    monkeypatch.setattr(informe, "a_filas", lambda hs, *args: falla(ValueError("fila"))() if hs else original(hs, *args))
+    final = correr()
+    assert any("el CSV sale vacío" in e for e in final["errores"]) and ubicaciones(salida) == set()
+
+
+def test_si_fallan_documentos_o_parametros_la_extraccion_vale(simular, salida, monkeypatch):
+    simular([REQ, RECOMENDACION])
+    monkeypatch.setattr(extractor, "documentos", falla(NotImplementedError("pendiente")), raising=False)
+    final = correr()
+    assert final["errores"] == ["extractor.documentos: NotImplementedError: pendiente"] and not final.get("error_grave")
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
+
+
+def test_extractor_sin_implementar_es_error_grave(simular, salida, normativa, monkeypatch, capsys):
+    monkeypatch.setattr(extractor, "extraer", falla(NotImplementedError("pendiente")))
+    monkeypatch.setattr(auditor, "auditar", falla(AssertionError("no hay nada que auditar")))
+    assert grafo.main([]) == 1
+    assert ubicaciones(salida) == set()
+    assert "El extractor no está implementado" in capsys.readouterr().err
+
+
+def test_si_el_grafo_revienta_se_rescata_el_csv(simular, salida, normativa, monkeypatch):
+    simular([REQ], [hallazgo()])
+    original = grafo.supervisor
+
+    def roto(estado):
+        if original(estado)["siguiente"] == "informe":
+            raise RuntimeError("supervisor roto")
+        return original(estado)
+
+    monkeypatch.setattr(grafo, "supervisor", roto)
+    final, _ = ejecutar(modo_lote=True)
+    assert "supervisor roto" in final["error_grave"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+
+
+def test_ctrl_c_deja_el_csv_con_lo_que_habia(simular, salida, normativa, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(critico, "consistencia", falla(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        ejecutar(modo_lote=True)
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+
+
+def test_tiempos_y_log_por_etapa(salida):
+    final, _ = ejecutar(demo=True, modo_lote=True)
+    assert set(final["tiempos"]) == set(grafo.ETAPAS) and all(t >= 0 for t in final["tiempos"].values())
+    texto = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert all(f"{etapa}: " in texto for etapa in grafo.ETAPAS) and "9 requisitos · 8 hallazgos" in texto
+    assert not grafo.log.handlers  # no se quedan abiertos
