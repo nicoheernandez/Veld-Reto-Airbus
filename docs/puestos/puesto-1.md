@@ -16,6 +16,9 @@ Eres el puesto 1. Lo tuyo es convertir los 75 PDF en objetos del contrato **con 
 ## Orden recomendado
 1. Los 9 PDF del nivel 1 (STD-SEC-001, LISTA-DOC, SRS C2L y MPS, núcleo). 2. Tablas multipágina. 3. Resto del corpus y escaneados.
 
+## Pendiente (apuntado por el puesto 5, 25/11 noche)
+- **Capturar el error por PDF dentro del extractor.** Un PDF dañado, vacío o con contraseña hace fallar `_documentos()`, y con él `extraer()`, `documentos()` y `parametros()` de todo el lote. El grafo ya lo salva (`extraer_lote` en `src/grafo.py`: busca cuál falla uno a uno y repite sin él), pero lo suyo es que el extractor se lo salte con un aviso.
+
 ## Cómo se comprueba
 - `python -m pytest -q tests/test_normativa.py tests/test_extractor.py`.
 - Criterio: todas las ubicaciones de `clave_desarrollo.csv` aparecen en tu extracción (script del puesto 4).
