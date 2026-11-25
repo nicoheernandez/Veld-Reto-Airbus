@@ -42,3 +42,4 @@ Una línea por decisión: fecha y hora · decisión · motivo (dato o fuente). C
 - 25/11 noche · Auditor: `reasoning_effort=low` · con `medium` salen los mismos hallazgos en C2L/MPS/MDR y tarda 1,7× más.
 - 25/11 noche · Si el extractor falla con todos los PDF, el grafo los prueba uno a uno, se salta los que fallen (aviso) y repite con el resto junto · un PDF dañado no puede dejar el CSV vacío, y la versión en vigor y las referencias cruzan documentos.
 - 25/11 noche · `streamlit>=1.57` · el panel usa selección de filas, `st.pills` y pestañas con estado.
+- 26/11 · Auditor: un hallazgo «No verificable» lleva la cláusula que declara el propio requisito (si es un punto IS.I.OR.200-260), no la que el LLM deduce del tema · el defecto es que no se puede verificar, no que esté mal clasificado (eso sería Trazabilidad incorrecta); con la del tema, MPS-SEC-088 salía con 220 y la clave usa la declarada en los tres casos.
