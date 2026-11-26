@@ -498,6 +498,36 @@ def test_valor_prosa_vs_estandar_detecta_incumplimiento_del_concepto_cercano():
     assert "revisión" not in hs[0].justificacion.lower()
 
 
+# C2L-SEC-026/MPS-SEC-028 (issue-36, caso real): "tras" es pura gramática ("bloquearse TRAS 2
+# horas", "revocación TRAS baja...") y aparecía en el texto de casi cualquier Parametro de plazo,
+# haciendo que "2 horas" de bloqueo de sesión emparejara con revocación (24h, cumple) en vez de con
+# bloqueo de sesión (15 min, incumple) solo por compartir esa palabra.
+PARAM_BLOQUEO_SESION = Parametro(
+    clave="bloqueo_de_sesion_por_inactividad", valor=15, unidad="minutos",
+    texto="Bloqueo de sesión por inactividad: 15 minutos",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_REVOCACION_TRAS_BAJA = Parametro(
+    clave="revocacion_tras_baja_o_cambio_de_funcion", valor=24, unidad="horas",
+    texto="Revocación tras baja o cambio de función: Máximo 24 horas",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+REQ_BLOQUEO_SESION_2H = Requisito(
+    id="C2L-SEC-026", canal="prosa", documento="SRS-SEC-C2L",
+    texto="C2L-SEC-026 — Las sesiones interactivas del subsistema C2L deberán bloquearse "
+          "automáticamente tras 2 horas de inactividad. Tipo: Tratamiento · IS.I.OR.210 · "
+          "Verif.: Prueba técnica.",
+    ubicacion="C2L-SEC-026 (§6.4)", seccion="6.4 Identidad y control de accesos (IS.I.OR.210)",
+)
+
+
+def test_valor_prosa_vs_estandar_no_confunde_bloqueo_de_sesion_con_revocacion_por_tras():
+    hs = reglas.valor_prosa_vs_estandar([REQ_BLOQUEO_SESION_2H], [PARAM_REVOCACION_TRAS_BAJA, PARAM_BLOQUEO_SESION])
+    assert len(hs) == 1
+    assert hs[0].ubicacion == "C2L-SEC-026 (§6.4)"
+    assert "15" in hs[0].justificacion and "bloqueo" in hs[0].justificacion.lower()
+
+
 def test_parametro_mas_cercano_empate_no_decide():
     """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
 

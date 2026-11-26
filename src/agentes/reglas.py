@@ -121,6 +121,13 @@ RE_PALABRA = re.compile(r"[a-z]+")
 _VACIAS = {
     "de", "la", "el", "en", "los", "las", "un", "una", "se", "a", "por", "con", "que", "para",
     "no", "su", "al", "y", "del", "o", "es", "sin", "lo", "sus",
+    # "tras" (preposición, "después de") no es un concepto: aparece en el texto de casi cualquier
+    # parámetro de plazo de STD-SEC-001 ("revocación TRAS baja...") y en casi cualquier frase de
+    # plazo del documento ("bloquearse TRAS 2 horas de inactividad") solo por gramática, no porque
+    # hablen del mismo control — falso positivo real (issue-36): "2 horas" de bloqueo de sesión
+    # (C2L-SEC-026, MPS-SEC-028) emparejaba con "revocación tras baja o cambio de función" (24h) en
+    # vez de con "bloqueo de sesión por inactividad" (15 min) solo por compartir "tras".
+    "tras",
     # Unidades de tiempo y cuantificadores: aparecen en casi cualquier parámetro numérico de
     # STD-SEC-001 (24 horas, 72 horas, 6 meses…), así que por sí solas no indican que la frase
     # hable del MISMO concepto — si cuentan como solapamiento, "72 horas de notificación" empareja
