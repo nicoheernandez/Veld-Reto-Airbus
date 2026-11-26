@@ -38,7 +38,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from evaluacion.evaluar import KIT, RAIZ, evaluar, registrar
+from evaluacion.evaluar import KIT, RAIZ, evaluar, proteger_salida, registrar
 
 RESPUESTAS = RAIZ / "salidas" / "respuestas.csv"
 LOG = RAIZ / "salidas" / "ejecucion.log"
@@ -197,6 +197,7 @@ def anotar(linea: str, notas: Path = NOTAS) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    proteger_salida()  # sus alarmas llevan «⚠»: con la salida en un archivo, en Windows no puede caerse al final
     p = argparse.ArgumentParser(description="Ejecuta el grafo y mide con el puntuador oficial, con y sin núcleo")
     p.add_argument("carpeta", nargs="?", default="datos/corpus", help="PDF o carpeta que se audita")
     p.add_argument("--version", default="sin-etiqueta", help="Etiqueta: 'main-2130', 'auditor-v2'…")
