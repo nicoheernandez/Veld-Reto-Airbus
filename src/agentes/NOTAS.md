@@ -224,3 +224,24 @@ cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de
 
 ## Salud de la extracción (issue-12, puesto 1)
 `salud.evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]` da `{archivo, codigo, estado, motivos}` por PDF, en orden. No relee los PDF: usa los argumentos del grafo y, si falta alguno, `extractor.extraccion_en_cache()` (memoria o disco; nunca extrae) y `cache/ocr`. Nunca lanza. Tarda 0,13 s en los 75 PDF dentro del proceso y 0,56 s en un proceso nuevo con la caché. Para ver la tabla: `python -m src.agentes.salud datos/corpus`. Umbrales en `docs/decisiones.md`.
+
+## Probado y descartado: contradicciones con embeddings (puesto 2)
+Rama `issue-contradicciones-embeddings` (0a76874, sin MR). En documentos con al menos `MIN_REQ_CONTRADICCIONES_EMB`
+(40) requisitos de prosa, cada requisito permisivo («podrá», «sin…», «no será necesario») se empareja con sus 2
+vecinos más cercanos por embedding (text-embedding-3-large) en otros apartados, como mucho 15 pares, en una llamada
+más de contradicciones. La selección cubre los 6 pares de la clave (la pareja sale 1.ª o 2.ª entre los vecinos).
+- En frío, sin núcleo y con semilla 0: F1 0,948 = 0,948, P 1,000, auditor 26 aciertos en las dos, reglas sin cambios,
+  0 falsos positivos nuevos. Coste: +10 llamadas de embeddings y ~10 de chat en el corpus.
+- MDR-018 ↔ 091 llega al LLM en la llamada nueva, pero no lo marca: lee «reutilizar al retirar» y «eliminar al final
+  de la vida útil» como momentos distintos, también con una regla general sobre omitir un control.
+- Única detección nueva: TLM-021 ↔ 061 (MFA frente a usuario y contraseña en mantenimiento urgente), fuera de la
+  clave; convence. No suma en la clave: no entra en main.
+- Antes, con TF-IDF de palabras: el par quedaba en la posición 281 de 3 907 (solo comparten «soportes»).
+
+## Salvaguardas del crítico (puesto 5, issue-63)
+Antes del CSV, en este orden: OCR dudoso (`confianza_ocr` < 0,65 → todo el documento a Requiere revisión), ráfaga
+(`RAFAGA_FRACCION` 0,5 de una tabla de `RAFAGA_MIN_FILAS` 10, por regla) e ID no encontrado con un escaneado de
+`confianza_ocr` < `UMBRAL_OCR_ID` 0,85 (`REGLAS_ID_NO_ENCONTRADO`). La regla sale de la primera línea de la traza
+(«regla plazo», «cruces: matriz», «proveedores: formacion»), no del ID. Medido con los degradados del puesto 1 en
+`docs/decisiones.md`. Lo que queda en n3 (61 FP: REG-VUL 27, SUP-SEC-HAL 7, REG-ACC 7, REG-FOR 6…) es de extracción
+y reglas: tablas que pierden su «Tabla N», nombres leídos como filas, fechas con punto.

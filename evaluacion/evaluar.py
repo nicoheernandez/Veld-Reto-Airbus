@@ -29,6 +29,7 @@ import importlib.util
 import io
 import json
 import re
+import sys
 from collections import Counter
 from contextlib import redirect_stdout
 from datetime import datetime
@@ -249,7 +250,16 @@ def registrar(resultado: dict, etiqueta: str, sin_nucleo: bool) -> None:
         f.write(json.dumps(linea, ensure_ascii=False) + "\n")
 
 
+def proteger_salida() -> None:
+    """Como `src/grafo.py`: en Windows, una consola o un archivo en cp1252 no puede tumbar la ejecución por un «⚠» o
+    un «↔» (UnicodeEncodeError). Lo que no se puede escribir sale como «?»; el resultado no cambia."""
+    for flujo in (sys.stdout, sys.stderr):
+        if hasattr(flujo, "reconfigure"):
+            flujo.reconfigure(errors="replace")
+
+
 if __name__ == "__main__":
+    proteger_salida()
     p = argparse.ArgumentParser()
     p.add_argument("--pred", default="salidas/respuestas.csv")
     p.add_argument("--clave", default=str(KIT / "clave_desarrollo.csv"))
