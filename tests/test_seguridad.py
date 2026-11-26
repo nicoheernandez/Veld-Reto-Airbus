@@ -537,3 +537,32 @@ def test_api_entrega_sale_saneada(tmp_path):
             filas = list(cs.csv.DictReader(f))
         assert filas and all(x["justificacion"].startswith("'=HYPERLINK") for x in filas), nombre
         assert all(not x["documento"].startswith("'") and not x["ubicacion"].startswith("'") for x in filas)
+
+
+# ===================================================================================== recorte con aviso (Paco)
+
+
+def test_recortar_deja_una_linea_en_el_log_sin_el_texto(caplog):
+    secreto = "=TEXTO_DEL_AUTOR " + "x" * 5000
+    fila = {"documento": "SRS-SEC-C2L", "ubicacion": "C2L-SEC-025 (§6.4)", "justificacion": secreto, "evidencia": "ok"}
+    with caplog.at_level("WARNING", logger="auditoria"):
+        saneada = cs.sanear_fila(fila)
+    assert len(saneada["justificacion"]) == cs.MAX_CELDA + 1  # «'» + 3999 + «…»
+    avisos = [r.getMessage() for r in caplog.records if "recortada" in r.getMessage()]
+    assert avisos == [f"CSV: celda recortada a {cs.MAX_CELDA} caracteres (tenía {len(secreto)}): "
+                      "SRS-SEC-C2L · C2L-SEC-025 (§6.4) · justificacion"]
+    assert "TEXTO_DEL_AUTOR" not in caplog.text
+
+
+def test_sin_recorte_no_hay_aviso(caplog):
+    with caplog.at_level("WARNING", logger="auditoria"):
+        cs.sanear_fila({"documento": "A", "ubicacion": "B", "justificacion": "x" * cs.MAX_CELDA})
+        cs.sanear_celda("y" * 5000)  # sin `donde` (escribir_entrega): recorta en silencio, ya avisó escribir_csv
+    assert "recortada" not in caplog.text
+
+
+def test_escribir_csv_avisa_una_vez_por_celda_recortada(tmp_path, caplog):
+    filas = [_fila(justificacion="z" * 5000)]
+    with caplog.at_level("WARNING", logger="auditoria"):
+        informe.escribir_csv(filas, tmp_path / "respuestas.csv")
+    assert caplog.text.count("celda recortada") == 1 and "SRS-SEC-C2L · C2L-SEC-025 (§6.4) · justificacion" in caplog.text
