@@ -13,8 +13,8 @@
         "familia": "01_especificaciones",
         "escaneado": false,
         "requisitos": 11,
-        "no_cumple": 5,
         "hallazgos": 6,
+        "no_cumple": 5,
         "auditado": true,
         "salud": {
           "estado": "ambar",
@@ -31,8 +31,8 @@
         "familia": "02_politicas_y_estandares",
         "escaneado": false,
         "requisitos": 0,
-        "no_cumple": 0,
         "hallazgos": 0,
+        "no_cumple": 0,
         "auditado": false,
         "salud": {
           "estado": "verde",

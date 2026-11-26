@@ -3,17 +3,17 @@
     "metodo": "POST",
     "ruta": "/api/revision",
     "cuerpo": {
-      "id": "H-101",
+      "id": "H-002",
       "documento": "SRS-SEC-DEMO",
       "estado": "aprobado",
       "revisor": "Auditora ISMS",
       "correccion": {
-        "clausula": "IS.I.OR.2O5"
+        "clausula": "IS.I.OR.205"
       }
     }
   },
   "codigo": 400,
   "respuesta": {
-    "error": "«correccion» solo vale con estado «corregido»"
+    "error": "La corrección solo vale con el estado «corregido»"
   }
 }
