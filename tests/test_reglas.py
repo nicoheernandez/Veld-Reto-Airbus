@@ -1644,3 +1644,139 @@ def test_riesgo_bajo_sin_tratamiento_no_es_defecto():
 def test_riesgo_alto_sin_tratamiento_cita_texto_real():
     for h in reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_SIN_TRATAMIENTO]):
         assert h.citas[0].texto_literal in FILA_RIESGO_ALTO_SIN_TRATAMIENTO.texto
+
+
+# AUD-2026-01 (issue-35, escaneado, sin OCR en este entorno): tabla de seguimiento de hallazgos/
+# acciones. Valores reales leídos a mano del PDF (Tabla 3, §4; Tabla 5, §6), sin extracción real
+# con la que validar aquí (ver notas-claude/estado.md).
+DOC_AUD_DEMO = Documento(codigo="AUD-2026-DEMO", fecha="2026-05-26", familia="09_auditorias_y_revision",
+                         nivel="registro", escaneado=True)
+
+FILA_SEG_OK = Requisito(
+    id="H-01-01", texto="ID: H-01-01 · Responsable: R. Ferrer · Fecha límite: 2026-04-26 · Cierre: 2026-02-12 · "
+                        "Evidencia: EV-AUD-654 · Verificado por: Q. Echeverría",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-01", tabla="Tabla 3",
+    columnas={"ID": "H-01-01", "Responsable": "R. Ferrer", "Fecha límite": "2026-04-26", "Cierre": "2026-02-12",
+              "Evidencia": "EV-AUD-654", "Verificado por": "Q. Echeverría"},
+)
+FILA_SEG_EVIDENCIA_VACIA = Requisito(
+    id="H-01-09", texto="ID: H-01-09 · Responsable: N. Beltrán · Fecha límite: 2026-04-26 · Cierre: 2026-03-09 · "
+                        "Evidencia: — · Verificado por: S. Gallardo",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-09", tabla="Tabla 3",
+    columnas={"ID": "H-01-09", "Responsable": "N. Beltrán", "Fecha límite": "2026-04-26", "Cierre": "2026-03-09",
+              "Evidencia": "—", "Verificado por": "S. Gallardo"},
+)
+FILA_SEG_VERIFICADO_IGUAL_RESPONSABLE = Requisito(
+    id="H-01-02", texto="ID: H-01-02 · Responsable: N. Beltrán · Fecha límite: 2026-04-26 · Cierre: 2026-03-25 · "
+                        "Evidencia: EV-AUD-708 · Verificado por: N. Beltrán",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-02", tabla="Tabla 3",
+    columnas={"ID": "H-01-02", "Responsable": "N. Beltrán", "Fecha límite": "2026-04-26", "Cierre": "2026-03-25",
+              "Evidencia": "EV-AUD-708", "Verificado por": "N. Beltrán"},
+)
+FILA_SEG_ABIERTA_VENCIDA = Requisito(
+    id="H-01-14", texto="ID: H-01-14 · Responsable: U. Iglesias · Fecha límite: 2026-04-26 · Cierre: Abierto · "
+                        "Evidencia: — · Verificado por: —",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-14", tabla="Tabla 3",
+    columnas={"ID": "H-01-14", "Responsable": "U. Iglesias", "Fecha límite": "2026-04-26", "Cierre": "Abierto",
+              "Evidencia": "—", "Verificado por": "—"},
+)
+FILA_SEG_ABIERTA_AUN_VIGENTE = Requisito(
+    id="H-01-07", texto="ID: H-01-07 · Responsable: H. Salcedo · Fecha límite: 2026-09-14 · Cierre: Abierto · "
+                        "Evidencia: — · Verificado por: —",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-07", tabla="Tabla 3",
+    columnas={"ID": "H-01-07", "Responsable": "H. Salcedo", "Fecha límite": "2026-09-14", "Cierre": "Abierto",
+              "Evidencia": "—", "Verificado por": "—"},
+)
+FILA_SEG_OBSERVACION = Requisito(
+    id="H-01-03", texto="ID: H-01-03 · Responsable: F. Quiroga · Fecha límite: — · Cierre: — · Evidencia: — · "
+                        "Verificado por: —",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-03", tabla="Tabla 3",
+    columnas={"ID": "H-01-03", "Responsable": "F. Quiroga", "Fecha límite": "—", "Cierre": "—", "Evidencia": "—",
+              "Verificado por": "—"},
+)
+# Tabla 5 (§6): sin "Fecha límite", el estado es categórico ("Cerrado"/"Abierto, con el plazo vencido").
+FILA_SEG5_CERRADA_OK = Requisito(
+    id="H-25-01", texto="ID: H-25-01 · Tipo: NC mayor · Estado: Cerrado · Evidencia de cierre: EV-AUD-922",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 5 (§6), H-25-01", tabla="Tabla 5",
+    columnas={"ID": "H-25-01", "Tipo": "NC mayor", "Estado": "Cerrado", "Evidencia de cierre": "EV-AUD-922"},
+)
+FILA_SEG5_CERRADA_SIN_EVIDENCIA = Requisito(
+    id="H-25-03", texto="ID: H-25-03 · Tipo: NC menor · Estado: Cerrado · Evidencia de cierre: —",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 5 (§6), H-25-03", tabla="Tabla 5",
+    columnas={"ID": "H-25-03", "Tipo": "NC menor", "Estado": "Cerrado", "Evidencia de cierre": "—"},
+)
+FILA_SEG5_ABIERTA_VENCIDA = Requisito(
+    id="H-25-05", texto="ID: H-25-05 · Tipo: NC menor · Estado: Abierto, con el plazo vencido · "
+                        "Evidencia de cierre: —",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 5 (§6), H-25-05", tabla="Tabla 5",
+    columnas={"ID": "H-25-05", "Tipo": "NC menor", "Estado": "Abierto, con el plazo vencido",
+              "Evidencia de cierre": "—"},
+)
+
+
+def test_seguimiento_cerrada_con_evidencia_distinto_verificador_no_es_defecto():
+    assert reglas.seguimiento_accion_incoherente([FILA_SEG_OK], [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_cerrada_sin_evidencia_es_defecto():
+    hs = reglas.seguimiento_accion_incoherente([FILA_SEG_EVIDENCIA_VACIA], [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "evidencia" in hs[0].traza[0] or "evidencia" in hs[0].justificacion.lower()
+
+
+def test_seguimiento_verificado_igual_responsable_es_defecto():
+    hs = reglas.seguimiento_accion_incoherente([FILA_SEG_VERIFICADO_IGUAL_RESPONSABLE], [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "N. Beltrán" in hs[0].justificacion
+
+
+def test_seguimiento_abierta_con_fecha_limite_vencida_es_defecto():
+    hs = reglas.seguimiento_accion_incoherente([FILA_SEG_ABIERTA_VENCIDA], [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_seguimiento_abierta_aun_dentro_de_plazo_no_es_defecto():
+    assert reglas.seguimiento_accion_incoherente([FILA_SEG_ABIERTA_AUN_VIGENTE], [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_observacion_sin_plazo_no_es_defecto():
+    """Falso positivo evitado: una Observación sin Fecha límite/Cierre/Evidencia/Verificado (todo
+
+    '—') no es una acción pendiente de seguimiento, es una fila sin acción asociada.
+    """
+    assert reglas.seguimiento_accion_incoherente([FILA_SEG_OBSERVACION], [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_tabla5_cerrada_con_evidencia_no_es_defecto():
+    assert reglas.seguimiento_accion_incoherente([FILA_SEG5_CERRADA_OK], [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_tabla5_cerrada_sin_evidencia_es_defecto():
+    hs = reglas.seguimiento_accion_incoherente([FILA_SEG5_CERRADA_SIN_EVIDENCIA], [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_seguimiento_tabla5_abierta_vencida_sin_fecha_limite_es_defecto():
+    """El propio documento dice «vencido» en el estado: no hace falta Fecha límite para flagarlo."""
+    hs = reglas.seguimiento_accion_incoherente([FILA_SEG5_ABIERTA_VENCIDA], [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_seguimiento_sin_documentos_no_calcula_vencido_pero_si_lo_categorico():
+    """Sin `documentos` no se puede comprobar la fecha límite, pero sí los dos defectos categóricos."""
+    hs = reglas.seguimiento_accion_incoherente(
+        [FILA_SEG_EVIDENCIA_VACIA, FILA_SEG_VERIFICADO_IGUAL_RESPONSABLE, FILA_SEG_ABIERTA_VENCIDA])
+    ids = {h.requisito_ids[0] for h in hs}
+    assert ids == {"H-01-09", "H-01-02"}
+
+
+def test_seguimiento_accion_incoherente_cita_texto_real():
+    filas = [FILA_SEG_EVIDENCIA_VACIA, FILA_SEG_VERIFICADO_IGUAL_RESPONSABLE, FILA_SEG_ABIERTA_VENCIDA]
+    for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto

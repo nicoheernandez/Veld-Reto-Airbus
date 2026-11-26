@@ -68,6 +68,10 @@ Hechas (con tests):
   misma fecha.
 - `riesgo_alto_sin_tratamiento` (EVR-*, Tabla 8 de las SRS): riesgo de "Nivel" "Alto" con
   "Tratamiento" "Ninguno"/"asumido": no se puede asumir sin más, tiene que tratarse.
+- `seguimiento_accion_incoherente` (tabla de seguimiento de hallazgos o acciones, p. ej. auditorías
+  internas): cerrada sin evidencia, "Verificado por" igual al "Responsable", o sigue abierta con su
+  "Fecha límite" vencida a la fecha de corte del documento (o el propio documento ya dice "vencido"
+  en el estado, sin "Fecha límite" que recalcular).
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -1345,6 +1349,111 @@ def limite_vencido_con_estado_activo(
     return out
 
 
+_CIERRE_PALABRAS = {"cierre"}
+_EVIDENCIA_PALABRAS = {"evidencia"}
+_RESPONSABLE_PALABRAS = {"responsable"}
+_VERIFICADO_PALABRAS = {"verificado"}
+_CERRADA_RAICES = ("cerrad",)
+_VENCIDO_RAICES = ("vencid",)
+
+
+def _fila_cerrada(cierre: tuple[str, str] | None, estado: tuple[str, str] | None) -> bool | None:
+    """True si la fila está cerrada, False si sigue abierta, None si no es interpretable.
+
+    Dos formas de saberlo, según qué tenga la tabla: una columna "Cierre" con fecha o "Abierto"
+    (como en `plazo_registro`, vía `_valor_fecha_o_abierta`), o una columna "Estado" categórica
+    ("Cerrado"/"Abierto..."), como las tablas de seguimiento de auditorías.
+    """
+    if cierre and cierre[1]:
+        fecha, abierta = _valor_fecha_o_abierta(cierre[1])
+        if fecha is not None:
+            return True
+        if abierta:
+            return False
+    if estado and estado[1]:
+        compacto = re.sub(r"[^a-z]", "", _sin_acentos(estado[1].strip().lower()))
+        if any(raiz in compacto for raiz in _CERRADA_RAICES):
+            return True
+        if any(raiz in compacto for raiz in _ABIERTA_RAICES):
+            return False
+    return None
+
+
+def seguimiento_accion_incoherente(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Tabla de seguimiento de hallazgos o acciones (auditorías, no conformidades, planes de
+
+    acción…), reconocida por vocabulario de cabecera — nunca por nombre de documento: "Cierre" o
+    "Estado" (si está cerrada o sigue abierta), "Evidencia", "Responsable", "Verificado por" y
+    "Fecha límite". Tres defectos, todos categóricos o con la fecha de corte del propio documento
+    (sin ningún `Parametro` de STD-SEC-001):
+    - cerrada sin evidencia (columna "Evidencia" vacía o "—" con la fila ya cerrada): el propio
+      criterio de cierre de una auditoría exige evidencia verificada, no basta con la fecha;
+    - "Verificado por" es la misma persona que el "Responsable" de la acción: sin segregación de
+      funciones, la verificación no es independiente;
+    - sigue abierta con su "Fecha límite" anterior a la fecha de corte del documento, o el propio
+      documento ya dice "vencido" en el estado (sin "Fecha límite" que recalcular, como una tabla
+      de seguimiento de auditorías anteriores que solo trae el estado).
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        # Exacta, no por solapamiento: "Evidencia de cierre" también contiene "cierre" y no es la
+        # columna de cierre de la fila (falso positivo real al escribir los tests de esta regla).
+        cierre = _col_por_palabras_exactas(r, _CIERRE_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        if cierre is None and estado is None:
+            continue  # no es una fila de seguimiento: no hay con qué saber si está cerrada
+        cerrada = _fila_cerrada(cierre, estado)
+
+        evidencia = _col_por_palabras(r, _EVIDENCIA_PALABRAS)
+        if cerrada is True and evidencia and not _codigo_citado(evidencia[1]):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Cerrada sin evidencia ({evidencia[0]}: «{evidencia[1]}»): un hallazgo se cierra "
+                "con evidencia verificada, no basta con la fecha de cierre.",
+                f"{(cierre or estado)[0]}: {(cierre or estado)[1]}", "seguimiento_evidencia",
+            ))
+
+        responsable = _col_por_palabras(r, _RESPONSABLE_PALABRAS)
+        verificado = _col_por_palabras(r, _VERIFICADO_PALABRAS)
+        if (responsable and responsable[1] and verificado and verificado[1]
+                and _sin_acentos(responsable[1].strip().lower()) == _sin_acentos(verificado[1].strip().lower())):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"{verificado[0]} ({verificado[1]}) es la misma persona que {responsable[0]} "
+                f"({responsable[1]}): la verificación no es independiente.",
+                f"{verificado[0]}: {verificado[1]}", "seguimiento_verificacion",
+            ))
+
+        if cerrada is False:
+            limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+            fecha_limite = _fecha(limite[1]) if limite and limite[1] else None
+            doc = docs.get(r.documento)
+            corte = _fecha(doc.fecha) if doc else None
+            vencido_explicito = bool(
+                estado and estado[1] and any(raiz in _sin_acentos(estado[1].lower()) for raiz in _VENCIDO_RAICES)
+            )
+            if fecha_limite is not None and corte is not None and corte > fecha_limite:
+                dias = (corte - fecha_limite).days
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                    f"Sigue abierta con {limite[0]}: {limite[1]}, {dias} días antes de la fecha de "
+                    f"corte del documento ({doc.fecha}).",
+                    f"{limite[0]}: {limite[1]}", "seguimiento_vencido",
+                ))
+            elif limite is None and vencido_explicito:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                    f"Sigue abierta y vencida según el propio documento ({estado[0]}: {estado[1]}).",
+                    f"{estado[0]}: {estado[1]}", "seguimiento_vencido",
+                ))
+    return out
+
+
 _TIPO_PALABRAS = {"tipo"}
 _MFA_PALABRAS = {"mfa"}
 _PRIVILEGIADA = {"privilegiada", "privilegiado"}
@@ -1929,6 +2038,7 @@ REGLAS_ACTIVAS = [
     ("cruce_version_lista_doc", lambda req, par, doc: cruce_version_lista_doc(req, doc)),
     ("plazo_evento_recurrente_por_sistema", lambda req, par, doc: plazo_evento_recurrente_por_sistema(req, par, doc)),
     ("limite_vencido_con_estado_activo", lambda req, par, doc: limite_vencido_con_estado_activo(req, doc)),
+    ("seguimiento_accion_incoherente", lambda req, par, doc: seguimiento_accion_incoherente(req, doc)),
     ("cuenta_privilegiada_insegura", lambda req, par, doc: cuenta_privilegiada_insegura(req)),
     ("revision_accesos_incoherente", lambda req, par, doc: revision_accesos_incoherente(req)),
     ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc: vulnerabilidad_cerrada_sin_verificar(req)),
