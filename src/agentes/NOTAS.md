@@ -78,6 +78,15 @@
   que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
   requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
 
+## Coste de Azure del extractor por ejecución (26/11, 75 PDF en frío, sin caché)
+- **Document Intelligence ('prebuilt-layout')**: 13 llamadas, una por escaneado: 8 SUP-SEC (4 páginas cada uno),
+  AUD-2026-01/02/03 (4) y ACT-RD-2025/2026 (3). **50 páginas en total.** Los otros 62 PDF tienen texto y no se envían.
+- **Visión (plan B)**: **0 llamadas.** Solo se usa si Document Intelligence falla en un documento o en una página. En
+  el peor caso (DI caído entero) serían 50 llamadas, una por página. Las figuras (59 llamadas de visión) son del
+  puesto 4, no del extractor.
+- Con la caché (`cache/ocr/`, por hash del PDF), la segunda ejecución hace 0 llamadas. Los diagnósticos
+  (`--escaneados-sinteticos`) no forman parte de la ejecución: su coste va aparte.
+
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
 - 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**; con el OCR en caché y sin caché de extracción, 53 s
   (26/11; una pasada de 429 s el mismo día fue la máquina, no el código: medido documento a documento). Con caché caliente: ~4 s. Diagnóstico: ~18 s.

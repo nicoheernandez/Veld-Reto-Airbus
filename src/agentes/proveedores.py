@@ -105,12 +105,37 @@ def _hallazgo(r: Requisito, tipo: TipoHallazgo, clausula: str, justificacion: st
     )
 
 
+def ubicacion_pregunta(r: Requisito, pid: str | None) -> str:
+    """La ubicación de una pregunta termina en su ID: si el extractor la desempató con el texto de la respuesta
+    ('Tabla 5 (§6), P-10 (Los parches…)'), se corta ahí ('Tabla 5 (§6), P-10'), que es el formato de la clave."""
+    u = r.ubicacion or r.id
+    if pid and (m := re.search(rf"(?<![\w-]){re.escape(pid)}(?![\w-])", u)):
+        return u[:m.end()]
+    return u
+
+
+def _una_por_pregunta(preguntas: list[Requisito]) -> list[Requisito]:
+    """Una fila por (tabla, ID de pregunta): si el OCR dejó dos con el mismo ID, la más completa (más celdas llenas;
+    a igualdad, la primera). No se distinguen por el texto de la respuesta."""
+    elegidas: dict[tuple[str | None, str], Requisito] = {}
+    orden: list[tuple[str | None, str]] = []
+    for r in preguntas:
+        clave = (r.tabla, _id_pregunta(r) or r.id)
+        llenas = sum(bool((v or "").strip()) for v in r.columnas.values())
+        if clave not in elegidas:
+            orden.append(clave)
+            elegidas[clave] = r
+        elif llenas > sum(bool((v or "").strip()) for v in elegidas[clave].columnas.values()):
+            elegidas[clave] = r
+    return [elegidas[c] for c in orden]
+
+
 class _Declaracion:
     """Lo que hace falta de un documento con cuestionario: sus filas, su fecha y la correspondencia con el anexo."""
 
     def __init__(self, codigo: str, reqs: list[Requisito], todos: list[Requisito], doc: Documento | None):
         self.codigo, self.reqs, self.doc = codigo, reqs, doc
-        self.preguntas = [r for r in reqs if _es_pregunta(r)]
+        self.preguntas = _una_por_pregunta([r for r in reqs if _es_pregunta(r)])
         self.fecha = _fecha(doc.fecha) if doc else None
         prosa = " ".join(r.texto or "" for r in reqs if r.canal == "prosa")
         m = RE_CORRESPONDENCIA.search(prosa)
@@ -147,7 +172,7 @@ def _respuestas(d: _Declaracion) -> list[Hallazgo]:
             r, TipoHallazgo.NO_CUMPLE, d.clausula(pid, "respuesta"),
             f"A «{pregunta.strip()}» ({pid or r.id}) el proveedor responde «{resp.strip()}»: "
             f"{'un «Sí» con salvedad' if parcial else 'no es un «Sí»'}, así que no cumple el requisito{exige}.",
-            citas, "respuesta", otros=[anexo] if anexo else None))
+            citas, "respuesta", ubicacion=ubicacion_pregunta(r, pid), otros=[anexo] if anexo else None))
     return out
 
 
@@ -174,7 +199,7 @@ def _subcontratas(d: _Declaracion) -> list[Hallazgo]:
                 f"Subcontratista con «{literal}», pero a «{_columna(pregunta, 'pregunta')[1].strip()}» ({pid}) el "
                 f"proveedor responde «{resp.strip()}».",
                 [_cita(r, literal), _cita(pregunta, resp.strip())], "subcontrata",
-                ubicacion=f"{r.ubicacion} ↔ {pid}" if pid else None, otros=[pregunta]))
+                ubicacion=f"{r.ubicacion} ↔ {pid}" if pid else None, otros=[pregunta]))  # la fila de la subcontrata
         else:
             out.append(_hallazgo(
                 r, TipoHallazgo.NO_CUMPLE, CLAUSULA_POR_PATRON["subcontrata"],
