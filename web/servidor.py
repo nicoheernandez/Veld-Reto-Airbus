@@ -13,6 +13,17 @@ Rutas:
                                   «pendiente» deshace la decisión (la quita de revision.json)
   POST /api/ayuda                 {"id", "documento", "modo": explicar|corregir} → ayuda de Azure OpenAI (web/ayuda.py)
                                   Solo si el chat de Azure está configurado en .env y no se arranca con --sin-ia
+API de datos (contrato v1.1, sección 7; la lógica está en web/datos.py):
+  GET  /api/resumen               totales con las decisiones aplicadas
+  GET  /api/hallazgos             filtros familia, documento, tipo, veredicto, clausula, origen, salud, estado_revision,
+                                  texto; paginación limite/desde
+  GET  /api/hallazgos/<id>?documento=   detalle (409 si el aviso ya no está)
+  GET  /api/documentos            fichas con requisitos, hallazgos, auditado y salud (null sin semáforo)
+  GET  /api/informe.html          informe regenerado con las decisiones
+  POST /api/revision              además: "estado": "corregido" con "correccion" {veredicto, tipo, ubicacion, clausula,
+                                  justificacion}
+  POST /api/entrega               {"alcance": todo|aprobados} → respuestas_revisado.csv y respuestas_entrega_revisado.csv
+                                  (la única ruta que escribe CSV; nunca toca respuestas.csv ni respuestas_entrega.csv)
 """
 
 from __future__ import annotations
@@ -23,18 +34,23 @@ import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from contextlib import nullcontext
+from urllib.parse import parse_qs, unquote
 
 from src.config import SALIDAS
 from src.esquemas import InformeAuditoria
 from src.informe import indexar
 from src.informe.revision import ARCHIVO, clave, decidir, guardar, leer
+from web import datos
 from web.ayuda import Asistente, AyudaNoDisponible
 
 PAGINA = Path(__file__).resolve().parent / "index.html"
 PUBLICOS = ("informe.json", "documentos_info.json", ARCHIVO)  # lo único de salidas/ que se sirve
 MAX_CUERPO = 64 * 1024
-_ESCRIBIENDO = Lock()  # dos revisores a la vez no se pisan revision.json
+_ESCRIBIENDO = datos.ESCRIBIENDO  # dos revisores a la vez no se pisan revision.json; tampoco una entrega
+_sin_cerrojo = nullcontext()  # las lecturas no esperan a nadie (los JSON se sustituyen con os.replace)
+LECTURAS = {"/api/resumen": lambda c, q: datos.resumen(c), "/api/hallazgos": datos.hallazgos,
+            "/api/documentos": datos.documentos}
 
 
 def cargar_informe(carpeta: Path) -> InformeAuditoria:
@@ -44,8 +60,9 @@ def cargar_informe(carpeta: Path) -> InformeAuditoria:
 def registrar(carpeta: Path, cuerpo: dict) -> dict:
     """Aplica una decisión de la página. ValueError con el motivo si no se puede (la página lo enseña)."""
     estado = cuerpo.get("estado")
-    if estado not in ("aprobado", "rechazado", "pendiente"):
-        raise ValueError("Estado no válido: aprobado, rechazado o pendiente")
+    if estado not in ("aprobado", "rechazado", "pendiente", "corregido"):
+        raise ValueError("Estado no válido: aprobado, rechazado, corregido o pendiente")
+    campos = datos.correccion(cuerpo)  # solo con «corregido»; ValueError si no encaja
     informe = cargar_informe(carpeta)
     h = next((x for x in informe.hallazgos if x.id == cuerpo.get("id")), None)
     # Los H-xxx cambian en cada ejecución: si el documento no cuadra, la página tiene un informe viejo
@@ -57,8 +74,11 @@ def registrar(carpeta: Path, cuerpo: dict) -> dict:
         if estado == "pendiente":
             quitar(carpeta, k)
             return {"clave": k, "estado": "pendiente"}
-        d = decidir(h, indice, estado, str(cuerpo.get("revisor") or ""), str(cuerpo.get("comentario") or ""))
+        # «corregido» es aprobar con campos cambiados (revision.decidir); sin ningún cambio real queda «aprobado»
+        d = decidir(h, indice, "aprobado" if estado == "corregido" else estado, str(cuerpo.get("revisor") or ""),
+                    str(cuerpo.get("comentario") or ""), campos=campos)
         guardar(carpeta, k, d)
+    # Un «No cumple» sin ninguna cita no llega aquí: decidir da ValueError (400), así que nunca sale en el CSV
     return {"clave": k, **d.model_dump(mode="json", exclude_none=True)}
 
 
@@ -101,8 +121,35 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
         def _json(self, codigo: int, objeto) -> None:
             self._enviar(codigo, json.dumps(objeto, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+        def _datos(self, funcion, *args, html: bool = False):
+            """Una ruta de la API de datos, con los errores del contrato (400, 404, 409) y sin trazas."""
+            try:
+                with _ESCRIBIENDO if funcion is datos.entregar else _sin_cerrojo:
+                    r = funcion(carpeta, *args)
+            except FileNotFoundError as e:
+                return self._json(404, {"error": str(e) or "No hay informe: ejecuta el grafo primero"})
+            except PermissionError as e:
+                return self._json(409, {"error": str(e)})
+            except LookupError as e:
+                return self._json(409, {"error": str(e)})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:  # noqa: BLE001 - la página enseña la frase; el tipo, solo en la consola
+                print(f"error en {self.path.split('?')[0]}: {type(e).__name__}", flush=True)
+                return self._json(500, {"error": "Error interno del servidor: repite o revisa la consola"})
+            if html:
+                return self._enviar(200, r.encode("utf-8"), "text/html; charset=utf-8")
+            return self._json(200, r)
+
         def do_GET(self):
-            ruta = self.path.split("?")[0].split("#")[0]
+            ruta, _, consulta = self.path.split("#")[0].partition("?")
+            q = parse_qs(consulta, keep_blank_values=True)
+            if ruta in LECTURAS:
+                return self._datos(LECTURAS[ruta], q)
+            if ruta.startswith("/api/hallazgos/") and (id_ := unquote(ruta.removeprefix("/api/hallazgos/"))):
+                return self._datos(datos.detalle, id_, (q.get("documento") or [None])[-1])
+            if ruta == "/api/informe.html":
+                return self._datos(datos.informe_html, html=True)
             if ruta in ("/", "/index.html"):
                 return self._enviar(200, PAGINA.read_bytes(), "text/html; charset=utf-8")
             if ruta == "/api/estado":
@@ -120,7 +167,7 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
 
         def do_POST(self):
             ruta = self.path.split("?")[0]
-            if ruta not in ("/api/revision", "/api/ayuda") or (ruta == "/api/ayuda" and asistente is None):
+            if ruta not in ("/api/revision", "/api/ayuda", "/api/entrega") or (ruta == "/api/ayuda" and asistente is None):
                 return self._json(404, {"error": "No encontrado"})
             try:
                 largo = int(self.headers.get("Content-Length") or 0)
@@ -129,6 +176,8 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
                 cuerpo = json.loads(self.rfile.read(largo))
                 if not isinstance(cuerpo, dict):
                     raise ValueError("Se esperaba un objeto JSON")
+                if ruta == "/api/entrega":
+                    return self._datos(datos.entregar, cuerpo)
                 if ruta == "/api/ayuda":
                     return self._json(200, asistente.responder(cargar_informe(carpeta), cuerpo))
                 return self._json(200, registrar(carpeta, cuerpo))

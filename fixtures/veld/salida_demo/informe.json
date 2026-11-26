@@ -1,0 +1,504 @@
+{
+  "documento": "C:\\Users\\pacom\\Desktop\\Hackaton-Indesia\\hack-ai05\\fixtures\\requisitos_ejemplo.json",
+  "sha256_documento": "d6b5504c7efd8a48bc0c234266293beab0233c221302012c50319156b87830cb",
+  "normativa": "Ejemplo para pruebas (sustituir por las EAR de la EASA)",
+  "sha256_normativa": null,
+  "requisitos": [
+    {
+      "id": "DEM-SEC-001",
+      "texto": "Todo el personal con acceso recibirá formación anual en seguridad de la información y se registrará su competencia.",
+      "tipo": "organizativo",
+      "seccion": "6.9 Personal y formación (IS.I.OR.240)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-001 (§6.9)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.240",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-002",
+      "texto": "El sistema deberá registrar los eventos de auditoría de todos los accesos administrativos.",
+      "tipo": "seguridad",
+      "seccion": "6.5 Registro, auditoría y conservación (IS.I.OR.245)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-002 (§6.5)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.245",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-003",
+      "texto": "Se realizará una evaluación de riesgos antes de cada cambio de configuración.",
+      "tipo": "proceso",
+      "seccion": "6.2 Evaluación del riesgo (IS.I.OR.205)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-003 (§6.2)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.205",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-004",
+      "texto": "Los incidentes se notificarán a la autoridad competente en un plazo máximo de 72 horas a través del portal de notificación.",
+      "tipo": "proceso",
+      "seccion": "6.7 Mejora continua (IS.I.OR.230)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-004 (§6.7)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.230",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-005",
+      "texto": "Se recomienda cifrar en reposo los datos de configuración.",
+      "tipo": "seguridad",
+      "seccion": "6.3 Control de cambios (IS.I.OR.210)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-005 (§6.3)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.210",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-006",
+      "texto": "El sistema deberá ser adecuadamente seguro frente a amenazas.",
+      "tipo": "seguridad",
+      "seccion": "6.13 Protección de las comunicaciones (IS.I.OR.210)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-006 (§6.13)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.210",
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "DEM-SEC-007",
+      "texto": "Los accesos remotos cumplirán lo establecido en DEM-SEC-099.",
+      "tipo": "seguridad",
+      "seccion": "6.4 Identidad y control de accesos (IS.I.OR.210)",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-007 (§6.4)",
+      "canal": "prosa",
+      "tabla": null,
+      "columnas": {},
+      "clausula_declarada": "IS.I.OR.210",
+      "referencias": [
+        "DEM-SEC-099"
+      ],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "RSK-DEM-01",
+      "texto": "ID: RSK-DEM-01 · Riesgo: Acceso remoto no autorizado · P: 4 · I: 4 · Nivel: Bajo",
+      "tipo": "otro",
+      "seccion": "9",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "Tabla 8 (§9), RSK-DEM-01",
+      "canal": "tabla",
+      "tabla": "Tabla 8",
+      "columnas": {
+        "ID": "RSK-DEM-01",
+        "Riesgo": "Acceso remoto no autorizado",
+        "P": "4",
+        "I": "4",
+        "Nivel": "Bajo"
+      },
+      "clausula_declarada": null,
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "RSK-DEM-02",
+      "texto": "ID: RSK-DEM-02 · Riesgo: Pérdida de datos · P: 2 · I: 2 · Nivel: Bajo",
+      "tipo": "otro",
+      "seccion": "9",
+      "pagina": null,
+      "figuras": [],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "Tabla 8 (§9), RSK-DEM-02",
+      "canal": "tabla",
+      "tabla": "Tabla 8",
+      "columnas": {
+        "ID": "RSK-DEM-02",
+        "Riesgo": "Pérdida de datos",
+        "P": "2",
+        "I": "2",
+        "Nivel": "Bajo"
+      },
+      "clausula_declarada": null,
+      "referencias": [],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "Figura 1",
+      "texto": "Figura 1. Arquitectura de red del sistema demo — Pasos: Solicitud → Aprobación → Alta",
+      "tipo": "otro",
+      "seccion": "§2.3",
+      "pagina": 4,
+      "figuras": [
+        "flujo: Figura 1. Arquitectura de red del sistema demo"
+      ],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "Figura 1 (§2.3)",
+      "canal": "figura",
+      "tabla": "Figura 1",
+      "columnas": {},
+      "clausula_declarada": null,
+      "referencias": [
+        "§2.3"
+      ],
+      "celdas_dudosas": {}
+    },
+    {
+      "id": "Figura 2",
+      "texto": "Figura 2. Flujo de alta y aprobación de accesos — Pasos: Solicitud → Aprobación → Alta",
+      "tipo": "otro",
+      "seccion": "§3.1",
+      "pagina": 7,
+      "figuras": [
+        "flujo: Figura 2. Flujo de alta y aprobación de accesos"
+      ],
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "Figura 2 (§3.1)",
+      "canal": "figura",
+      "tabla": "Figura 2",
+      "columnas": {},
+      "clausula_declarada": null,
+      "referencias": [
+        "§3.1"
+      ],
+      "celdas_dudosas": {}
+    }
+  ],
+  "hallazgos": [
+    {
+      "id": "H-001",
+      "tipo": "No cumple",
+      "requisito_ids": [
+        "DEM-SEC-001"
+      ],
+      "veredicto": "Cumple",
+      "justificacion": "Define formación anual y registro de la competencia.",
+      "citas": [
+        {
+          "clausula_id": "IS.I.OR.240",
+          "texto_literal": "tiene la competencia y la formación necesarias en seguridad de la información",
+          "tipo": "norma",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.92,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": null,
+      "clausula": null,
+      "canal": null,
+      "origen": "auditor",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": null,
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "auditor: veredicto inicial",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "H-002",
+      "tipo": "Cobertura faltante",
+      "requisito_ids": [
+        "DEM-SEC-002"
+      ],
+      "veredicto": "No cumple",
+      "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
+      "citas": [
+        {
+          "clausula_id": "IS.I.OR.245",
+          "texto_literal": "durante un periodo de retención definido",
+          "tipo": "norma",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.88,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": null,
+      "clausula": null,
+      "canal": null,
+      "origen": "auditor",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": "registrar los eventos de auditoría",
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "auditor: veredicto inicial",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "H-003",
+      "tipo": "No cumple",
+      "requisito_ids": [
+        "DEM-SEC-003"
+      ],
+      "veredicto": "Requiere revisión",
+      "justificacion": "Prevé la evaluación de riesgos pero no fija criterios de severidad ni probabilidad.",
+      "citas": [
+        {
+          "clausula_id": "IS.I.OR.205",
+          "texto_literal": "evaluará su severidad y probabilidad con criterios definidos",
+          "tipo": "norma",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.55,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": null,
+      "clausula": null,
+      "canal": null,
+      "origen": "auditor",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": null,
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 1,
+      "traza": [
+        "auditor: veredicto inicial",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "auditor: reevaluado tras crítica (confianza baja: justifica con la cláusula exacta o pasa a Requiere revisión)",
+        "auditor: confianza baja tras reevaluar → Requiere revisión",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "H-004",
+      "tipo": "No cumple",
+      "requisito_ids": [
+        "DEM-SEC-004"
+      ],
+      "veredicto": "Cumple",
+      "justificacion": "Define plazo (72 h) y canal (portal de notificación).",
+      "citas": [
+        {
+          "clausula_id": "IS.I.OR.230",
+          "texto_literal": "en un plazo definido y por un canal establecido",
+          "tipo": "norma",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.9,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": null,
+      "clausula": null,
+      "canal": null,
+      "origen": "auditor",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": null,
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "auditor: veredicto inicial",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "R-recomendacion-001",
+      "tipo": "No cumple",
+      "requisito_ids": [
+        "DEM-SEC-005"
+      ],
+      "veredicto": "No cumple",
+      "justificacion": "Control obligatorio formulado como recomendación («Se recomienda»): no es exigible ni verificable.",
+      "citas": [
+        {
+          "clausula_id": "SRS-SEC-DEMO DEM-SEC-005",
+          "texto_literal": "Se recomienda",
+          "tipo": "documento",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.9,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-005 (§6.3)",
+      "clausula": "IS.I.OR.210",
+      "canal": "prosa",
+      "origen": "regla",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": "Se recomienda",
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "regla recomendacion",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "R-referencia-001",
+      "tipo": "Trazabilidad incorrecta",
+      "requisito_ids": [
+        "DEM-SEC-007"
+      ],
+      "veredicto": "No cumple",
+      "justificacion": "Referencia cruzada rota: remite a DEM-SEC-099, que no existe en el documento.",
+      "citas": [
+        {
+          "clausula_id": "SRS-SEC-DEMO DEM-SEC-007",
+          "texto_literal": "DEM-SEC-099",
+          "tipo": "documento",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.9,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-007 (§6.4)",
+      "clausula": "—",
+      "canal": "prosa",
+      "origen": "regla",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": "DEM-SEC-099",
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "regla referencia",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "R-pxi-001",
+      "tipo": "Inconsistencia",
+      "requisito_ids": [
+        "RSK-DEM-01"
+      ],
+      "veredicto": "No cumple",
+      "justificacion": "Nivel de riesgo mal calculado: P=4 × I=4 = 16 corresponde a Alto, pero figura como Bajo.",
+      "citas": [
+        {
+          "clausula_id": "SRS-SEC-DEMO RSK-DEM-01",
+          "texto_literal": "Bajo",
+          "tipo": "documento",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.9,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "Tabla 8 (§9), RSK-DEM-01",
+      "clausula": "IS.I.OR.205",
+      "canal": "tabla",
+      "origen": "regla",
+      "documentos": [],
+      "recomendacion": null,
+      "texto_resaltado": "Bajo",
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "regla pxi",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    },
+    {
+      "id": "H-101",
+      "tipo": "No verificable",
+      "requisito_ids": [
+        "DEM-SEC-006"
+      ],
+      "veredicto": "No cumple",
+      "justificacion": "«Adecuadamente seguro» no es verificable: no define amenazas ni criterio de aceptación.",
+      "citas": [
+        {
+          "clausula_id": "SRS-SEC-DEMO DEM-SEC-006",
+          "texto_literal": "adecuadamente seguro",
+          "tipo": "documento",
+          "verificada": true
+        }
+      ],
+      "confianza": 0.85,
+      "documento": "SRS-SEC-DEMO",
+      "ubicacion": "DEM-SEC-006 (§6.13)",
+      "clausula": "IS.I.OR.210",
+      "canal": "prosa",
+      "origen": "critico",
+      "documentos": [],
+      "recomendacion": "Concretar amenazas, controles y criterio de verificación.",
+      "texto_resaltado": "adecuadamente seguro",
+      "revision_humana": "pendiente",
+      "comentario_revisor": null,
+      "rondas_reflexion": 0,
+      "traza": [
+        "crítico: requisito no verificable",
+        "trazabilidad: 1 de 1 citas verificadas",
+        "exportado en lote, sin revisar"
+      ]
+    }
+  ],
+  "clausulas_sin_cubrir": [
+    "IS.I.OR.200",
+    "IS.I.OR.210"
+  ],
+  "documentos": [
+    "SRS-SEC-DEMO"
+  ],
+  "salud": []
+}

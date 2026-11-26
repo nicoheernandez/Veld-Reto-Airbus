@@ -1,0 +1,30 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos?texto=retencion"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "total": 1,
+    "desde": 0,
+    "limite": null,
+    "hallazgos": [
+      {
+        "id": "H-002",
+        "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
+        "documento": "SRS-SEC-DEMO",
+        "familia": "01_especificaciones",
+        "ubicacion": "DEM-SEC-002 (§6.5)",
+        "tipo": "Cobertura faltante",
+        "veredicto": "No cumple",
+        "clausula": "IS.I.OR.245",
+        "origen": "auditor",
+        "confianza": 0.88,
+        "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
+        "salud": "ambar",
+        "estado_revision": "pendiente",
+        "en_csv": true
+      }
+    ]
+  }
+}

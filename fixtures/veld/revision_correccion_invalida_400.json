@@ -1,0 +1,19 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/revision",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "estado": "aprobado",
+      "revisor": "Auditora ISMS",
+      "correccion": {
+        "clausula": "IS.I.OR.205"
+      }
+    }
+  },
+  "codigo": 400,
+  "respuesta": {
+    "error": "La corrección solo vale con el estado «corregido»"
+  }
+}

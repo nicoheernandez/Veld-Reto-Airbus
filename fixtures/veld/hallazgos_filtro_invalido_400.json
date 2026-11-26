@@ -1,0 +1,10 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos?tipo=Defecto"
+  },
+  "codigo": 400,
+  "respuesta": {
+    "error": "«Defecto» no es un valor de tipo: No cumple, Inconsistencia, Cobertura faltante, Trazabilidad incorrecta, No verificable"
+  }
+}

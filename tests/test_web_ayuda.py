@@ -524,3 +524,18 @@ def test_la_ayuda_no_cambia_nada_en_la_carpeta_de_salidas(servidor, tmp_path, az
         _post(url, cuerpo)
     despues = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in tmp_path.iterdir() if f.is_file()}
     assert despues == antes  # ni informe.json, ni revision.json, ni el CSV; y ningún archivo nuevo
+
+
+def test_estan_los_15_ejemplos_de_la_api_de_datos_v1_1():
+    from src.config import FIXTURES
+
+    nombres = {"resumen", "hallazgos_filtro", "hallazgos_texto", "hallazgos_filtro_invalido_400", "hallazgo_detalle",
+               "hallazgo_sin_documento_400", "hallazgo_no_existe_409", "hallazgo_otro_documento_409", "documentos",
+               "revision_corregir", "revision_correccion_invalida_400", "entrega_todo", "entrega_aprobados",
+               "entrega_alcance_invalido_400", "sin_informe_404"}
+    ej = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in (FIXTURES / "veld").glob("*.json")}
+    assert nombres <= ej.keys()
+    for n in nombres:  # el código del nombre manda (…_400, …_404, …_409)
+        assert str(ej[n]["codigo"]) == (n.rsplit("_", 1)[1] if n[-3:].isdigit() else "200"), n
+    for n in ("entrega_todo", "entrega_aprobados"):  # nunca toca la salida del grafo
+        assert set(ej[n]["respuesta"]["ficheros"]) == {"respuestas_revisado.csv", "respuestas_entrega_revisado.csv"}

@@ -1,0 +1,10 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos/H-999?documento=SRS-SEC-DEMO"
+  },
+  "codigo": 409,
+  "respuesta": {
+    "error": "Ese aviso ya no está en informe.json: recarga la página"
+  }
+}

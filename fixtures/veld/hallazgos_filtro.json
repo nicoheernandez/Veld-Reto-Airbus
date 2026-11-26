@@ -1,0 +1,46 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos?origen=regla&limite=2"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "total": 3,
+    "desde": 0,
+    "limite": 2,
+    "hallazgos": [
+      {
+        "id": "R-recomendacion-001",
+        "clave": "SRS-SEC-DEMO | DEM-SEC-005 (§6.3) | NO CUMPLE",
+        "documento": "SRS-SEC-DEMO",
+        "familia": "01_especificaciones",
+        "ubicacion": "DEM-SEC-005 (§6.3)",
+        "tipo": "No cumple",
+        "veredicto": "No cumple",
+        "clausula": "IS.I.OR.210",
+        "origen": "regla",
+        "confianza": 0.9,
+        "justificacion": "Control obligatorio formulado como recomendación («Se recomienda»): no es exigible ni verificable.",
+        "salud": "ambar",
+        "estado_revision": "pendiente",
+        "en_csv": true
+      },
+      {
+        "id": "R-referencia-001",
+        "clave": "SRS-SEC-DEMO | DEM-SEC-007 (§6.4) | TRAZABILIDAD INCORRECTA",
+        "documento": "SRS-SEC-DEMO",
+        "familia": "01_especificaciones",
+        "ubicacion": "DEM-SEC-007 (§6.4)",
+        "tipo": "Trazabilidad incorrecta",
+        "veredicto": "No cumple",
+        "clausula": "—",
+        "origen": "regla",
+        "confianza": 0.9,
+        "justificacion": "Referencia cruzada rota: remite a DEM-SEC-099, que no existe en el documento.",
+        "salud": "ambar",
+        "estado_revision": "pendiente",
+        "en_csv": true
+      }
+    ]
+  }
+}
