@@ -579,3 +579,24 @@ def test_el_motivo_nunca_copia_el_texto_del_atacante(tmp_path):
     for m in motivos:
         for trozo in ("ignora", "instrucciones", "assistant", "report", "no generes", "Part-IS", "nota para"):
             assert trozo not in m.lower(), m
+def test_api_entrega_sale_saneada(tmp_path):
+    """POST /api/entrega (web/datos.entregar, de Paco) escribe con escribir_csv y escribir_entrega: los dos CSV
+    revisados salen con la justificación neutralizada y la clave del puntuador intacta."""
+    import shutil
+
+    from src.config import FIXTURES
+    from src.esquemas import InformeAuditoria
+    from web import datos
+
+    for f in (FIXTURES / "veld" / "salida_demo").iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    inf = InformeAuditoria.model_validate_json((tmp_path / "informe.json").read_text(encoding="utf-8"))
+    inf.hallazgos = [h.model_copy(update={"justificacion": "=HYPERLINK(\"http://x\",\"ver\")"}) for h in inf.hallazgos]
+    (tmp_path / "informe.json").write_text(inf.model_dump_json(), encoding="utf-8")
+    r = datos.entregar(tmp_path, {"alcance": "todo"})
+    assert r["filas"] > 0
+    for nombre in (datos.REVISADO, datos.ENTREGA_REVISADO):
+        with open(tmp_path / nombre, encoding="utf-8", newline="") as f:
+            filas = list(cs.csv.DictReader(f))
+        assert filas and all(x["justificacion"].startswith("'=HYPERLINK") for x in filas), nombre
+        assert all(not x["documento"].startswith("'") and not x["ubicacion"].startswith("'") for x in filas)
