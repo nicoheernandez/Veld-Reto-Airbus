@@ -5,10 +5,14 @@ Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (có
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
 o cero hallazgos es un resultado válido y llega al informe (CSV vacío).
-Uso: `python -m src.grafo datos/corpus [--salida DIR] [--revisar]` o `python -m src.grafo --demo`
+Uso: `python -m src.grafo datos/corpus [--salida DIR] [--revisar] [--tiempo-max MIN]` o `python -m src.grafo --demo`
 (datos de fixtures/). La CLI va en modo lote: no espera a nadie ni da nada por aprobado; `--revisar`
 activa la pausa para el humano. `--sin-auditor` y `--sin-figuras` se saltan esa etapa, para medir (las dos juntas: solo
 reglas). Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
+
+`respuestas.csv` se reescribe entero y válido tras cada etapa (CSV progresivo): si la ejecución muere, queda el de la
+última etapa terminada. Con `--tiempo-max`, al llegar al límite se corta la etapa en curso y se cierra sin LLM con lo
+que había (ver `_cerrar`).
 """
 
 from __future__ import annotations
@@ -18,10 +22,13 @@ import logging
 import operator
 import os
 import sys
+import threading
 import time
 import uuid
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -37,12 +44,14 @@ from src.agentes import auditor, critico, extractor, figuras, reglas, trazabilid
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
-from src.informe import carpeta_salida, generar, rescatar, validar_csv
+from src.informe import carpeta_salida, entregar, generar, rescatar, validar_csv
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
 SIN_FIGURAS = "figuras desactivadas por opción"
 NO_LEGIBLE = "NO LEGIBLE"  # en un aviso del extractor: falta el estándar corporativo o la lista maestra
+RESERVA_CIERRE = 120.0  # segundos para cerrar sin LLM tras --tiempo-max; en los 75 PDF tarda unos 4
+HILO = "auditoria-"  # nombre de los hilos de una ejecución con límite de tiempo
 log = logging.getLogger("auditoria")
 
 
@@ -63,6 +72,8 @@ class Estado(TypedDict, total=False):
     ilegibles: list[str]  # rutas de los PDF dañados: fuera de `documentos`, y el informe los enseña «sin auditar»
     parte: str  # Part aplicable; por defecto IS.I.OR (config.PARTE_POR_DEFECTO)
     salida: str  # carpeta de salida; por defecto salidas/
+    ejecucion: str  # clave de una ejecución con límite de tiempo (ver `Ejecucion`)
+    cierre: str  # por qué se cierra sin LLM (tiempo agotado); vacío en una ejecución normal
     # Datos
     requisitos: list[Requisito]
     documentos_info: list[Documento]  # cabecera de cada documento (código, versión, fecha de corte, familia)
@@ -250,8 +261,8 @@ def sumar_requisitos(antes: list[Requisito], nuevos: list[Requisito]) -> list[Re
 
 def paso_figuras(estado: Estado) -> dict:
     """Figuras (visión), si su `nodo` existe. Devuelve lo nuevo (o {}) y aquí se suma a lo que había."""
-    if estado.get("sin_figuras"):
-        return {"figuras_hechas": True, "avisos": [SIN_FIGURAS]}
+    if estado.get("sin_figuras"):  # al cerrar por tiempo no es «por opción»: el motivo ya está en `errores`
+        return {"figuras_hechas": True, "avisos": [] if estado.get("cierre") else [SIN_FIGURAS]}
     requisitos, hallazgos = estado.get("requisitos", []), estado.get("hallazgos", [])
     nodo = getattr(figuras, "nodo", None)
     res = dict(nodo({**estado, "requisitos": requisitos, "hallazgos": hallazgos}) or {}) if callable(nodo) else {}
@@ -281,19 +292,22 @@ def paso_critico(estado: Estado) -> dict:
 def paso_auditor(estado: Estado) -> dict:
     """Auditor. En las reevaluaciones cuenta las rondas: el bucle con el crítico termina siempre.
 
-    Con `sin_auditor` no se le llama ni para auditar ni para reevaluar, y no es un error: queda como aviso.
+    Con `sin_auditor` no se le llama ni para auditar ni para reevaluar, y no es un error: queda como aviso. Al cerrar
+    por tiempo (`cierre`), tampoco, y el motivo ya está en `errores`.
     """
     pendientes = set(estado.get("reevaluar") or [])
+    cierre = estado.get("cierre")
     if not pendientes:
         if estado.get("sin_auditor"):
-            return {"hallazgos": estado.get("hallazgos", []), "auditor_hecho": True, "avisos": [SIN_AUDITOR]}
+            return {"hallazgos": estado.get("hallazgos", []), "auditor_hecho": True,
+                    "avisos": [] if cierre else [SIN_AUDITOR]}
         res = auditor.nodo(estado)
         return {**res, "hallazgos": ids_unicos(res.get("hallazgos", [])), "auditor_hecho": True}
     antes, nota = estado.get("hallazgos", []), None
     rondas = {h.id: h.rondas_reflexion for h in antes}
     try:
         if estado.get("sin_auditor"):
-            despues, nota = antes, f"{SIN_AUDITOR}: no se reevalúa, se mantiene el veredicto"
+            despues, nota = antes, f"{cierre or SIN_AUDITOR}: no se reevalúa, se mantiene el veredicto"
         else:
             despues = auditor.nodo(estado)["hallazgos"]
     except NotImplementedError:
@@ -376,30 +390,77 @@ ETAPAS = {  # nodo → (función, qué deja si falla)
 
 
 def con_red(nombre: str, funcion, si_falla):
-    """Nodo que mide y registra la etapa y que, si falla, lo apunta en `errores` y deja seguir al grafo."""
+    """Nodo que mide y registra la etapa y que, si falla, lo apunta en `errores` y deja seguir al grafo.
+
+    Al terminar reescribe `respuestas.csv` con lo que hay (CSV progresivo). En una ejecución con límite de tiempo
+    (`Ejecucion`), una etapa que acaba después del corte no deja nada: ni CSV, ni registro, ni estado.
+    """
 
     def nodo(estado: Estado) -> dict:
-        log.info("%s: empieza", nombre)
-        inicio = time.perf_counter()
-        try:
-            res = dict(funcion(estado))
-        except GraphBubbleUp:  # la pausa de la revisión humana no es un fallo
-            raise
-        except Exception as e:  # noqa: BLE001 - una etapa rota no puede dejarnos sin CSV
-            log.debug("%s: detalle del fallo", nombre, exc_info=True)
-            res = si_falla(estado, e)
-            res["errores"] = [f"{nombre}: {type(e).__name__}: {e}", *res.get("errores", [])]
-        segundos = time.perf_counter() - inicio
-        for aviso in res.get("avisos", []):
-            log.warning(aviso)
-        for error in res.get("errores", []):
-            log.error(error)
-        ahora = {**estado, **res}
-        log.info("%s: %.1f s · %d requisitos · %d hallazgos", nombre, segundos, len(ahora.get("requisitos", [])),
-                 len(ahora.get("hallazgos", [])))
-        return {**res, "tiempos": {nombre: segundos}}
+        ej = _EJECUCIONES.get(estado.get("ejecucion") or "")
+        # El informe no se corta a medias: escribe varios archivos, y el cierre los escribiría a la vez
+        with ej.candado if ej and nombre == "informe" else nullcontext():
+            if ej:
+                ej.sigue(nombre)
+            log.info("%s: empieza", nombre)
+            inicio = time.perf_counter()
+            try:
+                res = dict(funcion(estado))
+            except GraphBubbleUp:  # la pausa de la revisión humana no es un fallo
+                raise
+            except Exception as e:  # noqa: BLE001 - una etapa rota no puede dejarnos sin CSV
+                log.debug("%s: detalle del fallo", nombre, exc_info=True)
+                res = si_falla(estado, e)
+                res["errores"] = [f"{nombre}: {type(e).__name__}: {e}", *res.get("errores", [])]
+            res["tiempos"] = {nombre: time.perf_counter() - inicio}
+            with ej.candado if ej else nullcontext():
+                if ej:
+                    ej.sigue()  # cortada mientras corría: lo suyo ya no vale
+                for aviso in res.get("avisos", []):
+                    log.warning(aviso)
+                for error in res.get("errores", []):
+                    log.error(error)
+                ahora = aplicar(estado, res)
+                filas = None if nombre == "informe" else escribir_parcial(ahora)  # el informe escribe el final
+                log.info("%s: %.1f s · %d requisitos · %d hallazgos%s", nombre, res["tiempos"][nombre],
+                         len(ahora.get("requisitos", [])), len(ahora.get("hallazgos", [])),
+                         "" if filas is None else f" · CSV {filas} filas")
+                if ej:
+                    ej.ultimo = ahora
+        return res
 
     return nodo
+
+
+def aplicar(estado: dict, res: dict) -> dict:
+    """El estado tras una etapa, como lo deja LangGraph: `errores` y `avisos` se suman y `tiempos` se acumula."""
+    ahora = {**estado, **res}
+    for clave in ("errores", "avisos"):
+        if clave in res:
+            ahora[clave] = [*estado.get(clave, []), *res[clave]]
+    if "tiempos" in res:
+        ahora["tiempos"] = _sumar(estado.get("tiempos", {}), res["tiempos"])
+    return ahora
+
+
+def verificado(estado: dict) -> dict:
+    """El estado con las citas comprobadas si la trazabilidad no ha pasado aún: un CSV a medias filtra como el final."""
+    if estado.get("trazabilidad_hecha") or not estado.get("hallazgos"):
+        return estado
+    try:
+        return {**estado, **trazabilidad.nodo(estado)}
+    except Exception:  # noqa: BLE001 - p. ej. sin normativa: sale sin comprobar, como antes
+        log.debug("CSV parcial: no se han podido comprobar las citas", exc_info=True)
+        return estado
+
+
+def escribir_parcial(estado: dict) -> int | None:
+    """CSV progresivo: `respuestas.csv` con lo que hay ahora, sustituido entero y solo si es válido. Filas, o None."""
+    try:
+        return entregar(verificado(estado), parcial=True)["filas"]
+    except Exception as e:  # noqa: BLE001 - el CSV de progreso nunca para la auditoría: se queda el anterior
+        log.warning("CSV parcial: no se ha podido escribir, se queda el anterior (%s: %s)", type(e).__name__, e)
+        return None
 
 
 @contextmanager
@@ -474,12 +535,16 @@ def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
 
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
              parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, salida: str | Path | None = None,
-             sin_auditor: bool = False, sin_figuras: bool = False, grafo=None) -> tuple[dict, dict]:
+             sin_auditor: bool = False, sin_figuras: bool = False, grafo=None, tiempo_max: float | None = None,
+             inicio: float | None = None) -> tuple[dict, dict]:
     """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
 
     Fuera de `demo` trabaja con la normativa real y ningún fixture. Si faltan los PDF o la normativa falla antes de
     empezar, sin tocar la carpeta de salida; después, siempre deja un CSV válido de esta ejecución.
+    `tiempo_max`: minutos desde `inicio` (un `time.monotonic()`; por defecto, ahora). Al llegar, se cierra con lo que
+    haya (`_cerrar`). La revisión humana de después (`reanudar`) no cuenta.
     """
+    inicio = time.monotonic() if inicio is None else inicio
     rutas = buscar_pdf(documentos)
     entrada = {"documentos": rutas, "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar,
                "sin_auditor": sin_auditor, "sin_figuras": sin_figuras}
@@ -494,6 +559,9 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
         log.info("%d PDF encontrados%s", len(rutas), " (modo demo)" if demo else "")
         for ruta in rutas:
             log.debug("PDF: %s", ruta)
+        if tiempo_max is not None:
+            segundos = tiempo_max * 60 - (time.monotonic() - inicio)
+            return _con_limite(grafo, entrada, config, segundos, partial(_cerrar, grafo, tiempo_max)), config
         try:
             estado = grafo.invoke(entrada, config)
         except Exception as e:  # noqa: BLE001 - GraphRecursionError, fallo del punto de control…
@@ -505,19 +573,123 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
     return estado, config
 
 
-def _rescate(grafo, config: dict, entrada: dict, causa: Exception) -> dict:
-    """El grafo ha reventado o se ha cortado: el CSV sale con lo que haya en el último punto de control, y se valida."""
+def _rescate(grafo, config: dict, entrada: dict, causa: BaseException, estado: dict | None = None) -> dict:
+    """El grafo ha reventado o se ha cortado: el CSV sale con `estado` o, si no lo hay, con lo que haya en el último
+    punto de control, con las citas comprobadas, y se valida."""
     grave = f"El grafo no ha terminado ({type(causa).__name__}: {causa}): el CSV sale con lo que había hasta ese momento"
     log.error(grave)
-    try:
-        estado = {**entrada, **grafo.get_state(config).values}
-    except Exception as e:  # noqa: BLE001
-        log.error("grafo: no se puede leer el último punto de control: %s", e)
-        estado = entrada
+    if estado is None:
+        try:
+            estado = {**entrada, **grafo.get_state(config).values}
+        except Exception as e:  # noqa: BLE001
+            log.error("grafo: no se puede leer el último punto de control: %s", e)
+            estado = entrada
+    estado = verificado(estado)
     entrega = rescatar(estado)
     problemas = validar_csv(entrega["entrega"])
     return {**estado, "informe": entrega, "error_grave": grave,
             "errores": [*estado.get("errores", []), *entrega["errores"], *problemas]}
+
+
+# ---------------------------------------------------------------- Límite de tiempo (--tiempo-max)
+# El grafo corre en un hilo y el que llama vigila el reloj. Un hilo no se puede matar: al llegar al límite se le marca
+# como cortado (desde entonces no escribe nada) y se cierra en otro hilo con el estado de la última etapa terminada.
+
+
+class Cortado(Exception):
+    """La ejecución se ha cortado por tiempo: lo que haga después ya no cuenta."""
+
+
+@dataclass
+class Ejecucion:
+    """Lo que comparten el hilo que corre el grafo y el que vigila el reloj. Todo cambio, con `candado`."""
+
+    candado: threading.RLock = field(default_factory=threading.RLock)
+    cortada: bool = False
+    etapa: str = "arranque"  # la que está corriendo
+    ultimo: dict | None = None  # estado tras la última etapa terminada
+
+    def sigue(self, etapa: str | None = None) -> None:
+        if self.cortada:
+            raise Cortado(f"cortada durante «{self.etapa}»")
+        if etapa:
+            self.etapa = etapa
+
+
+_EJECUCIONES: dict[str, Ejecucion] = {}  # el estado del grafo solo lleva la clave: tiene que poder serializarse
+
+
+def _con_limite(grafo, entrada: dict, config: dict, segundos: float, al_cortar) -> dict:
+    """Corre el grafo en otro hilo durante `segundos` como mucho. Si no termina, `al_cortar(ejecucion, entrada)`.
+
+    Si termina antes, o falla, o llega Ctrl+C, es como sin límite: el estado final o el rescate.
+    """
+    clave = str(uuid.uuid4())
+    ej = _EJECUCIONES[clave] = Ejecucion()
+    entrada = {**entrada, "ejecucion": clave}
+    fin: dict = {}
+
+    def correr():
+        try:
+            fin["estado"] = grafo.invoke(entrada, config)
+        except BaseException as e:  # noqa: BLE001 - lo trata el hilo que vigila
+            fin["error"] = e
+        finally:
+            _EJECUCIONES.pop(clave, None)
+
+    hilo = threading.Thread(target=correr, name=HILO + clave[:8], daemon=True)
+    limite = time.monotonic() + segundos
+    hilo.start()
+    try:
+        while hilo.is_alive() and (queda := limite - time.monotonic()) > 0:
+            hilo.join(min(queda, 0.5))  # a trozos: en Windows, Ctrl+C no interrumpe una espera larga
+    except KeyboardInterrupt as e:
+        with ej.candado:
+            ej.cortada = True
+        _rescate(grafo, config, entrada, e, ej.ultimo or entrada)
+        raise
+    with ej.candado:
+        ej.cortada = hilo.is_alive()
+    if ej.cortada:
+        return al_cortar(ej, entrada)
+    if "estado" in fin:
+        return fin["estado"]
+    estado = _rescate(grafo, config, entrada, fin["error"])
+    if not isinstance(fin["error"], Exception):
+        raise fin["error"]  # Ctrl+C dentro del grafo: el CSV ya está, y se para como sin límite
+    return estado
+
+
+def _cerrar(grafo, minutos: float, ej: Ejecucion, entrada: dict) -> dict:
+    """Se ha acabado el tiempo con `ej.etapa` a medias. Lo que falta se hace sin LLM sobre el estado de la última etapa
+    terminada: reglas, trazabilidad, crítico e informe, unos segundos. Sin auditor ni figuras, si no habían acabado,
+    y sin reevaluar. Si ni siquiera ha terminado la extracción, no hay nada que auditar: CSV vacío y error grave.
+
+    El hilo cortado sigue hasta que vuelva su llamada, pero ya no escribe nada (`Ejecucion.sigue`).
+    """
+    ultimo = ej.ultimo or entrada
+    if ultimo.get("informe") is not None:
+        return ultimo  # había terminado justo al llegar al límite
+    motivo = f"Tiempo agotado (--tiempo-max {minutos:g} min) durante «{ej.etapa}»"
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
+    if not ultimo.get("extraccion_hecha"):
+        return _rescate(grafo, config, entrada, TimeoutError(f"{motivo}: no hay requisitos que auditar"), ultimo)
+    error = f"{motivo}: se cierra con lo que había, sin más llamadas al LLM (auditor, figuras ni reevaluación)"
+    log.error(error)
+    cierre = {**ultimo, "sin_auditor": True, "sin_figuras": True, "modo_lote": True, "cierre": motivo,
+              "errores": [*ultimo.get("errores", []), error]}
+    return _con_limite(grafo, cierre, config, RESERVA_CIERRE, partial(_sin_cierre, grafo, config))
+
+
+def _sin_cierre(grafo, config: dict, ej: Ejecucion, entrada: dict) -> dict:
+    """Tampoco el cierre ha terminado a tiempo: vale el CSV de la última etapa que sí terminó."""
+    causa = TimeoutError(f"el cierre tampoco ha terminado en {RESERVA_CIERRE:g} s")
+    return _rescate(grafo, config, entrada, causa, ej.ultimo or entrada)
+
+
+def quedan_hilos() -> bool:
+    """¿Sigue vivo el hilo de alguna ejecución cortada? (esperando a una llamada al LLM que ya no cuenta)"""
+    return any(h.name.startswith(HILO) and h.is_alive() for h in threading.enumerate())
 
 
 def reanudar(grafo, config: dict, decisiones: dict) -> dict:
@@ -566,6 +738,7 @@ def imprimir_resumen(final: dict, segundos: float, problemas: list[str]) -> None
 
 def main(argv: list[str] | None = None) -> int:
     """CLI desatendida: 0 solo si la auditoría ha terminado y el CSV es válido."""
+    arranque = time.monotonic()  # --tiempo-max cuenta desde aquí, con la comprobación de Azure incluida
     p = argparse.ArgumentParser(prog="python -m src.grafo", description="Auditoría de cumplimiento")
     p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
     p.add_argument("--salida", metavar="DIR", help="Carpeta de salida (por defecto, salidas/)")
@@ -575,9 +748,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="No llamar a la visión de figuras (no cuenta como error); con --sin-auditor, solo reglas")
     p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure")
     p.add_argument("--parte", default=PARTE_POR_DEFECTO, choices=PARTES_FILTRO, help="Part aplicable (IS.I.OR por defecto)")
+    p.add_argument("--tiempo-max", type=float, metavar="MIN",
+                   help="Minutos como máximo desde que arranca: al llegar, se corta la etapa en curso, se cierra sin "
+                        "más llamadas al LLM con lo que había y se valida el CSV")
     args = p.parse_args(argv)
     if not args.documentos and not args.demo:
         p.error("di qué auditar (p. ej. datos/corpus) o usa --demo")
+    if args.tiempo_max is not None and not args.tiempo_max > 0:
+        p.error("--tiempo-max tiene que ser un número de minutos mayor que 0")
     for flujo in (sys.stdout, sys.stderr):  # una consola que no sabe escribir «→» no puede tumbar la ejecución
         if hasattr(flujo, "reconfigure"):
             flujo.reconfigure(errors="replace")
@@ -595,7 +773,8 @@ def main(argv: list[str] | None = None) -> int:
     grafo = construir()
     try:
         final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte,
-                                 salida=args.salida, sin_auditor=args.sin_auditor, sin_figuras=args.sin_figuras, grafo=grafo)
+                                 salida=args.salida, sin_auditor=args.sin_auditor, sin_figuras=args.sin_figuras, grafo=grafo,
+                                 tiempo_max=args.tiempo_max, inicio=arranque)
         if "__interrupt__" in final:
             final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
     except Exception as e:  # noqa: BLE001 - faltan los PDF o la normativa, o no se puede escribir en la salida
@@ -609,4 +788,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    codigo = main()
+    if quedan_hilos():  # una etapa cortada por --tiempo-max espera aún al LLM: el CSV ya está escrito y validado
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(codigo)
+    sys.exit(codigo)
