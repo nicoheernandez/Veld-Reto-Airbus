@@ -2299,6 +2299,17 @@ def plazo_evaluacion_periodica(
     fecha de corte del propio documento (la evaluación actual) se calcula con código y se compara
     con el `Parametro` de periodicidad de STD-SEC-001 que mejor encaje por vocabulario de la frase
     (nunca por nombre de documento). Sin `Parametro` de tiempo que encaje, no se adivina.
+
+    El concepto de ESTA regla es siempre "revisión/evaluación de RIESGOS" (es el tema del propio
+    §1 de cualquier EVR-*, por definición): se prioriza un `Parametro` cuya clave tenga "riesgo" y
+    "evaluacion"/"revision" juntos sobre el de mejor solapamiento genérico de `_mejor_parametro`.
+    Caso real (EVR-PRV): "evaluación de riesgos de seguridad de la información de: Servicios
+    prestados por proveedores" comparte "evaluación" con `evaluacion_de_seguridad_del_proveedor`
+    (IS.I.OR.235, periodicidad de evaluación de PROVEEDORES, concepto distinto) y gana por
+    solapamiento de toda la frase; ni `_mejor_parametro_prosa` lo corrige, porque "evaluación" —la
+    única palabra que comparten AMBOS candidatos— ya basta para que el chequeo de proximidad local
+    se dé por satisfecho. "riesgo" sí distingue: solo lo tiene `revision_de_la_evaluacion_de_
+    riesgos`, el concepto correcto para la periodicidad de ESTA evaluación.
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
@@ -2317,7 +2328,14 @@ def plazo_evaluacion_periodica(
         if anterior is None or actual is None or actual <= anterior:
             continue
         dias = (actual - anterior).days
-        parametro = _mejor_parametro(r.texto, parametros_tiempo)
+        parametro = None
+        if "riesgo" in _tokens(r.texto):
+            parametro = next(
+                (p for p in parametros_tiempo
+                 if "riesgo" in _tokens(p.clave) and _tokens(p.clave) & {"evaluacion", "revision"}),
+                None,
+            )
+        parametro = parametro or _mejor_parametro(r.texto, parametros_tiempo)
         if parametro is None:
             continue
         try:

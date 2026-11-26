@@ -2195,6 +2195,31 @@ def test_plazo_evaluacion_periodica_cita_texto_real():
         assert h.citas[0].texto_literal in FILA_EVR_PERIODICIDAD_VENCIDA.texto
 
 
+# EVR-PRV (issue-36, caso real): "evaluación de riesgos... de: Servicios prestados por
+# proveedores" comparte "evaluación" con el Parametro de evaluación de PROVEEDORES (IS.I.OR.235,
+# concepto distinto); debe ganar igualmente el de periodicidad de RIESGOS (IS.I.OR.205).
+PARAM_EVALUACION_PROVEEDOR = Parametro(
+    clave="evaluacion_de_seguridad_del_proveedor", valor=12.0, unidad="meses",
+    texto="Evaluación de seguridad del proveedor: Antes de contratar y al menos cada 12 meses",
+    fuente="STD-SEC-001 v3.0 §8", clausula="IS.I.OR.235", comparacion="max",
+)
+FILA_EVR_PRV_PERIODICIDAD_VENCIDA = Requisito(
+    id="§1", texto="Este informe recoge la evaluación de riesgos de seguridad de la información "
+                   "de: Servicios prestados por proveedores. Se ha realizado conforme a "
+                   "PR-SEC-025.\nFecha de esta evaluación: 2026-02-24. Fecha de la evaluación "
+                   "anterior: 2024-03-24.",
+    canal="prosa", documento="EVR-DEMO", ubicacion="§1",
+)
+
+
+def test_plazo_evaluacion_periodica_no_confunde_con_evaluacion_de_proveedor():
+    doc = DOC_EVR_DEMO.model_copy(update={"fecha": "2026-02-24"})
+    hs = reglas.plazo_evaluacion_periodica(
+        [FILA_EVR_PRV_PERIODICIDAD_VENCIDA], [PARAM_EVALUACION_PROVEEDOR, PARAM_REVISION_RIESGOS], [doc])
+    assert len(hs) == 1
+    assert hs[0].clausula == "IS.I.OR.205"
+
+
 # EVR-IAM R-17 (issue-35): tratamiento con plazo vencido y todavía sin iniciar.
 FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR = Requisito(
     id="R-17", texto="ID: R-17 · Activo: Cortafuegos · Nivel: Medio · Tratamiento: Parcheo en plazo · "
