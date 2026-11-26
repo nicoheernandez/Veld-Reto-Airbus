@@ -56,6 +56,7 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 - En la clave hay 12 defectos de canal «figura» (7 sin núcleo): recall máximo que aporta la visión, ~4 % sin núcleo.
 
 ## Herramientas
+- `python -m evaluacion.coste datos/corpus --frio [--precio-entrada … --precio-cacheada … --precio-salida … --precio-ocr …]`: tokens (entrada, cacheada por Azure, salida, razonamiento) y páginas de OCR por pieza en una ejecución completa; con `--frio`, cachés apartadas (coste del corpus oculto). Euros solo si se dan los precios.
 - `python -m evaluacion.evaluar --sin-nucleo`: P, R, F1 y cláusulas del `puntuar.py` oficial, recall por canal/dificultad/familia, lista de fallos, reparto por origen (qué regla o agente produjo cada acierto y falso positivo) y hallazgos fuera de la clave (sobreajuste).
 - `python -m evaluacion.cobertura_extraccion --sin-nucleo`: % de ubicaciones de la clave que aparecen en `salidas/extraccion/requisitos.json` (medida del puesto 1; techo del recall). Objetivo: > 60 % el miércoles, > 85 % el jueves.
 - `python -m evaluacion.medir datos/corpus --version <etiqueta> [--anotar]`: grafo + evaluación con y sin núcleo en un comando; nunca mide un CSV viejo (si `respuestas.csv` estaba abierto en Excel, mide el `respuestas_HHMMSS.csv`). Lee `salidas/ejecucion.log`: tiempo por etapa y etapas caídas; con una etapa caída no anota (sería una referencia falsa) salvo con `--aunque-falle`, que lo marca en la línea.
@@ -82,6 +83,9 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
   v5 en dos pasadas independientes (sin caché): resultado idéntico. 59 figuras en ~1 min 40 s con 8 llamadas a la vez. Sin núcleo: +7 aciertos (7/7 figuras), 0 FP.
   No detecta 3 del núcleo (GCS Fig. 1 y 2, ISMS-POL Fig. 2): la prosa de su apartado no enumera lo que falta (p. ej. el PDCA sin «Actuar» solo se ve sabiendo la norma). Límite aceptado: pedirlo sin texto que lo respalde dispara los FP.
 - 26/11 · Ojo: `python -m pytest` ejecuta el grafo en demo y **sobrescribe `salidas/`** (respuestas.csv, hallazgos.json). Tras pasar los tests, volver a ejecutar el grafo antes de medir con `--solo-evaluar` o con hallazgos.json.
+
+- 26/11 10:53 · **Coste de Azure de una ejecución en frío** (main `9cf3548`, 75 PDF, `evaluacion.coste --frio`): 365 llamadas · 2,80 M tokens de entrada, de ellos 2,62 M (94 %) cacheados por Azure · 93 844 de salida (11 039 de razonamiento) · OCR 13 documentos, 50 páginas. Auditor 304 llamadas (2,43 M entrada, 97 % cacheada); figuras 59 (374 k entrada). Por documento: 37 k tokens de entrada y 1,3 k de salida. Tiempo 1 032 s (auditor 847 s: el triple que a las 09:00, con las etapas nuevas de issue-22). F1 sin núcleo de esta ejecución: 0,822.
+  Euros (estimación: no hay precio oficial visible; 2 $/M entrada y 10 $/M salida para gpt-6.1-sol según AzureSpeed; cacheada sin precio publicado; OCR ~10–14 $/1000 páginas): 1,8–2,6 $ por ejecución si la entrada cacheada cuesta el 10–25 %; 6,5 $ como cota alta (cacheada a precio completo). Unos **3–10 céntimos por documento**.
 
 ## Pendiente
 - Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
