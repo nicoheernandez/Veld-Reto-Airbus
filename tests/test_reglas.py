@@ -361,6 +361,39 @@ def test_valor_prosa_vs_estandar_severidad_detecta_el_incumplimiento_de_su_propi
     assert "24.0 horas" in media.justificacion
 
 
+def test_valor_prosa_vs_estandar_no_compara_el_propio_estandar_contra_si_mismo():
+    """Falso positivo real (corpus real, fuera de la clave): STD-SEC-001 §10.4 describe DOS
+
+    parámetros distintos en el mismo párrafo ("corrige en un máximo de 24 horas... antigüedad
+    máxima de 7 días"); sin excluir el propio estándar, "7 días" se comparaba (mal) contra el
+    parámetro de las 24 horas, generando una contradicción falsa. `Documento.nivel == "estandar"`
+    (nunca por nombre) excluye tanto la versión vigente como una sustituida (p. ej. STD-SEC-001-V2).
+    """
+    r = Requisito(
+        id="§10.4", canal="prosa", documento="STD-SEC-001",
+        texto="Toda prueba o copia fallida tiene una acción correctiva y se corrige en un máximo de "
+              "24 horas; la copia se repite. Cada sistema dispone de una copia fuera de línea o "
+              "inmutable con una antigüedad máxima de 7 días.",
+    )
+    doc_estandar = Documento(codigo="STD-SEC-001", nivel="estandar", familia="02_politicas_y_estandares")
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO]) != []  # sin Documento: sigue (falso) como antes
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO], [doc_estandar]) == []
+
+
+def test_valor_prosa_vs_estandar_otros_documentos_de_nivel_distinto_siguen_evaluandose():
+    """El filtro es por `Documento.nivel`, no un apagado general: un documento normal (nivel
+
+    "especificacion") sigue evaluándose igual que antes.
+    """
+    r = Requisito(
+        id="SRS-DEMO-01", canal="prosa", documento="SRS-SEC-DEMO2",
+        texto="SRS-DEMO-01 — Toda copia fallida se corrige en un máximo de 48 horas.",
+    )
+    doc_srs = Documento(codigo="SRS-SEC-DEMO2", nivel="especificacion", familia="01_especificaciones")
+    hs = reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO], [doc_srs])
+    assert len(hs) == 1  # 48h > 24h max: sigue detectándose
+
+
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
     """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
 

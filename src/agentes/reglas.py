@@ -517,7 +517,11 @@ def _mejor_parametro_prosa(contexto: str, severidad: str | None, parametros: lis
     return _mejor_parametro(contexto, parametros)
 
 
-def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+def valor_prosa_vs_estandar(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
     """Número + unidad de tiempo en prosa (p. ej. "se rotarán cada 12 meses") frente al `Parametro`
 
     de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
@@ -542,13 +546,23 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
     subir el umbral de palabras compartidas para excluir este caso también excluía dos aciertos
     genuinos en otros documentos (más caro que lo que arregla): se deja así, documentado, en vez
     de forzar una regla que ya no generaliza.
+
+    Un tercer ajuste, encontrado revisando los hallazgos en documentos sin clave (prueba de
+    generalización): se excluyen las filas del propio STD-SEC-001 (`Documento.nivel ==
+    "estandar"`, nunca por nombre de documento — así cubre también versiones sustituidas como
+    STD-SEC-001-V2). El estándar describe varios parámetros distintos en el mismo párrafo (p. ej.
+    "corrige en un máximo de 24 horas... antigüedad máxima de 7 días" son DOS conceptos en una
+    frase); comparar su propio texto contra sí mismo cruzaba el valor de un parámetro con el
+    umbral de otro y generaba contradicciones falsas sin sentido (el estándar no "incumple" su
+    propio texto, es la fuente de los valores, no un requisito sujeto a ellos).
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
         return []
+    documentos_estandar = {d.codigo for d in (documentos or []) if d.nivel == "estandar"}
     out = []
     for r in requisitos:
-        if r.canal != "prosa":
+        if r.canal != "prosa" or r.documento in documentos_estandar:
             continue
         contexto = f"{_sin_metadato_requisito(r.texto)} {r.seccion or ''}"
         for m in RE_NUM_UNIDAD.finditer(r.texto):
@@ -1794,7 +1808,7 @@ def aplicar(
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
     out += riesgo_alto_sin_tratamiento(requisitos)
     if parametros:
-        out += valor_prosa_vs_estandar(requisitos, parametros)
+        out += valor_prosa_vs_estandar(requisitos, parametros, documentos)
         out += plazo_registro(requisitos, parametros, documentos)
     return out
 
