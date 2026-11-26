@@ -167,16 +167,19 @@ sobre hallazgos o medidas de la autoridad, derechos del personal sobre sus regis
 notificar; en riesgos: identificar, evaluar, tratar; en cambios: evaluar, aprobar, probar). Las obligaciones \
 accesorias del texto del punto (comunicar resultados, establecer una política general, cooperar con otros, facilitar \
 el acceso a los registros, documentar o archivar) NO son cobertura faltante.
-- Revisa solo los puntos que el documento declara desarrollar. Busca obligaciones sustantivas y enteras del texto del \
-punto, por ejemplo: la recuperación tras un incidente (además de detección y respuesta), la notificación a la \
+- Parte de los puntos que el documento declara desarrollar y de las fases de su tema. Busca obligaciones sustantivas \
+y enteras, por ejemplo: la recuperación tras un incidente (además de detección y respuesta), la notificación a la \
 autoridad competente (además del reporte interno), la definición de medidas de tratamiento de los riesgos \
 evaluados (además de su evaluación).
 - Que falte un detalle, un plazo o un matiz NO es cobertura faltante. Tampoco lo es una obligación que otro \
 requisito cubre con otras palabras, ni una que el título o la introducción del apartado mencionan: cuenta lo que \
 exigen los requisitos.
 - Solo si es claro: lee todos los requisitos antes de afirmar que algo falta. Ante la duda, no lo señales.
-- Una entrada por obligación ausente. Si no falta nada, devuelve `faltantes` vacía.
-- `clausula`: el punto IS.I.OR.2xx al que pertenece la obligación ausente.
+- Como mucho una entrada por apartado: la fase ausente más clara. Si no falta nada, devuelve `faltantes` vacía.
+- `clausula`: el punto IS.I.OR.2xx de la obligación que FALTA, no el general del apartado ni del documento, aunque el \
+documento no declare ese punto: medidas de tratamiento de los riesgos → IS.I.OR.210; detección, respuesta o \
+recuperación de incidentes → IS.I.OR.220; reporte interno → IS.I.OR.215; notificación a la autoridad competente → \
+IS.I.OR.230; evaluación o aprobación de cambios → IS.I.OR.255; identificación o evaluación de riesgos → IS.I.OR.205.
 - `apartado`: el apartado del documento donde debería estar («§6.6»), tal como aparece en la lista.
 - `justificacion`: una frase en español: qué cubre el documento y qué obligación falta.
 - `cita_norma`: fragmento copiado letra a letra del texto (en inglés) del punto IS.I.OR con la obligación ausente.
@@ -678,8 +681,9 @@ def _a_hallazgo_cobertura(f: FaltanteLLM, documento: str, rs: list[Requisito], p
     (N = su capítulo); si está organizado por apartados, el '§N' que indica el LLM, si existe en el documento."""
     m = RE_PUNTO.search(f.clausula.replace(" ", ""))
     clausula = m.group(0) if m else None
-    if clausula not in puntos or clausula not in _puntos_declarados(rs):
-        log.info("auditor: cobertura descartada, %s no es un punto que declare %s", f.clausula, documento)
+    # La cláusula es la de lo que falta: puede no estar declarada (si falta la notificación, suele faltar su punto)
+    if clausula not in puntos:
+        log.info("auditor: cobertura descartada, %s no es un punto IS.I.OR.200-260", f.clausula)
         return None
     con_id = [r for r in rs if not _es_apartado(r)]
     if con_id:

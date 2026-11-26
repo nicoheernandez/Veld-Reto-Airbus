@@ -297,9 +297,19 @@ def test_cobertura_en_documento_con_ids_va_al_capitulo(llm):
     assert "### §6.1 (declara IS.I.OR.210)" in cob[1]["content"] and "El sistema registrará los accesos." in cob[1]["content"]
 
 
-def test_cobertura_de_un_punto_no_declarado_se_descarta(llm):
+def test_cobertura_lleva_la_clausula_de_lo_que_falta_aunque_no_este_declarada(llm):
     llm(cobertura=[_faltante(clausula="IS.I.OR.230")])  # el documento solo declara IS.I.OR.210
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.tipo.value == "Cobertura faltante" and h.clausula == "IS.I.OR.230"
+
+
+def test_cobertura_fuera_de_los_puntos_200_260_se_descarta(llm):
+    llm(cobertura=[_faltante(clausula="IS.I.OR.999")])
     assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_prompt_de_cobertura_pide_la_clausula_de_lo_que_falta():
+    assert "de la obligación que FALTA" in auditor.PROMPT_COBERTURA and "IS.I.OR.230" in auditor.PROMPT_COBERTURA
 
 
 def test_cobertura_en_documento_por_apartados_va_al_apartado(llm):
@@ -478,3 +488,4 @@ def test_la_ubicacion_no_se_mueve_si_la_cita_esta_en_varios_requisitos(llm):
     llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
     [h] = _auditar(reqs)
     assert h.ubicacion == "DEM-SEC-001 (§6.1)"  # ambigua: se queda la del LLM
+
