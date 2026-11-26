@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+from src.esquemas import Cita, Clausula, Hallazgo, InformeAuditoria, Requisito
 from web.ayuda import Asistente, AyudaNoDisponible, RespuestaCorregir, RespuestaExplicar, componer, prueba, sin_fuente
 from web.servidor import PAGINA, crear_manejador
 
@@ -50,6 +50,35 @@ def test_los_numeros_que_no_salen_en_la_prueba_se_marcan():
     p = prueba(H1, INFORME)
     assert sin_fuente("durante 5 años y revisión cada 12 meses", p) == ["12"]
     assert sin_fuente("en un plazo de [7 días por definir]", p) == []  # lo que va entre corchetes ya es un hueco
+
+
+NORMATIVA = [
+    Clausula(id="IS.I.OR.245", titulo="Conservación", texto="Los registros se conservarán un periodo mínimo de 5 años.",
+             tipo="norma", parte="IS.I.OR", fuente="prueba"),
+    Clausula(id="IS.I.OR.230", titulo="Notificación", texto="Se notificará a la autoridad competente.", tipo="norma",
+             parte="IS.I.OR", fuente="prueba"),
+    Clausula(id="IS.D.OR.245", titulo="Otra Part", texto="Los registros se conservarán un periodo mínimo de 5 años.",
+             tipo="norma", parte="IS.D.OR", fuente="prueba"),
+    Clausula(id="STD-SEC-001 §5", titulo="Registros", texto="Los logs técnicos se conservan 24 meses.", tipo="estandar",
+             parte="STD", fuente="prueba"),
+]
+
+
+def test_las_citas_del_modelo_se_verifican_y_las_que_no_se_quitan():
+    from web.ayuda import CitaAyuda
+
+    citas = [CitaAyuda(fuente="IS.I.OR.245(a)", texto="un periodo mínimo de 5 años"),  # buena (apartado → punto)
+             CitaAyuda(fuente="STD-SEC-001 §5", texto="Los logs técnicos se conservan 24 meses"),  # buena (estándar)
+             CitaAyuda(fuente="IS.I.OR.230", texto="en un plazo de 72 horas"),  # inventada: no está en la cláusula
+             CitaAyuda(fuente="IS.I.OR.299", texto="un periodo mínimo de 5 años"),  # cláusula que no existe
+             CitaAyuda(fuente="IS.D.OR.245", texto="un periodo mínimo de 5 años")]  # literal, pero de otra Part
+    a = Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="Hay que guardar 5 años.", citas=citas),
+                  clausulas=NORMATIVA)
+    r = a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    assert r["fuentes"] == ["DOC-A, R-1 (§4)", "IS.I.OR.245", "STD-SEC-001 §5"]
+    assert set(r) == {"modo", "fuentes", "texto"}  # las citas no salen a la página: misma forma del contrato v1
+    sin_indice = Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="x", citas=citas[1:2]))
+    assert sin_indice.responder(INFORME, {"id": "H-001", "modo": "explicar"})["fuentes"] == ["DOC-A, R-1 (§4)", "IS.I.OR.245"]
 
 
 def test_el_asistente_recuerda_la_respuesta_y_valida_el_aviso():
