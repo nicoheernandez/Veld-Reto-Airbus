@@ -238,6 +238,14 @@ más de contradicciones. La selección cubre los 6 pares de la clave (la pareja 
   clave; convence. No suma en la clave: no entra en main.
 - Antes, con TF-IDF de palabras: el par quedaba en la posición 281 de 3 907 (solo comparten «soportes»).
 
+## Salvaguardas del crítico (puesto 5, issue-63)
+Antes del CSV, en este orden: OCR dudoso (`confianza_ocr` < 0,65 → todo el documento a Requiere revisión), ráfaga
+(`RAFAGA_FRACCION` 0,5 de una tabla de `RAFAGA_MIN_FILAS` 10, por regla) e ID no encontrado con un escaneado de
+`confianza_ocr` < `UMBRAL_OCR_ID` 0,85 (`REGLAS_ID_NO_ENCONTRADO`). La regla sale de la primera línea de la traza
+(«regla plazo», «cruces: matriz», «proveedores: formacion»), no del ID. Medido con los degradados del puesto 1 en
+`docs/decisiones.md`. Lo que queda en n3 (61 FP: REG-VUL 27, SUP-SEC-HAL 7, REG-ACC 7, REG-FOR 6…) es de extracción
+y reglas: tablas que pierden su «Tabla N», nombres leídos como filas, fechas con punto.
+
 ## Límites conocidos del auditor (puesto 2, 26/11 antes del congelado)
 - Ubicaciones de contradicciones entre apartados a veces con el formato «§5 ↔ Capítulo 7 (§7)» en vez de «§5 ↔ §7.x» (2 filas fuera de la clave); no se toca antes del congelado.
 - Contradicción MDR-018 ↔ MDR-091 no detectada: el LLM lo lee como dos momentos distintos (ni con embeddings).
