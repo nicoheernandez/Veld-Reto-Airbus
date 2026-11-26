@@ -100,7 +100,7 @@ def test_aprobar_y_deshacer_con_la_misma_clave_que_el_panel(web):
     ({"id": "H-999", "estado": "aprobado", "revisor": "Ana"}, 409),        # informe nuevo: H-xxx distintos
     ({"id": "H-001", "documento": "DOC-B", "estado": "aprobado", "revisor": "Ana"}, 409),
     ({"id": "H-001", "estado": "aprobado", "revisor": "  "}, 400),         # sin firma no hay decisión
-    ({"id": "H-001", "estado": "corregido", "revisor": "Ana"}, 400),       # corregir solo desde el panel
+    ({"id": "H-001", "estado": "corregido", "revisor": "Ana"}, 400),       # «corregido» sin la corrección
     (b"no es json", 400),
     (b"[1, 2]", 400),
 ])
@@ -211,3 +211,81 @@ def test_un_alcance_no_valido_trae_la_frase_que_ensena_la_pagina(web):
     estado, r = _api(url, "/api/entrega", {"alcance": "aprobado"})
     assert estado == 400 and "todo o aprobados" in r["error"]
     assert not (carpeta / "respuestas_revisado.csv").exists()
+
+
+# ---------------------------------------------------------------- Corregir un aviso desde la página («corregido»)
+
+
+def _js_objeto(html, nombre):
+    """Claves de un `const NOMBRE = {...}` (o elementos de un `[...]`) del <script> de la página, en orden."""
+    m = re.search(rf"\nconst {nombre} = ([{{\[])(.*?)[}}\]];", html, re.S)
+    assert m, f"index.html ya no tiene const {nombre}"
+    if m.group(1) == "[":
+        return re.findall(r'"([^"]+)"', m.group(2))
+    return re.findall(r'^\s*"?([\w.]+|[^":]+)"?: ', m.group(2), re.M) if "\n" in m.group(2) else \
+        re.findall(r'(?:^|, )"?(\w+)"?: ', m.group(2).strip())
+
+
+def test_las_listas_de_la_pagina_son_las_del_contrato():
+    from typing import get_args
+
+    from src.esquemas import RE_CLAUSULA, EstadoRevision, TipoHallazgo, Veredicto
+    from src.informe.revision import Correccion
+
+    html = PAGINA.read_text(encoding="utf-8")
+    assert _js_objeto(html, "TIPOS") == [t.value for t in TipoHallazgo]
+    assert sorted(_js_objeto(html, "VEREDICTOS")) == sorted(v.value for v in Veredicto)
+    assert set(_js_objeto(html, "CAMPOS")) == set(Correccion.model_fields)
+    assert set(get_args(EstadoRevision)) <= set(_js_objeto(html, "ESTADO"))
+    clausulas = _js_objeto(html, "CLAUSULAS")
+    assert clausulas == [f"IS.I.OR.{n}" for n in range(200, 261, 5)] and all(RE_CLAUSULA.fullmatch(c) for c in clausulas)
+    try:  # con la normativa descargada, los mismos puntos que ve el auditor
+        from src.agentes.auditor import normas_isior
+
+        assert clausulas == [c.id for c in normas_isior()]
+    except FileNotFoundError:
+        pass
+
+
+def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert html.count('fetch("api/revision"') == 2  # sincronizar (aprobar, rechazar, deshacer) y guardarCorreccion
+    assert "correccion" not in _funcion(html, "sincronizar")
+    guardar = _funcion(html, "guardarCorreccion")
+    assert re.search(r'JSON\.stringify\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
+    # en el navegador solo se guarda lo que el servidor ha aceptado (después de comprobar r.ok)
+    assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
+    assert "if (!conEntrega()" in _funcion(html, "abrirCorreccion")
+    assert re.search(r'\$\{conEntrega\(\) \? `<button class="btn" id="corregir"', html)
+
+
+def test_corregir_queda_en_revision_json_y_la_entrega_aprobados_sale_corregida(web):
+    import csv
+
+    url, carpeta = web
+    original = clave(HALLAZGOS[0], indexar(REQ))
+    correccion = {"tipo": "Inconsistencia", "clausula": "IS.I.OR.205", "justificacion": "Otra justificación"}
+    estado, r = _post(url, {"id": "H-001", "documento": "DOC-A", "estado": "corregido", "revisor": "Ana", "comentario": "",
+                            "correccion": correccion})
+    assert estado == 200 and r["estado"] == "corregido" and r["correccion"] == correccion
+    assert r["clave"] == original  # la clave sigue saliendo del tipo original
+    d = leer(carpeta)[original]
+    assert d.estado == "corregido" and d.correccion.tipo == "Inconsistencia" and d.correccion.clausula == "IS.I.OR.205"
+    estado, e = _api(url, "/api/entrega", {"alcance": "aprobados"})
+    assert estado == 200 and e["filas"] == 1
+    [fila] = csv.DictReader(open(carpeta / "respuestas_revisado.csv", encoding="utf-8-sig"))
+    assert (fila["documento"], fila["tipo"], fila["clausula"], fila["justificacion"]) == \
+        ("DOC-A", "Inconsistencia", "IS.I.OR.205", "Otra justificación")
+    assert _post(url, {"id": "H-001", "estado": "pendiente"})[0] == 200  # deshacer
+    assert original not in leer(carpeta)
+
+
+@pytest.mark.parametrize("correccion, frase", [
+    ({"clausula": "IS.I.OR.21"}, "clausula"),             # mal escrita: no se guarda nada
+    ({"veredicto": "Quizá"}, "veredicto"),
+])
+def test_una_correccion_no_valida_trae_la_frase_y_no_guarda(web, correccion, frase):
+    url, carpeta = web
+    estado, r = _post(url, {"id": "H-001", "estado": "corregido", "revisor": "Ana", "correccion": correccion})
+    assert estado == 400 and frase in r["error"]
+    assert not (carpeta / "revision.json").exists()

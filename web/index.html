@@ -209,6 +209,28 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .actions .in { max-width: 780px; margin: 0 auto; padding: 12px 36px; display: flex; gap: 10px; align-items: center; min-height: 58px; }
 .actions input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
 .actions input::placeholder { color: var(--muted); }
+
+/* ---------- corregir un aviso (POST api/revision «corregido») ---------- */
+.corr { margin: 8px 0 0; padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--paper); scroll-margin-bottom: 90px; }
+.corr h2 { font-size: 17px; color: var(--text); margin: 0 0 4px; }
+.corr > p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+.corr .campos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.corr label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.corr label.todo { grid-column: 1 / -1; }
+.corr input, .corr select, .corr textarea { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--bg); color: var(--text); font-size: 14px; }
+.corr select { appearance: auto; cursor: pointer; }
+.corr textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
+.corr .cambiado { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.corr .alerta { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--no-soft); font-size: 14px; }
+.corr .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.cambios { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
+.cambios dt { color: var(--muted); }
+.cambios dd { margin: 0; }
+.cambios del { color: var(--muted); }
+.cambios ins { text-decoration: none; font-weight: 600; }
+.cambios .antes { color: var(--muted); }
+@media (max-width: 860px) { .corr .campos { grid-template-columns: minmax(0, 1fr); } }
 .decided { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .decided span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .decided .who { color: var(--muted); }
@@ -381,7 +403,10 @@ const TIPOS = {
   "Trazabilidad incorrecta": "Cita mal la norma, otro documento o una versión.",
   "No verificable": "No se puede comprobar: falta un criterio medible.",
 };
-const ORIGEN = { regla: "Regla en código", auditor: "Auditor IA", critico: "Revisión crítica", vlm: "Lectura de figuras", humano: "Persona" };
+const VEREDICTOS = ["No cumple", "Requiere revisión", "Cumple"];  // src/esquemas.Veredicto
+// Lo que el revisor puede corregir (src/informe/revision.Correccion), en el orden del formulario
+const CAMPOS = { tipo: "Tipo", clausula: "Cláusula de Part-IS", veredicto: "Veredicto", ubicacion: "Ubicación", justificacion: "Justificación" };
+const ORIGEN = { regla:"Regla en código", auditor: "Auditor IA", critico: "Revisión crítica", vlm: "Lectura de figuras", humano: "Persona" };
 const ESTADO = { pendiente: "Por revisar", aprobado: "Aprobado", corregido: "Aprobado con cambios", rechazado: "Rechazado", dudoso: "Dudoso" };
 const FAMILIA = { nucleo: "Núcleo", especificaciones: "Especificaciones", politicas_y_estandares: "Políticas y estándares",
   procedimientos: "Procedimientos", proveedores: "Proveedores", registros_operativos: "Registros operativos", verificacion: "Verificación",
@@ -516,6 +541,19 @@ function estadoDe(it) {
 const esAviso = (it) => it.h.veredicto !== "Cumple";
 const revisado = (e) => e !== "pendiente";
 function decisionDe(it) { return it.clave in S.local ? S.local[it.clave] : S.base[it.clave] || null; }
+// Lo que se pinta: el aviso con la corrección del revisor puesta (como src/informe/revision.aplicar). La clave no cambia.
+function efectivo(it) {
+  const d = decisionDe(it), c = (d && d.estado === "corregido" && d.correccion) || {};
+  const orig = original(it), v = { cambios: {} };
+  for (const k of Object.keys(CAMPOS)) {
+    v[k] = c[k] != null && c[k] !== "" ? c[k] : orig[k];
+    if (v[k] !== orig[k]) v.cambios[k] = [orig[k], v[k]];
+  }
+  return v;
+}
+function original(it) {  // src/informe/revision.valores
+  return { tipo: it.h.tipo, clausula: it.clausula, veredicto: it.h.veredicto, ubicacion: it.ubicacion, justificacion: it.h.justificacion };
+}
 
 // ---------------------------------------------------------------- decisiones
 function decidir(it, estado) {
@@ -738,10 +776,11 @@ function filtrados() {
     if (S.f.estado === "pendiente" && e !== "pendiente") return false;
     if (S.f.estado === "revisados" && e === "pendiente") return false;
     if (S.f.familia && it.familia !== S.f.familia) return false;
-    if (S.f.tipo && it.h.tipo !== S.f.tipo) return false;
+    const v = efectivo(it);
+    if (S.f.tipo && v.tipo !== S.f.tipo) return false;
     if (S.f.doc && it.documento !== S.f.doc) return false;
-    if (S.f.clausula && it.clausula !== S.f.clausula) return false;
-    if (q && !normalizar(`${it.documento} ${it.ubicacion} ${it.h.justificacion} ${it.clausula}`).includes(q)) return false;
+    if (S.f.clausula && v.clausula !== S.f.clausula) return false;
+    if (q && !normalizar(`${it.documento} ${it.ubicacion} ${v.ubicacion} ${v.justificacion} ${v.clausula}`).includes(q)) return false;
     return true;
   }).sort((a, b) => a.familia.localeCompare(b.familia) || a.documento.localeCompare(b.documento) || a.i - b.i);
 }
@@ -795,12 +834,12 @@ function listaHTML(lista) {
   for (const it of lista) {
     if (it.documento !== doc) { doc = it.documento; const info = S.docInfo[doc] || {};
       html += `<div class="group"><b translate="no">${semHTML(doc)}${esc(doc || "Sin documento")}</b><span>${esc(info.titulo || nombreFamilia(it.familia))}</span></div>`; }
-    const e = estadoDe(it), c = stClase(it, e);
+    const e = estadoDe(it), c = stClase(it, e), v = efectivo(it);
     html += `<button class="item" data-i="${it.i}" aria-current="${it.i === S.sel}">
       <span class="st ${c}" aria-hidden="true">${stIcono(e)}</span>
-      <span class="t1"><span>${esc(it.ubicacion)}</span><span translate="no">${esc(it.clausula === "—" ? "Sin cláusula" : it.clausula)}</span></span>
-      <span class="t2">${esc(it.h.tipo)}${it.h.veredicto === "Requiere revisión" ? ", dudoso" : ""}<span class="sr">. ${esc(ESTADO[c] || e)}</span></span>
-      <span class="t3">${esc(it.h.justificacion)}</span></button>`;
+      <span class="t1"><span>${esc(v.ubicacion)}</span><span translate="no">${esc(v.clausula === "—" ? "Sin cláusula" : v.clausula)}</span></span>
+      <span class="t2">${esc(v.tipo)}${v.veredicto === "Requiere revisión" ? ", dudoso" : ""}<span class="sr">. ${esc(ESTADO[c] || e)}</span></span>
+      <span class="t3">${esc(v.justificacion)}</span></button>`;
   }
   return html;
 }
@@ -812,9 +851,10 @@ function detalleHTML(lista) {
       <p>${quedan ? "Selecciona un aviso de la lista para ver la prueba." : "No queda ningún aviso pendiente. Exporta la revisión para guardarla."}</p></div></div>`;
   }
   const h = it.h, e = estadoDe(it), c = stClase(it, e), d = decisionDe(it), info = S.docInfo[it.documento] || {}, sd = S.salud[it.documento];
+  const v = efectivo(it), cambios = Object.entries(v.cambios);
   const reqs = h.requisito_ids.map((id) => [h.documento, ...(h.documentos || [])].map((dc) => S.idx.get((dc ?? "") + "\u0000" + id)).find(Boolean)).filter(Boolean);
   const conf = h.confianza >= 0.85 ? "Alta" : h.confianza >= 0.6 ? "Media" : "Baja";
-  const titulo = CLAUSULAS[it.clausula];
+  const titulo = CLAUSULAS[v.clausula];
   const pos = lista.findIndex((x) => x.i === it.i);
   const cuando = d?.fecha ? new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(d.fecha)) : "";
   return `<div class="dtool">
@@ -824,15 +864,19 @@ function detalleHTML(lista) {
       <button class="btn quiet icon" id="next" aria-label="Aviso siguiente" title="Aviso siguiente (↓)" ${pos >= 0 && pos < lista.length - 1 ? "" : "disabled"}>${ICO.down}</button>
     </div>
     <article class="dwrap">
-    <h1 class="where">${esc(it.ubicacion)}</h1>
+    <h1 class="where">${esc(v.ubicacion)}</h1>
     <div class="meta">
-      <div><span class="k">Tipo</span><span class="v" title="${esc(TIPOS[h.tipo] || "")}">${esc(h.tipo)}${h.veredicto === "Requiere revisión" ? ", dudoso" : ""}</span></div>
-      <div><span class="k">Cláusula de Part-IS</span><span class="v" translate="no" title="${esc(titulo || "")}">${it.clausula === "—" ? "Sin cláusula aplicable" : esc(it.clausula)}</span></div>
+      <div><span class="k">Tipo</span><span class="v" title="${esc(TIPOS[v.tipo] || "")}">${esc(v.tipo)}${v.veredicto === "Requiere revisión" ? ", dudoso" : ""}</span></div>
+      <div><span class="k">Cláusula de Part-IS</span><span class="v" translate="no" title="${esc(titulo || "")}">${v.clausula === "—" ? "Sin cláusula aplicable" : esc(v.clausula)}</span></div>
       <div><span class="k">Confianza</span><span class="v">${conf}</span></div>
     </div>
+    ${cambios.length ? `<section class="sec" aria-label="Corrección del revisor"><h2>Corregido por ${esc(d?.revisor || "el revisor")}</h2><dl class="cambios">
+      ${cambios.map(([k, [antes, ahora]]) => `<dt>${esc(CAMPOS[k])}</dt><dd>${k === "justificacion"
+        ? `Reescrita (abajo). Decía: <span class="antes">«${esc(antes)}»</span>`  // la nueva ya es el párrafo grande
+        : `<del>${esc(antes)}</del> → <ins>${esc(ahora)}</ins>`}</dd>`).join("")}</dl></section>` : ""}
     ${sd && sd.estado !== "verde" ? `<div class="lect ${esc(sd.estado)}"><b>${esc(SALUD[sd.estado])} en este documento</b>${ocrTxt(sd) ? ` (${esc(ocrTxt(sd))})` : ""}.
       Comprueba el aviso contra el PDF antes de aprobarlo.${(sd.motivos || []).length ? `<ul>${sd.motivos.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}</div>` : ""}
-    <p class="why">${esc(h.justificacion)}</p>
+    <p class="why">${esc(v.justificacion)}</p>
     ${S.asistente ? `<div class="ayuda" aria-label="Ayuda de Veld">
       <div class="ayuda-btns">
         <button class="btn" data-ayuda="explicar" aria-pressed="false" aria-controls="resp">${ICO.habla}Explícamelo en sencillo</button>
@@ -856,6 +900,7 @@ function detalleHTML(lista) {
   <div class="actions"><div class="in">
     ${e === "pendiente" ? `<label class="sr" for="comentario">Comentario</label>
       <input id="comentario" name="comentario" type="text" placeholder="Añade un comentario si hace falta…" autocomplete="off" value="${esc(d?.comentario || "")}">
+      ${conEntrega() ? `<button class="btn" id="corregir" title="Cambiar tipo, cláusula, veredicto, ubicación o justificación">${ICO.lapiz}Corregir… <kbd>C</kbd></button>` : ""}
       <button class="btn no" id="rechazar">Rechazar <kbd>R</kbd></button><button class="btn ok" id="aprobar">Aprobar <kbd>A</kbd></button>`
     : `<div class="decided"><span class="st ${c}" aria-hidden="true">${stIcono(e)}</span><span><b>${esc(ESTADO[c] || e)}</b>
         <span class="who">${d?.revisor ? "por " + esc(d.revisor) : ""}${cuando ? ", " + esc(cuando) : ""}${d?.comentario ? `. «${esc(d.comentario)}»` : ""}</span></span></div>
@@ -871,15 +916,74 @@ function enlazarDetalle(lista) {
   document.querySelectorAll("[data-ayuda]").forEach((b) => b.addEventListener("click", () => ayudar(it, b.dataset.ayuda)));
   $("#aprobar")?.addEventListener("click", () => accion(it, "aprobado", lista));
   $("#rechazar")?.addEventListener("click", () => accion(it, "rechazado", lista));
+  $("#corregir")?.addEventListener("click", () => abrirCorreccion(it, lista));
   $("#deshacer")?.addEventListener("click", () => { deshacer(it); renderSide(); vAvisos(); });
 }
 function accion(it, estado, lista) {
   if (!decidir(it, estado)) return;
+  trasDecidir(it, lista);
+}
+function trasDecidir(it, lista) {  // pasa al siguiente aviso pendiente de la lista
   const pos = lista.findIndex((x) => x.i === it.i);
   const nueva = filtrados();
   const sig = lista.slice(pos + 1).find((x) => nueva.some((n) => n.i === x.i) && estadoDe(x) === "pendiente") || nueva.find((n) => n.i !== it.i && estadoDe(n) === "pendiente");
   S.sel = sig ? sig.i : (nueva.some((n) => n.i === it.i) ? it.i : null);
   renderSide(); vAvisos();
+}
+// ---------------------------------------------------------------- corregir un aviso (POST api/revision «corregido», contrato 7.3)
+// Solo con el servidor y sus salidas (como la entrega). Se manda solo lo que cambia; el servidor valida (400) y,
+// con 200, la página guarda lo que él devuelve. Nada se guarda en el navegador si el servidor no lo acepta.
+function formCorreccion(it) {
+  const o = original(it), opc = (lista, actual) => lista.map((x) => `<option ${x === actual ? "selected" : ""}>${esc(x)}</option>`).join("");
+  return `<section class="corr" id="corr" aria-labelledby="corr-t">
+    <h2 id="corr-t">Corregir el aviso</h2>
+    <p>Cambia lo que esté mal y guarda: queda como «Aprobado con cambios» y la entrega revisada sale con lo corregido.</p>
+    <div class="campos">
+      <label>${CAMPOS.tipo}<select name="tipo">${opc(Object.keys(TIPOS), o.tipo)}</select></label>
+      <label>${CAMPOS.veredicto}<select name="veredicto">${opc(VEREDICTOS, o.veredicto)}</select></label>
+      <label>${CAMPOS.clausula}<input name="clausula" list="corr-cl" value="${esc(o.clausula)}" autocomplete="off" spellcheck="false" translate="no"></label>
+      <label>${CAMPOS.ubicacion}<input name="ubicacion" value="${esc(o.ubicacion)}" autocomplete="off" spellcheck="false"></label>
+      <label class="todo">${CAMPOS.justificacion}<textarea name="justificacion">${esc(o.justificacion)}</textarea></label>
+    </div>
+    <datalist id="corr-cl">${[...Object.keys(CLAUSULAS), "—"].map((k) => `<option value="${k}">${esc(CLAUSULAS[k] || "Sin punto aplicable (referencia rota)")}</option>`).join("")}</datalist>
+    <div class="alerta" id="corr-err" role="alert" hidden></div>
+    <div class="pie"><button class="btn" data-corr="cancelar">Cancelar</button><button class="btn ok" data-corr="guardar">Guardar corrección</button></div>
+  </section>`;
+}
+function abrirCorreccion(it, lista) {
+  if (!conEntrega() || estadoDe(it) !== "pendiente" || $("#corr")) return;
+  $("#detail .dwrap").insertAdjacentHTML("beforeend", formCorreccion(it));
+  const f = $("#corr"), o = original(it);
+  $("#corregir").hidden = true;
+  f.querySelectorAll("[name]").forEach((x) => x.addEventListener("input", () => x.classList.toggle("cambiado", x.value.trim() !== o[x.name])));
+  f.querySelector("[data-corr=cancelar]").addEventListener("click", () => { f.remove(); $("#corregir").hidden = false; $("#corregir").focus(); });
+  f.querySelector("[data-corr=guardar]").addEventListener("click", () => guardarCorreccion(it, lista));
+  f.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  f.querySelector("select").focus({ preventScroll: true });
+}
+async function guardarCorreccion(it, lista) {
+  const f = $("#corr"), err = $("#corr-err"), boton = f.querySelector("[data-corr=guardar]"), o = original(it);
+  const fallo = (texto) => { err.textContent = texto; err.hidden = false; };
+  const revisor = $("#revisor").value.trim();
+  if (!revisor) { fallo("Escribe tu nombre en Revisor para firmar la corrección."); $("#revisor").focus(); return; }
+  const correccion = {};
+  f.querySelectorAll("[name]").forEach((x) => { const val = x.value.trim(); if (val && val !== o[x.name]) correccion[x.name] = val; });
+  if (!Object.keys(correccion).length) { fallo("No has cambiado nada. Si el aviso está bien, apruébalo."); return; }
+  const comentario = ($("#comentario")?.value || "").trim();
+  boton.disabled = true; err.hidden = true;
+  try {
+    const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) });
+    const c = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
+    const { clave, ...d } = c;  // lo que ha guardado el servidor (si no cambia nada de verdad, queda «aprobado»)
+    S.local[it.clave] = d; store.set(S.claveLocal, S.local);
+    toast(d.estado === "corregido" ? "Aviso corregido: lo verás en Revisados" : "Sin cambios reales: aviso aprobado");
+    trasDecidir(it, lista);
+  } catch (e) {
+    boton.disabled = false;
+    fallo((e && e.message) && e.message !== "Failed to fetch" ? e.message : "Sin conexión con el servidor: la corrección no se ha guardado");
+  }
 }
 function seleccionar(i) { S.sel = i; const y = $("#items").scrollTop; vAvisos(); $("#items").scrollTop = y; $("#items [aria-current='true']")?.scrollIntoView({ block: "nearest" }); }
 
@@ -1067,11 +1171,12 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "/") { e.preventDefault(); if (S.view !== "avisos") ir("avisos"); $("#q")?.focus(); return; }
   if (S.view !== "avisos") return;
-  const lista = filtrados(), pos = lista.findIndex((x) => x.i === S.sel), it = lista[pos];
+  const lista = filtrados(), pos = lista.findIndex((x) => x.i === S.sel), it = $("#corr") ? null : lista[pos];  // con el formulario abierto, A/R/C no
   if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); if (lista[pos + 1]) seleccionar(lista[pos + 1].i); }
   else if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); if (pos > 0) seleccionar(lista[pos - 1].i); }
   else if (it && (e.key === "a" || e.key === "A") && estadoDe(it) === "pendiente") accion(it, "aprobado", lista);
   else if (it && (e.key === "r" || e.key === "R") && estadoDe(it) === "pendiente") accion(it, "rechazado", lista);
+  else if (it && (e.key === "c" || e.key === "C") && estadoDe(it) === "pendiente") abrirCorreccion(it, lista);
   else if (it && (e.key === "u" || e.key === "U") && estadoDe(it) !== "pendiente") { deshacer(it); renderSide(); vAvisos(); }
 });
 

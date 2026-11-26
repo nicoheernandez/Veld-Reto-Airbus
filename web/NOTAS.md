@@ -40,3 +40,12 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Antes de generar, la página relee `revision.json` del servidor. Si hay decisiones que solo están en este navegador, no deja generar hasta enviarlas («Enviar las decisiones al servidor»).
 - Resultado: filas, los dos ficheros `_revisado`, fecha y `problemas` del formato. Los errores (409 por un fichero abierto, 400, 404) salen con la frase del servidor.
 - Probado en Edge contra la salida del corpus oculto: aprobados 3 filas, todo 528 con 1 rechazado, 409 con `respuestas_revisado.csv` abierto. `respuestas.csv` y `respuestas_entrega.csv` tienen el mismo hash antes y después.
+
+## Corregir un aviso desde la página (27/11, parte 2 de la noche)
+- Botón «Corregir…» (tecla C) en la barra de acciones de un aviso pendiente. Solo aparece con el servidor y sus salidas (`conEntrega`), como la entrega.
+- El formulario sale bajo el detalle, sin repintarlo, con los valores actuales: tipo (los 5), veredicto, cláusula (IS.I.OR.200-260 o «—», con sugerencias), ubicación y justificación.
+- Se envía `POST /api/revision` con `estado: "corregido"`; en `correccion` va solo lo que cambia. Hace falta el nombre del revisor, como al aprobar, y sin ningún cambio no se envía nada.
+- 400 y 409: la frase del servidor sale junto al formulario y no se guarda nada en el navegador. Con 200 se guarda lo que devuelve el servidor y se pasa al siguiente pendiente, como al aprobar.
+- La lista, el detalle y los filtros pintan lo corregido con `efectivo(it)`, el equivalente de `revision.aplicar`. El detalle enseña «Corregido por…» con el valor anterior y el nuevo.
+- La clave sigue saliendo del tipo original, como en el servidor. Deshacer (U) lo devuelve a pendiente y lo quita de `revision.json`.
+- Probado en Edge con la salida del corpus oculto: el 400 por una cláusula mal escrita no guarda nada; la corrección queda en `revision.json` como «corregido»; la entrega «aprobados» da 1 fila con el tipo y la cláusula corregidos; al deshacer, `revision.json` vuelve a `{}`. Los hashes de `respuestas.csv` y `respuestas_entrega.csv` no cambian.
