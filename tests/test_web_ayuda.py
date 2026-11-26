@@ -189,3 +189,18 @@ def test_un_error_de_azure_no_saca_la_clave(monkeypatch, capsys):
         ayuda.llamar_llm("explicar", prueba(H1, INFORME))
     texto = str(e.value) + capsys.readouterr().out
     assert "SECRETO" not in texto and "recurso-secreto" not in texto and "RuntimeError" in texto
+
+
+def test_estan_los_15_ejemplos_de_la_api_de_datos_v1_1():
+    from src.config import FIXTURES
+
+    nombres = {"resumen", "hallazgos_filtro", "hallazgos_texto", "hallazgos_filtro_invalido_400", "hallazgo_detalle",
+               "hallazgo_sin_documento_400", "hallazgo_no_existe_409", "hallazgo_otro_documento_409", "documentos",
+               "revision_corregir", "revision_correccion_invalida_400", "entrega_todo", "entrega_aprobados",
+               "entrega_alcance_invalido_400", "sin_informe_404"}
+    ej = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in (FIXTURES / "veld").glob("*.json")}
+    assert nombres <= ej.keys()
+    for n in nombres:  # el código del nombre manda (…_400, …_404, …_409)
+        assert str(ej[n]["codigo"]) == (n.rsplit("_", 1)[1] if n[-3:].isdigit() else "200"), n
+    for n in ("entrega_todo", "entrega_aprobados"):  # nunca toca la salida del grafo
+        assert set(ej[n]["respuesta"]["ficheros"]) == {"respuestas_revisado.csv", "respuestas_entrega_revisado.csv"}

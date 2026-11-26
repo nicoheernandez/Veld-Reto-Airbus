@@ -1,0 +1,54 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/resumen"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "ejecucion": "d6b5504c7efd8a48bc0c234266293beab0233c221302012c50319156b87830cb",
+    "hallazgos": 8,
+    "por_veredicto": {
+      "Cumple": 2,
+      "No cumple": 5,
+      "Requiere revisión": 1
+    },
+    "por_tipo": {
+      "Cobertura faltante": 1,
+      "No cumple": 2,
+      "Trazabilidad incorrecta": 1,
+      "Inconsistencia": 1,
+      "No verificable": 1
+    },
+    "por_familia": {
+      "01_especificaciones": 6
+    },
+    "por_origen": {
+      "auditor": 2,
+      "regla": 3,
+      "critico": 1
+    },
+    "revision": {
+      "pendiente": 6,
+      "aprobado": 0,
+      "rechazado": 0,
+      "corregido": 0
+    },
+    "documentos": 2,
+    "sin_auditar": [
+      "STD-DEMO"
+    ],
+    "salud": {
+      "verde": 1,
+      "ambar": 1,
+      "rojo": 0
+    },
+    "clausulas_sin_cubrir": [
+      "IS.I.OR.200",
+      "IS.I.OR.210"
+    ],
+    "filas_csv": {
+      "todo": 5,
+      "aprobados": 0
+    }
+  }
+}

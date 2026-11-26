@@ -1,0 +1,45 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/documentos"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "documentos": [
+      {
+        "codigo": "SRS-SEC-DEMO",
+        "titulo": "Especificación de ejemplo",
+        "version": "1.0",
+        "familia": "01_especificaciones",
+        "escaneado": false,
+        "requisitos": 11,
+        "no_cumple": 5,
+        "hallazgos": 6,
+        "auditado": true,
+        "salud": {
+          "estado": "ambar",
+          "motivos": [
+            "Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"
+          ],
+          "confianza_ocr": null
+        }
+      },
+      {
+        "codigo": "STD-DEMO",
+        "titulo": "Estándar de ejemplo",
+        "version": "3.0",
+        "familia": "02_politicas_y_estandares",
+        "escaneado": false,
+        "requisitos": 0,
+        "no_cumple": 0,
+        "hallazgos": 0,
+        "auditado": false,
+        "salud": {
+          "estado": "verde",
+          "motivos": [],
+          "confianza_ocr": 0.93
+        }
+      }
+    ]
+  }
+}

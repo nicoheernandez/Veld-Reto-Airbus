@@ -1,0 +1,10 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos/H-002"
+  },
+  "codigo": 400,
+  "respuesta": {
+    "error": "Falta «documento»: /api/hallazgos/<id>?documento=<código>"
+  }
+}
