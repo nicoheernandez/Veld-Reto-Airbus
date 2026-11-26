@@ -539,3 +539,104 @@ def test_estan_los_15_ejemplos_de_la_api_de_datos_v1_1():
         assert str(ej[n]["codigo"]) == (n.rsplit("_", 1)[1] if n[-3:].isdigit() else "200"), n
     for n in ("entrega_todo", "entrega_aprobados"):  # nunca toca la salida del grafo
         assert set(ej[n]["respuesta"]["ficheros"]) == {"respuestas_revisado.csv", "respuestas_entrega_revisado.csv"}
+
+
+# ---------------------------------------------------------------- Menciones: nada de atribuir contenido sin verificar
+
+REQ_PRV = Requisito(id="PRV-005", texto="El proveedor renovará la formación del personal cada 24 meses.",
+                    documento="SUP-SEC-ABC", ubicacion="PRV-005 (§4)")
+CITA_PRV = Cita(clausula_id="SUP-SEC-ABC PRV-005", texto_literal="cada 24 meses", tipo="documento", verificada=True)
+H_PRV = Hallazgo(id="H-050", tipo="No cumple", requisito_ids=["PRV-005"], veredicto="No cumple", confianza=0.9,
+                 documento="SUP-SEC-ABC", clausula="IS.I.OR.240", citas=[CITA_PRV],
+                 justificacion="Renueva cada 24 meses; STD-SEC-001 exige renovación cada 12 meses.")
+INFORME_PRV = InformeAuditoria(documento="SUP-SEC-ABC", sha256_documento="y", normativa="n", requisitos=[REQ_PRV],
+                               hallazgos=[H_PRV])
+EXPLICACION_PRV = "El proveedor renueva cada 24 meses, pero la renovación cada 12 meses indicada en STD-SEC-001 es más estricta."
+COLETILLA = "(según el aviso, sin verificar)"
+
+
+def _explicar(informe, texto, clausulas=(), citas=()):
+    a = Asistente(llamar=lambda modo, p: RespuestaExplicar(texto=texto, citas=list(citas)), clausulas=list(clausulas))
+    return a.responder(informe, {"id": informe.hallazgos[0].id, "modo": "explicar"})
+
+
+def test_a_una_norma_que_solo_sale_en_la_justificacion_lleva_la_coletilla():
+    r = _explicar(INFORME_PRV, EXPLICACION_PRV + " Según STD-SEC-001, hay que revisarlo.")
+    assert r["texto"].startswith(EXPLICACION_PRV.replace("STD-SEC-001", f"STD-SEC-001 {COLETILLA}"))
+    assert r["texto"].count(COLETILLA) == 1  # solo tras la primera mención
+    assert r["texto"].replace(" " + COLETILLA, "") == EXPLICACION_PRV + " Según STD-SEC-001, hay que revisarlo."  # no borra
+    assert r["fuentes"] == ["SUP-SEC-ABC, PRV-005 (§4)", "SUP-SEC-ABC PRV-005"] and set(r) == {"modo", "fuentes", "texto"}
+    a = Asistente(llamar=lambda modo, p: RespuestaCorregir(accion="Renovar cada 12 meses, como pide STD-SEC-001-V2."),
+                  clausulas=[])
+    accion = a.responder(INFORME_PRV, {"id": "H-050", "modo": "corregir"})["accion"]
+    assert accion == f"Renovar cada 12 meses, como pide STD-SEC-001-V2 {COLETILLA}."  # la versión sustituida, igual
+
+
+def test_b_con_una_cita_verificada_del_estandar_no_lleva_la_coletilla():
+    std = Cita(clausula_id="STD-SEC-001 §7", texto_literal="renovación cada 12 meses", tipo="estandar", verificada=True)
+    informe = INFORME_PRV.model_copy(update={"hallazgos": [H_PRV.model_copy(update={"citas": [CITA_PRV, std]})]})
+    assert _explicar(informe, EXPLICACION_PRV)["texto"] == EXPLICACION_PRV
+    # también si la verifica el código a partir de una cita del propio modelo
+    from web.ayuda import CitaAyuda
+
+    apartado = Clausula(id="STD-SEC-001 §7", titulo="Formación", texto="La formación tiene una renovación cada 12 meses.",
+                        tipo="estandar", parte="STD", fuente="prueba")
+    r = _explicar(INFORME_PRV, EXPLICACION_PRV, [apartado], [CitaAyuda(fuente="STD-SEC-001 §7", texto="renovación cada 12 meses")])
+    assert r["texto"] == EXPLICACION_PRV and "STD-SEC-001 §7" in r["fuentes"]
+    # una cita del modelo que no se verifica no cuenta
+    r = _explicar(INFORME_PRV, EXPLICACION_PRV, [apartado], [CitaAyuda(fuente="STD-SEC-001 §7", texto="cada 6 meses")])
+    assert COLETILLA in r["texto"]
+
+
+def test_c_el_documento_del_aviso_y_su_clausula_del_bloque_normativa_no_la_llevan():
+    p240 = Clausula(id="IS.I.OR.240", titulo="Personal", texto="El personal tendrá la formación necesaria.", tipo="norma",
+                    parte="IS.I.OR", fuente="prueba")
+    texto = "SUP-SEC-ABC, en PRV-005, no cumple IS.I.OR.240, que pide formación."
+    assert _explicar(INFORME_PRV, texto, [p240])["texto"] == texto
+    otra = _explicar(INFORME_PRV, texto + " Y habría que avisar según IS.I.OR.230.", [p240])["texto"]
+    assert otra == texto + f" Y habría que avisar según IS.I.OR.230 {COLETILLA}."  # no está en el bloque normativa
+    # sin normativa.json la cláusula del aviso no está en el bloque: se marca (solo vale lo que el modelo ha visto)
+    assert COLETILLA in _explicar(INFORME_PRV, texto)["texto"]
+
+
+def test_d_el_prompt_lleva_la_regla_de_no_atribuir_contenido(azure):
+    from web import ayuda
+
+    regla = "Solo puedes nombrar una norma o un documento"
+    assert regla in ayuda.SISTEMA and "«según el aviso»" in ayuda.SISTEMA
+    falso = azure(RespuestaExplicar(texto="ok"))
+    ayuda.llamar_llm("explicar", prueba(H_PRV, INFORME_PRV))
+    assert regla in falso.vistos["messages"][0]["content"]
+
+
+def test_revision_a_en_trazabilidad_incorrecta_la_clausula_declarada_en_el_texto_no_lleva_la_marca():
+    p240 = Clausula(id="IS.I.OR.240", titulo="Personal", texto="El personal tendrá la formación necesaria.", tipo="norma",
+                    parte="IS.I.OR", fuente="prueba")
+    req = Requisito(id="PRV-007", texto="Formación del personal del proveedor (IS.I.OR.235): una vez al año.",
+                    documento="SUP-SEC-ABC", ubicacion="PRV-007 (§4)")
+    h = Hallazgo(id="H-051", tipo="Trazabilidad incorrecta", requisito_ids=["PRV-007"], veredicto="No cumple",
+                 confianza=0.9, documento="SUP-SEC-ABC", clausula="IS.I.OR.240", justificacion="Declara la cláusula equivocada.",
+                 citas=[Cita(clausula_id="SUP-SEC-ABC PRV-007", texto_literal="Formación del personal", tipo="documento",
+                             verificada=True)])
+    informe = InformeAuditoria(documento="SUP-SEC-ABC", sha256_documento="z", normativa="n", requisitos=[req], hallazgos=[h])
+    texto = "El requisito declara IS.I.OR.235, pero la formación del personal corresponde a IS.I.OR.240."
+    assert _explicar(informe, texto, [p240])["texto"] == texto
+    # también si la cláusula solo está en el fragmento señalado
+    req2 = req.model_copy(update={"texto": "Formación del personal del proveedor: una vez al año."})
+    h2 = h.model_copy(update={"texto_resaltado": "IS.I.OR.235"})
+    informe2 = informe.model_copy(update={"requisitos": [req2], "hallazgos": [h2]})
+    assert _explicar(informe2, texto, [p240])["texto"] == texto
+    # otra cláusula que no está en ningún sitio de la prueba sigue llevándola
+    assert _explicar(informe, texto + " Ver IS.I.OR.230.", [p240])["texto"].endswith(f"IS.I.OR.230 {COLETILLA}.")
+
+
+def test_revision_b_en_por_no_se_inserta_la_marca_y_el_codigo_va_a_sin_fuente():
+    por = "5 años, según IS.I.OR.230 y STD-SEC-001; IS.I.OR.230 y IS.I.OR.245 lo exigen"
+    a = Asistente(llamar=lambda modo, p: RespuestaCorregir(sustituye="2 años", por=por), clausulas=[])
+    r = a.responder(INFORME, {"id": "H-001", "modo": "corregir"})
+    assert r["por"] == por and COLETILLA not in json.dumps(r, ensure_ascii=False)  # el texto propuesto, intacto
+    assert r["sin_fuente"] == ["IS.I.OR.230", "STD-SEC-001"]  # sin duplicados; IS.I.OR.245 está verificada; ni "230" suelto
+    assert set(r) == {"modo", "fuentes", "antes", "sustituye", "por", "sin_fuente"}  # misma forma del contrato
+    # en accion la marca sigue igual
+    a = Asistente(llamar=lambda modo, p: RespuestaCorregir(accion="Ampliar según IS.I.OR.230."), clausulas=[])
+    assert a.responder(INFORME, {"id": "H-001", "modo": "corregir"})["accion"] == f"Ampliar según IS.I.OR.230 {COLETILLA}."
