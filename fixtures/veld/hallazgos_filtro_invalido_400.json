@@ -5,6 +5,6 @@
   },
   "codigo": 400,
   "respuesta": {
-    "error": "Valor no válido en «tipo»: Defecto. Valores posibles: No cumple, Inconsistencia, Cobertura faltante, Trazabilidad incorrecta, No verificable"
+    "error": "«Defecto» no es un valor de tipo: No cumple, Inconsistencia, Cobertura faltante, Trazabilidad incorrecta, No verificable"
   }
 }

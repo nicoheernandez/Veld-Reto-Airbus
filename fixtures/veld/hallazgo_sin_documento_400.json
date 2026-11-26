@@ -5,6 +5,6 @@
   },
   "codigo": 400,
   "respuesta": {
-    "error": "Falta «documento»: /api/hallazgos/<id>?documento=<código>"
+    "error": "Falta el documento del aviso (?documento=)"
   }
 }

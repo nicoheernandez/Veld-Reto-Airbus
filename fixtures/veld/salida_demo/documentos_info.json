@@ -1,0 +1,24 @@
+[
+  {
+    "codigo": "SRS-SEC-DEMO",
+    "titulo": "Especificación de ejemplo",
+    "version": "1.0",
+    "fecha": "2026-06-01",
+    "familia": "01_especificaciones",
+    "nivel": "especificacion",
+    "ruta": null,
+    "vigente": true,
+    "escaneado": false
+  },
+  {
+    "codigo": "STD-DEMO",
+    "titulo": "Estándar de ejemplo",
+    "version": "3.0",
+    "fecha": "2026-01-10",
+    "familia": "02_politicas_y_estandares",
+    "nivel": "estandar",
+    "ruta": null,
+    "vigente": true,
+    "escaneado": false
+  }
+]
