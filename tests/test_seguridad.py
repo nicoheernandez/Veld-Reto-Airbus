@@ -463,3 +463,53 @@ def test_cambios_al_sanear(tmp_path, capsys):
     assert filas == 2 and [(c.fila, c.columna) for c in cambios] == [(3, "justificacion")]
     assert cs.main(["--saneado", str(ruta)]) == 1
     assert "celdas que cambiarían al sanear: 1" in capsys.readouterr().out
+
+
+# ===================================================================================== deshacer en la web (Gonzalo)
+
+from web import servidor as srv  # noqa: E402
+
+
+def test_quitar_anota_deshacer_solo_si_borra(tmp_path):
+    rv.guardar(tmp_path, "k1", _decision())
+    srv.quitar(tmp_path, "k1")
+    srv.quitar(tmp_path, "k1")  # ya no estaba: no borra nada y no se anota
+    srv.quitar(tmp_path, "nunca")
+    entradas = reg.leer(tmp_path / reg.ARCHIVO)
+    assert [(e["evento"]["accion"], e["evento"]["clave"]) for e in entradas] == [("decidir", "k1"), ("deshacer", "k1")]
+    assert rv.leer(tmp_path) == {} and reg.verificar(tmp_path / reg.ARCHIVO).integro
+
+
+def test_quitar_funciona_igual_si_el_registro_falla(tmp_path, monkeypatch):
+    rv.guardar(tmp_path, "k1", _decision())
+    rv.guardar(tmp_path, "k2", _decision("rechazado"))
+
+    def lanza(*a, **k):
+        raise RuntimeError("fallo inesperado")
+    monkeypatch.setattr(reg, "anotar", lanza)
+    srv.quitar(tmp_path, "k1")
+    assert list(rv.leer(tmp_path)) == ["k2"]
+
+
+def test_respuesta_de_api_revision_no_cambia(tmp_path, monkeypatch):
+    """Aprobar y deshacer por registrar() (lo que llama POST /api/revision): misma respuesta con y sin registro."""
+    from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+
+    req = [Requisito(id="R-1", texto="t", documento="DOC-A", ubicacion="R-1 (§6.4)")]
+    hal = [Hallazgo(id="H-001", tipo="No cumple", requisito_ids=["R-1"], veredicto="No cumple", justificacion="j",
+                    confianza=0.9, documento="DOC-A",
+                    citas=[Cita(clausula_id="IS.I.OR.210", texto_literal="x", verificada=True)])]
+    informe = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=req, hallazgos=hal)
+
+    def ronda(carpeta):
+        carpeta.mkdir()
+        (carpeta / "informe.json").write_text(informe.model_dump_json(), encoding="utf-8")
+        a = srv.registrar(carpeta, {"id": "H-001", "documento": "DOC-A", "estado": "aprobado", "revisor": "Ana"})
+        b = srv.registrar(carpeta, {"id": "H-001", "documento": "DOC-A", "estado": "pendiente"})
+        return {k: v for k, v in a.items() if k != "fecha"}, b
+
+    con = ronda(tmp_path / "con")
+    monkeypatch.setattr(reg, "anadir", lambda *a, **k: (_ for _ in ()).throw(OSError("disco lleno")))
+    sin = ronda(tmp_path / "sin")
+    assert con == sin and con[1] == {"clave": con[1]["clave"], "estado": "pendiente"}
+    assert [e["evento"]["accion"] for e in reg.leer(tmp_path / "con" / reg.ARCHIVO)] == ["decidir", "deshacer"]

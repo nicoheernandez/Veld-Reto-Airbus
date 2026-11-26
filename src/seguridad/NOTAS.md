@@ -1,7 +1,18 @@
 # src/seguridad · NOTAS (puesto 4, issue-401)
 
-Respuesta a «Veld · Riesgos de seguridad para revisar» (Paco, 26/11). Tres piezas sueltas con sus tests
-(`tests/test_seguridad.py`, 43 tests, sin red). **Hoy ningún agente las importa:** el CSV y el F1 no cambian.
+Respuesta a «Veld · Riesgos de seguridad para revisar» (Paco, 26/11). Tres piezas con sus tests
+(`tests/test_seguridad.py`, 57 tests, sin red).
+
+**Conectado (MR de issue-401, con el OK de Paco y Gonzalo):**
+- `src/informe/__init__.py`: `escribir_csv` y `escribir_entrega` sanean SOLO `justificacion` y `evidencia`;
+  documento, ubicacion, tipo y clausula (la clave del puntuador) no se tocan nunca. Prueba: 0 bytes distintos al
+  reescribir saneados el `respuestas.csv` de desarrollo (467 filas) y el CSV de entrega del corpus oculto (534 filas,
+  5 columnas); CSV de `--demo` con la misma huella.
+- `src/informe/revision.py` `guardar()` y `web/servidor.py` `quitar()`: anotan «decidir» / «deshacer» en
+  `salidas/revision_registro.jsonl`, dentro de un try (nunca rompen la decisión). `revision.json` sale idéntico con y
+  sin registro y la respuesta de `/api/revision` no cambia (tests).
+- Pendiente: `/api/entrega` (Paco, en web-datos, con `sanear_fila`) y el detector en el semáforo (MR aparte con
+  Hugo, después de la integración de las 22:00).
 
 ## Estado (26/11, medido)
 
@@ -16,23 +27,22 @@ Comandos:
 ```
 python -m src.seguridad.inyeccion datos/corpus          # → salidas/seguridad/inyeccion.json
 python -m src.seguridad.csv_seguro salidas/respuestas.csv
-python -m src.seguridad.registro verificar salidas/revision_historial.jsonl
+python -m src.seguridad.registro verificar salidas/revision_registro.jsonl
 ```
 
 ## Issues para conectarlo (una línea cada uno, cuando su dueño quiera)
 
-**Puesto 1 (Hugo) · salud.** En `src/agentes/salud.py`, por cada PDF:
-`avisos = [a for a in escanear_pdf(ruta) if a.severidad in ("alta", "media")]`; si hay alguno → ámbar con motivo
-`avisos[0].resumen()`. Nunca quita filas: el documento va a revisión humana. Coste: ~0,2 s por PDF.
+**Puesto 1 (Hugo) · salud (MR aparte, tras las 22:00).** En `evaluar()`, `motivos_salud(p)` → motivos ámbar (nunca
+cambia un rojo), dentro de un try. Hugo pide reutilizar lo ya extraído: las frases y el Unicode oculto salen del texto
+del extractor sin coste; color, opacidad y posición no están en la caché, así que el texto oculto necesita una lectura
+ligera (~0,2 s por PDF, 13 s los 75). Tests: PDF con inyección → ámbar; limpio → sin cambio.
 
-**Puesto 5 (Paco) · CSV.** En `src/informe/__init__.py`, `escribir_csv` y `escribir_entrega`: escribir
-`sanear_fila(fila)` en vez de la fila tal cual. Medir con `python -m evaluacion.evaluar --sin-nucleo` (en el CSV
-actual no cambia nada). A quien integre Veld: cargar el CSV con consultas parametrizadas.
+**Puesto 5 (Paco) · `/api/entrega`.** Al escribir `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv`,
+pasar cada fila por `sanear_fila(fila)` (solo toca `justificacion` y `evidencia`). A quien integre Veld: cargar el CSV
+con consultas parametrizadas.
 
-**Puestos 5 y Gonzalo · registro.** Al guardar una decisión (Streamlit y `web/servidor.py`):
-`anadir(carpeta / "revision_historial.jsonl", {"accion": "decidir", "clave": k, **decision.model_dump(mode="json")})`;
-al deshacer, `{"accion": "deshacer", "clave": k, "revisor": ...}`. `revision.json` sigue igual. Clave en `.env`
-(`VELD_REGISTRO_CLAVE`) y la `huella_final()` anotada en el informe.
+**Registro (hecho).** Siguiente paso de producción: clave en `.env` (`VELD_REGISTRO_CLAVE`) y la `huella_final()`
+anotada en el informe; verificar con `python -m src.seguridad.registro verificar salidas/revision_registro.jsonl`.
 
 **Gonzalo · web (cuando esté en main).** En el POST, rechazar un `Origin` que no sea el propio (otra página abierta
 en el navegador podría registrar decisiones en `localhost`) y añadir la cabecera `Content-Security-Policy`.
@@ -54,5 +64,6 @@ producción, prueba de intrusión independiente».
 - Las frases dirigidas a la IA son una lista en código (español e inglés): una orden redactada de otra forma
   pasa. El texto oculto sí salta sin depender de la frase.
 - Registro: borrar las ÚLTIMAS líneas solo se ve con la huella final anotada; sin clave, quien conozca el método
-  puede recalcular la cadena; el revisor sigue siendo un nombre (en producción, SSO). El cerrojo es por proceso:
-  dos programas que escriben a la vez (Streamlit y la web) necesitarían un bloqueo de archivo.
+  puede recalcular la cadena; el revisor sigue siendo un nombre (en producción, SSO). El cerrojo vale entre hilos
+  y entre programas (archivo `.lock` atómico, Windows y Mac), con espera máxima de 5 s y retirada de cerrojos
+  huérfanos de más de 30 s.

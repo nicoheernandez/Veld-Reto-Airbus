@@ -13,5 +13,5 @@ Cada dueño las conecta con una línea cuando quiera (ver docs/memoria.md, apart
 Uso desde la terminal:
     python -m src.seguridad.inyeccion datos/corpus
     python -m src.seguridad.csv_seguro salidas/respuestas_entrega.csv
-    python -m src.seguridad.registro verificar salidas/revision_historial.jsonl
+    python -m src.seguridad.registro verificar salidas/revision_registro.jsonl
 """

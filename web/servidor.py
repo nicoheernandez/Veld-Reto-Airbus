@@ -71,6 +71,12 @@ def quitar(carpeta: Path, k: str) -> None:
     provisional.write_text(json.dumps({x: d.model_dump(mode="json", exclude_none=True) for x, d in sorted(decisiones.items())},
                                       indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(provisional, carpeta / ARCHIVO)
+    try:  # registro encadenado aparte (src/seguridad/registro.py), solo tras borrar con éxito; nunca rompe el deshacer
+        from src.seguridad.registro import anotar
+
+        anotar(carpeta, "deshacer", k)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def asistente_configurado() -> bool:
