@@ -237,3 +237,11 @@ más de contradicciones. La selección cubre los 6 pares de la clave (la pareja 
 - Única detección nueva: TLM-021 ↔ 061 (MFA frente a usuario y contraseña en mantenimiento urgente), fuera de la
   clave; convence. No suma en la clave: no entra en main.
 - Antes, con TF-IDF de palabras: el par quedaba en la posición 281 de 3 907 (solo comparten «soportes»).
+
+## Límites conocidos del auditor (puesto 2, 26/11 antes del congelado)
+- Ubicaciones de contradicciones entre apartados a veces con el formato «§5 ↔ Capítulo 7 (§7)» en vez de «§5 ↔ §7.x» (2 filas fuera de la clave); no se toca antes del congelado.
+- Contradicción MDR-018 ↔ MDR-091 no detectada: el LLM lo lee como dos momentos distintos (ni con embeddings).
+- Variación del LLM entre pasadas (gpt-6.1-sol no acepta temperatura 0): cambian unos 5-6 de ~31 hallazgos; el FP de ICD §13 reaparece a veces.
+- Cobertura faltante de C2L y MPS: ubicación correcta, pero la cláusula sale 260 (faltan tratamiento 210 y recuperación 220); haría falta comparar con los SRS hermanos.
+- El auditor solo ve prosa, no tablas (p. ej. ICD Tabla 8).
+- `reevaluar()` (issue 24) aparcado en local: el crítico no marca hallazgos del auditor y los FP vistos salen con confianza 0,95.
