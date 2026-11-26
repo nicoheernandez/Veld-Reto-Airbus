@@ -80,6 +80,9 @@ Hechas (con tests):
   (nunca iniciado), sin ningún `Parametro`.
 - `activo_riesgo_no_en_inventario` (evaluaciones de riesgos): el "Activo" de una fila del registro
   de riesgos no figura en la tabla de inventario de activos del mismo documento.
+- `aceptacion_riesgo_residual_rol_incorrecto` (evaluaciones de riesgos): "Aceptado por" no es el
+  rol que exige STD-SEC-001 — el rol se lee de la propia tabla de parámetros del estándar, nunca
+  fijo en el código.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -100,7 +103,7 @@ import unicodedata
 from collections import Counter
 from datetime import date, datetime
 
-from src.esquemas import Cita, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
+from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
 
 CONFIANZA_REGLA = 0.9
 RE_RECOMENDACION = re.compile(r"\b(se recomienda|deber[ií]a|deber[ií]an|es aconsejable)\b", re.IGNORECASE)
@@ -1954,6 +1957,65 @@ def activo_riesgo_no_en_inventario(requisitos: list[Requisito]) -> list[Hallazgo
     return out
 
 
+_ACEPTADO_PALABRAS = {"aceptado"}
+_ACEPTACION_CONCEPTO = {"aceptacion", "residual"}
+
+
+def _rol_aceptacion_residual(clausulas: list[Clausula] | None) -> str | None:
+    """El rol que STD-SEC-001 exige para aceptar el riesgo residual (p. ej. "Dirección"), leído de
+
+    la propia tabla de parámetros del estándar — nunca fijo en el código: si el estándar cambia de
+    rol entre corpus, esta función lo sigue. El extractor deja estos apartados como texto con
+    líneas "Parámetro · Valor · Origen" (mismo separador "·" que usa para los `Parametro`
+    numéricos); el de aceptación del riesgo residual no es numérico y no llega como `Parametro`,
+    así que se lee aquí por vocabulario de la primera columna, no por posición de línea.
+    """
+    for c in clausulas or []:
+        if c.tipo != "estandar":
+            continue
+        for linea in c.texto.splitlines():
+            partes = [p.strip() for p in linea.split("·")]
+            if len(partes) < 2 or not partes[1]:
+                continue
+            if _ACEPTACION_CONCEPTO <= _tokens(partes[0]):
+                return partes[1]
+    return None
+
+
+def aceptacion_riesgo_residual_rol_incorrecto(
+    requisitos: list[Requisito], clausulas: list[Clausula] | None = None,
+) -> list[Hallazgo]:
+    """Fila de aceptación del riesgo residual ("Aceptado por") cuyo rol no es el que exige
+
+    STD-SEC-001 (leído de la propia tabla de parámetros del estándar, nunca fijo en el código:
+    ver `_rol_aceptacion_residual`). Sin ese rol en la extracción, no se compara nada. Si la fila
+    dice que el riesgo no se acepta (p. ej. "No se aceptan: requieren tratamiento adicional"), no
+    hay ningún rol que comparar: no es este defecto.
+    """
+    rol_exigido = _rol_aceptacion_residual(clausulas)
+    if not rol_exigido:
+        return []
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        aceptado = _col_por_palabras(r, _ACEPTADO_PALABRAS)
+        valor = _codigo_citado(aceptado[1]) if aceptado else None
+        if valor is None:
+            continue
+        compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.lower()))
+        if "acept" in compacto:
+            continue  # no es un rol, es la propia decisión de (no) aceptar: no hay con qué comparar
+        if _sin_acentos(rol_exigido.lower()) in _sin_acentos(valor.lower()):
+            continue  # el rol exigido aparece citado: cumple
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, "IS.I.OR.210",
+            f"El riesgo residual lo acepta «{valor}» ({aceptado[0]}), no «{rol_exigido}» como exige STD-SEC-001.",
+            f"{aceptado[0]}: {valor}", "aceptacion_residual",
+        ))
+    return out
+
+
 RE_FECHA_ANTERIOR = re.compile(
     r"anterior\D{0,20}?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE,
 )
@@ -2165,38 +2227,40 @@ def recuento_resumen_vs_detalle(
 # corpus oculto) es comentar o borrar UNA línea de esta lista, siempre en el mismo sitio, sin
 # tener que distinguir entre reglas con distinta firma o gateadas por un `if parametros:` suelto.
 REGLAS_ACTIVAS = [
-    ("recomendacion", lambda req, par, doc: recomendacion(req)),
-    ("referencia_rota", lambda req, par, doc: referencia_rota(req)),
-    ("id_duplicado", lambda req, par, doc: id_duplicado(req)),
-    ("riesgo_mal_calculado", lambda req, par, doc: riesgo_mal_calculado(req)),
-    ("residual_mayor_que_inherente", lambda req, par, doc: residual_mayor_que_inherente(req)),
-    ("fecha_imposible", lambda req, par, doc: fecha_imposible(req)),
-    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req, doc)),
-    ("cruce_personal_cuentas", lambda req, par, doc: cruce_personal_cuentas(req, par)),
-    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
-    ("cruce_acceso_formacion", lambda req, par, doc: cruce_acceso_formacion(req, par, doc)),
-    ("cruce_version_lista_doc", lambda req, par, doc: cruce_version_lista_doc(req, doc)),
-    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc: plazo_evento_recurrente_por_sistema(req, par, doc)),
-    ("limite_vencido_con_estado_activo", lambda req, par, doc: limite_vencido_con_estado_activo(req, doc)),
-    ("seguimiento_accion_incoherente", lambda req, par, doc: seguimiento_accion_incoherente(req, doc)),
-    ("cuenta_privilegiada_insegura", lambda req, par, doc: cuenta_privilegiada_insegura(req)),
-    ("revision_accesos_incoherente", lambda req, par, doc: revision_accesos_incoherente(req)),
-    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc: vulnerabilidad_cerrada_sin_verificar(req)),
-    ("prueba_restauracion_incoherente", lambda req, par, doc: prueba_restauracion_incoherente(req)),
-    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc: incidencia_copia_fuera_de_plazo(req, par)),
+    ("recomendacion", lambda req, par, doc, cla: recomendacion(req)),
+    ("referencia_rota", lambda req, par, doc, cla: referencia_rota(req)),
+    ("id_duplicado", lambda req, par, doc, cla: id_duplicado(req)),
+    ("riesgo_mal_calculado", lambda req, par, doc, cla: riesgo_mal_calculado(req)),
+    ("residual_mayor_que_inherente", lambda req, par, doc, cla: residual_mayor_que_inherente(req)),
+    ("fecha_imposible", lambda req, par, doc, cla: fecha_imposible(req)),
+    ("recuento_resumen_vs_detalle", lambda req, par, doc, cla: recuento_resumen_vs_detalle(req, doc)),
+    ("cruce_personal_cuentas", lambda req, par, doc, cla: cruce_personal_cuentas(req, par)),
+    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc, cla: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
+    ("cruce_acceso_formacion", lambda req, par, doc, cla: cruce_acceso_formacion(req, par, doc)),
+    ("cruce_version_lista_doc", lambda req, par, doc, cla: cruce_version_lista_doc(req, doc)),
+    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc, cla: plazo_evento_recurrente_por_sistema(req, par, doc)),
+    ("limite_vencido_con_estado_activo", lambda req, par, doc, cla: limite_vencido_con_estado_activo(req, doc)),
+    ("seguimiento_accion_incoherente", lambda req, par, doc, cla: seguimiento_accion_incoherente(req, doc)),
+    ("cuenta_privilegiada_insegura", lambda req, par, doc, cla: cuenta_privilegiada_insegura(req)),
+    ("revision_accesos_incoherente", lambda req, par, doc, cla: revision_accesos_incoherente(req)),
+    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc, cla: vulnerabilidad_cerrada_sin_verificar(req)),
+    ("prueba_restauracion_incoherente", lambda req, par, doc, cla: prueba_restauracion_incoherente(req)),
+    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc, cla: incidencia_copia_fuera_de_plazo(req, par)),
     # Sin pasarle `parametros`: solo corren los dos defectos categóricos (sin notificación /
     # notificación inexistente). El sub-chequeo de plazo queda desactivado, ver el docstring de
     # la función: no hay un parámetro exacto de IS.I.OR.230 con el que medirlo.
-    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
-    ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
-    ("plazo_evaluacion_periodica", lambda req, par, doc: plazo_evaluacion_periodica(req, par, doc) if par else []),
-    ("tratamiento_riesgo_vencido_sin_iniciar", lambda req, par, doc: tratamiento_riesgo_vencido_sin_iniciar(req, doc)),
-    ("activo_riesgo_no_en_inventario", lambda req, par, doc: activo_riesgo_no_en_inventario(req)),
-    ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
-    ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
+    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc, cla: notificacion_incidente_fuera_de_plazo(req)),
+    ("riesgo_alto_sin_tratamiento", lambda req, par, doc, cla: riesgo_alto_sin_tratamiento(req)),
+    ("plazo_evaluacion_periodica", lambda req, par, doc, cla: plazo_evaluacion_periodica(req, par, doc) if par else []),
+    ("tratamiento_riesgo_vencido_sin_iniciar", lambda req, par, doc, cla: tratamiento_riesgo_vencido_sin_iniciar(req, doc)),
+    ("activo_riesgo_no_en_inventario", lambda req, par, doc, cla: activo_riesgo_no_en_inventario(req)),
+    ("aceptacion_riesgo_residual_rol_incorrecto",
+     lambda req, par, doc, cla: aceptacion_riesgo_residual_rol_incorrecto(req, cla)),
+    ("valor_prosa_vs_estandar", lambda req, par, doc, cla: valor_prosa_vs_estandar(req, par, doc) if par else []),
+    ("plazo_registro", lambda req, par, doc, cla: plazo_registro(req, par, doc) if par else []),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
-    # ("proveedor_declaracion_incoherente", lambda req, par, doc: proveedor_declaracion_incoherente(req, doc, par)),
+    # ("proveedor_declaracion_incoherente", lambda req, par, doc, cla: proveedor_declaracion_incoherente(req, doc, par)),
 ]
 
 
@@ -2204,21 +2268,25 @@ def aplicar(
     requisitos: list[Requisito],
     parametros: list[Parametro] | None = None,
     documentos: list[Documento] | None = None,
+    clausulas: list[Clausula] | None = None,
 ) -> list[Hallazgo]:
-    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos)]
+    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos, clausulas)]
 
 
 def nodo(estado: dict) -> dict:
     """Las reglas corren igual en demo y en real: no llaman a ningún servicio. Toda la lógica vive
 
     en `aplicar()`; este nodo solo lee del estado y evita duplicados. `parametros`
-    (`list[Parametro]`) y `documentos_info` (`list[Documento]`) son opcionales — sin ellos solo
-    corren las reglas que no dependen de STD-SEC-001. Ojo: `estado["documentos"]` son rutas de PDF
-    (`list[str]`), no `Documento`; el campo con los `Documento` es `documentos_info`.
+    (`list[Parametro]`), `documentos_info` (`list[Documento]`) y `clausulas` (`list[Clausula]`,
+    normativa + apartados de STD-SEC-001, los mismos que usan el auditor y la trazabilidad) son
+    opcionales — sin ellos solo corren las reglas que no dependen de STD-SEC-001. Ojo:
+    `estado["documentos"]` son rutas de PDF (`list[str]`), no `Documento`; el campo con los
+    `Documento` es `documentos_info`.
     """
     ya = {(h.documento, h.ubicacion) for h in estado["hallazgos"] if h.veredicto == "No cumple"}
     nuevos = [
-        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"))
+        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"),
+                           estado.get("clausulas"))
         if (h.documento, h.ubicacion) not in ya
     ]
     return {"hallazgos": estado["hallazgos"] + nuevos, "reglas_hechas": True}

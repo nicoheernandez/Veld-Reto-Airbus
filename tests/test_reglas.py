@@ -7,7 +7,7 @@ from pathlib import Path
 
 from src.agentes import reglas
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Documento, Parametro, Requisito
+from src.esquemas import Clausula, Documento, Parametro, Requisito
 
 RAIZ_REPO = Path(__file__).resolve().parent.parent
 
@@ -1918,3 +1918,73 @@ def test_activo_riesgo_no_en_inventario_cita_texto_real():
     filas = [FILA_INVENTARIO_SERVIDOR, FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO]
     for h in reglas.activo_riesgo_no_en_inventario(filas):
         assert h.citas[0].texto_literal in FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO.texto
+
+
+# EVR-C2L (issue-35): aceptación del riesgo residual por un rol distinto del que exige STD-SEC-001
+# (el rol, leído del propio estándar, nunca fijo). Texto real de la Tabla 4 del estándar (§5).
+CLAUSULA_PARAMETROS_RIESGO = Clausula(
+    id="STD-SEC-001 §5", titulo="Parámetros de gestión de riesgos", tipo="estandar", fuente="STD-SEC-001 v3.0",
+    texto="Tabla 4. Parámetros de gestión de riesgos.\nParámetro · Valor · Origen\n"
+          "Revisión de la evaluación de riesgos · Al menos cada 12 meses y ante cambios significativos · Corporativo\n"
+          "Aceptación del riesgo residual · Dirección · Corporativo\n"
+          "Riesgos de nivel alto · No aceptables sin tratamiento; plan aprobado en 30 días · Corporativo\n"
+          "Cálculo del nivel · Probabilidad (1–5) × Impacto (1–5): ≥15 Alto; 8–14 Medio; <8 Bajo · Corporativo",
+)
+FILA_ACEPTACION_ROL_INCORRECTO = Requisito(
+    id="«Riesgos residuales de nivel Medio y Bajo»",
+    texto="Ámbito: Riesgos residuales de nivel Medio y Bajo · Aceptado por: Propietario del sistema · Fecha: 2026-05-12",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 5 (§7), «Riesgos residuales de nivel Medio y Bajo»",
+    tabla="Tabla 5",
+    columnas={"Ámbito": "Riesgos residuales de nivel Medio y Bajo", "Aceptado por": "Propietario del sistema",
+              "Fecha": "2026-05-12"},
+)
+FILA_ACEPTACION_ROL_CORRECTO = Requisito(
+    id="«Riesgos residuales de nivel Medio y Bajo»",
+    texto="Ámbito: Riesgos residuales de nivel Medio y Bajo · Aceptado por: Dirección · Fecha: 2026-05-12",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 5 (§7), «Riesgos residuales de nivel Medio y Bajo»",
+    tabla="Tabla 5",
+    columnas={"Ámbito": "Riesgos residuales de nivel Medio y Bajo", "Aceptado por": "Dirección", "Fecha": "2026-05-12"},
+)
+FILA_ACEPTACION_NO_SE_ACEPTA = Requisito(
+    id="«Riesgos residuales de nivel Alto»",
+    texto="Ámbito: Riesgos residuales de nivel Alto · Aceptado por: No se aceptan: requieren tratamiento adicional · "
+          "Fecha: —",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 5 (§7), «Riesgos residuales de nivel Alto»", tabla="Tabla 5",
+    columnas={"Ámbito": "Riesgos residuales de nivel Alto",
+              "Aceptado por": "No se aceptan: requieren tratamiento adicional", "Fecha": "—"},
+)
+
+
+def test_aceptacion_riesgo_residual_rol_incorrecto_detecta_el_caso():
+    hs = reglas.aceptacion_riesgo_residual_rol_incorrecto([FILA_ACEPTACION_ROL_INCORRECTO], [CLAUSULA_PARAMETROS_RIESGO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.210"
+
+
+def test_aceptacion_riesgo_residual_rol_correcto_no_es_defecto():
+    assert reglas.aceptacion_riesgo_residual_rol_incorrecto(
+        [FILA_ACEPTACION_ROL_CORRECTO], [CLAUSULA_PARAMETROS_RIESGO]) == []
+
+
+def test_aceptacion_riesgo_residual_no_se_acepta_no_es_defecto():
+    """Falso positivo evitado: "No se aceptan..." no nombra ningún rol, es la propia decisión de
+
+    no aceptar el riesgo: no hay nada que comparar con el rol exigido.
+    """
+    assert reglas.aceptacion_riesgo_residual_rol_incorrecto(
+        [FILA_ACEPTACION_NO_SE_ACEPTA], [CLAUSULA_PARAMETROS_RIESGO]) == []
+
+
+def test_aceptacion_riesgo_residual_sin_clausulas_no_hace_nada():
+    assert reglas.aceptacion_riesgo_residual_rol_incorrecto([FILA_ACEPTACION_ROL_INCORRECTO]) == []
+
+
+def test_rol_aceptacion_residual_lee_el_rol_de_la_tabla_del_estandar():
+    assert reglas._rol_aceptacion_residual([CLAUSULA_PARAMETROS_RIESGO]) == "Dirección"
+
+
+def test_aceptacion_riesgo_residual_cita_texto_real():
+    for h in reglas.aceptacion_riesgo_residual_rol_incorrecto([FILA_ACEPTACION_ROL_INCORRECTO],
+                                                               [CLAUSULA_PARAMETROS_RIESGO]):
+        assert h.citas[0].texto_literal in FILA_ACEPTACION_ROL_INCORRECTO.texto
