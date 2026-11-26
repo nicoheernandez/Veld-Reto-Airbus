@@ -22,7 +22,9 @@ grafo, y el OCR de los escaneados, que es lo único que ve el texto dentro de la
 `INYECCION_LEER_PDF = True`, el texto oculto en el PDF (color, tamaño, posición, que la caché no guarda). Medido con el
 grafo solo de reglas (`--sin-auditor --sin-figuras`, sin Azure) sobre los 75 PDF, sin y con detector: CSV y entrega
 idénticos byte a byte, semáforo idéntico (74 verdes, 1 ámbar previo), 0 avisos de inyección; salud 0,4 s → 13,6 s.
-Con `INYECCION_LEER_PDF = False`, coste ~0 pero sin texto oculto.
+Con `INYECCION_LEER_PDF = False`, coste ~0 pero sin texto oculto. El motivo dice dónde y de qué tipo («posible inyección para la IA:
+página 3, texto oculto (del color del fondo)») y nunca copia el texto encontrado: lo escribe el atacante y no se
+enseña en la web ni llega a la ayuda IA (revisión de Gonzalo). El texto completo solo está en el JSON del CLI.
 
 ## Estado (26/11, medido)
 

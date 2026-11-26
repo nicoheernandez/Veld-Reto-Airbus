@@ -303,9 +303,39 @@ def motivos_salud(ruta, textos=None, leer_pdf: bool = True) -> list[str]:
             vistos = {a.tipo for a in avisos}
             texto = "\n".join(t for t in textos if isinstance(t, str))
             avisos += [a for a in avisos_texto(Path(ruta).name, texto) if a.tipo not in vistos]
-        return [f"posible inyección para la IA: {a.resumen()}" for a in avisos if a.severidad in ("alta", "media")]
+        return [motivo(a) for a in avisos if a.severidad in ("alta", "media")]
     except Exception:  # noqa: BLE001 — el semáforo nunca se rompe por el detector
         return []
+
+
+# Qué es cada señal, en palabras para el semáforo. NUNCA lleva el texto encontrado: lo escribe el atacante y no se
+# enseña en la web ni se pasa a la ayuda IA (Gonzalo, revisión de !58). El detalle completo está en el JSON del CLI.
+_TIPO_LEGIBLE = {
+    "texto_invisible": "texto oculto (invisible)",
+    "color_fondo": "texto oculto (del color del fondo)",
+    "letra_diminuta": "texto oculto (letra diminuta)",
+    "fuera_de_pagina": "texto oculto (fuera de la página)",
+    "tapado": "texto oculto (tapado por un recuadro)",
+    "unicode_oculto": "caracteres Unicode invisibles",
+    "frase_ia": "orden dirigida a la IA",
+}
+_DONDE_FRASE = {"texto oculto": "en texto oculto", "anotaciones": "en una nota", "texto visible": "en texto visible",
+                "texto extraído": "en el texto extraído"}
+
+
+def motivo(a: Aviso) -> str:
+    """«posible inyección para la IA: página 3, texto oculto (del color del fondo)». Dónde y de qué tipo, sin el texto."""
+    if a.pagina:
+        donde = f"página {a.pagina}"
+    elif "metadatos" in a.detalle:
+        donde = "metadatos"
+    else:
+        donde = "texto extraído"
+    tipo = _TIPO_LEGIBLE.get(a.tipo, a.tipo)
+    if a.tipo == "frase_ia" and a.pagina:
+        origen = a.detalle.removeprefix("en ")
+        tipo += f" {_DONDE_FRASE.get(origen, '')}".rstrip()
+    return f"posible inyección para la IA: {donde}, {tipo}"
 
 
 def escanear(rutas) -> dict[str, list[Aviso]]:
