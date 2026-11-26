@@ -505,6 +505,12 @@ A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8",
 RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\s?OR\s?[.,:]?\s?(\d{3})(?!\d)")
 # «ISO/IEC» con la barra leída como letra o espacio y la I como 1, l, L o | ('ISOAEC', 'ISO/1EC', 'ISO IEC', 'ISO/lEC').
 RE_ISO_IEC_OCR = re.compile(r"\bIS[O0]\s?(?:[/|\\]\s?[I1lL|]|[AI1l|])\s?EC\b")
+# En los PDF de texto no hay espacio antes de un signo de puntuación salvo en '/ .230' (listas de cláusulas).
+RE_ESPACIO_PUNTUACION = re.compile(r"(?<=[^\W_])[ \t]+(?=[.,;:](?!\d))")
+# Número con una O, l o I en lugar de una cifra ('1O', '2O26-07-08', 'IAM-SEC-O51', '3l días'): token entero de cifras y
+# esas letras, con al menos una de cada. Una palabra o un código con otras letras ('C2L', 'OR', 'S2') no casa.
+RE_CIFRA_OCR = re.compile(r"(?<![A-Za-z0-9])(?=[\dOolI]*\d)(?=[\dOolI]*[OolI])[\dOolI]{2,}(?![A-Za-z0-9])")
+CIFRA_OCR = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
 # El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
 SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
                                   "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
@@ -514,12 +520,19 @@ def normalizar_ocr(texto: str) -> str:
     t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
     t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
     t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
+    # Ni espacio antes de un signo de puntuación ('Verif .:' → 'Verif.:'), salvo el de las listas de cláusulas
+    # ('/ .230'), que va detrás de una barra y antes de una cifra.
+    t = RE_ESPACIO_PUNTUACION.sub("", t)
+    t = RE_CIFRA_OCR.sub(lambda m: m.group(0).translate(CIFRA_OCR), t)
     t = RE_ISO_IEC_OCR.sub("ISO/IEC", RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE)))
     return "—" if t.strip() in ("-", "--") else t
 
 
 RE_NOMBRE_OCR = re.compile(r"([A-ZÁÉÍÓÚÑ])\s?[:.,]?\s((?:[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)(?:[ -][A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?)")
-RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,]|\s*$)")
+RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,¿]|\s*$)")
+# «Sí» deformado por el OCR al principio de una respuesta ('S1;', '5í', 'Sl:', 'Sú', 'Số'): S o 5 seguida de una vocal
+# con tilde, 1, l o |. 'Si', 'Se', 'Su' (palabras de verdad) no casan.
+RE_SI_DEFORMADO = re.compile(r"^(?:[S5][1l|íìúùóòốÍÚÓ]|5[iI])(?=[\s;:.,¿]|$)")
 
 
 def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
@@ -537,7 +550,7 @@ def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
         c = c[:-1]  # 'G. Rivas.', 'EV-AUD-478.'; una frase de varias palabras conserva su punto
     if m := RE_NOMBRE_OCR.fullmatch(c):
         c = f"{m.group(1)}. {m.group(2)}"
-    return RE_SI_OCR.sub("Sí", c)
+    return RE_SI_OCR.sub("Sí", c if cabecera else RE_SI_DEFORMADO.sub("Sí", c))
 
 
 def _forma(v: str) -> str:
@@ -614,11 +627,22 @@ def normalizar_ids_columna(valores: list[str]) -> list[str]:
     llenos = [v.strip() for v in valores if v.strip()]
     canon = [m for v in llenos if (m := RE_ID_CANONICO.fullmatch(v))]
     if len(canon) < 3:
-        return valores
-    (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
-    (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
-    if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
-        return valores
+        # Escaneado malo: casi ninguno bien leído ('P. 01', 'P 04', 'P: 06'…). La forma la da la mayoría de los
+        # deformados si son al menos 5, el 80 % de la columna con el mismo prefijo corto en mayúsculas (≤ 3 letras:
+        # 'Fase 1' o 'Tabla 2' no son IDs) y las mismas cifras, y alguno lleva separador de verdad ('.', ':', '-').
+        defo = [m for v in llenos if (m := RE_ID_DEFORMADO.fullmatch(v))]
+        if len(defo) < 5:
+            return valores
+        (pref, n_pref), = Counter(m.group(1) for m in defo).most_common(1)
+        (cifras, n_cif), = Counter(len(m.group(2)) for m in defo).most_common(1)
+        if (len(pref) > 3 or not pref.isupper() or n_pref * 10 < len(llenos) * 8 or n_cif * 10 < len(llenos) * 8
+                or not any(re.search(r"[A-Za-z]\s*[.:\-]", v) for v in llenos)):
+            return valores
+    else:
+        (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
+        (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
+        if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
+            return valores
 
     def parecido(v: str) -> bool:
         m = RE_ID_DEFORMADO.fullmatch(v)
@@ -1313,9 +1337,27 @@ def tablas_html(html: str) -> list[list[list[str]]]:
     return out
 
 
-def _caja(poligono: list[float], factor: float) -> tuple[float, float, float, float]:
+def _caja(poligono: list[float], factor: float, giro: tuple[float, float, float] | None = None
+          ) -> tuple[float, float, float, float]:
+    """Caja (x0, y0, x1, y1) en puntos. `giro` = (ángulo de la página en grados, ancho, alto), como lo da Document
+    Intelligence: el polígono se endereza antes, para que una página escaneada torcida no agrande las cajas (la de una
+    tabla girada 2° se come el pie «Tabla N.» que tiene encima)."""
+    if giro and giro[0]:
+        poligono = enderezar(poligono, *giro)
     xs, ys = poligono[0::2], poligono[1::2]
     return (min(xs) * factor, min(ys) * factor, max(xs) * factor, max(ys) * factor)
+
+
+def enderezar(poligono: list[float], angulo: float, ancho: float, alto: float) -> list[float]:
+    """Gira el polígono −`angulo` grados alrededor del centro de la página. En Document Intelligence el ángulo es
+    positivo cuando el texto baja hacia la derecha (y crece hacia abajo)."""
+    a = math.radians(angulo)
+    c, s, cx, cy = math.cos(a), math.sin(a), ancho / 2, alto / 2
+    out: list[float] = []
+    for x, y in zip(poligono[0::2], poligono[1::2]):
+        dx, dy = x - cx, y - cy
+        out += [cx + dx * c + dy * s, cy - dx * s + dy * c]
+    return out
 
 
 def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
@@ -1330,6 +1372,8 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     contenido = res.get("content", "")
     paginas = [p for p in res.get("pages", []) if isinstance(p, dict) and isinstance(p.get("pageNumber"), int)]
     factor = {p["pageNumber"]: (72.0 if p.get("unit", "inch") == "inch" else 1.0) for p in paginas}
+    giros = {p["pageNumber"]: (float(p.get("angle") or 0.0), float(p.get("width") or 0.0), float(p.get("height") or 0.0))
+             for p in paginas}
     alto = (paginas[0].get("height") or 11.0) * factor[paginas[0]["pageNumber"]] if paginas else 842.0
     roles = sorted((s["offset"], s["offset"] + s["length"], p.get("role"))
                    for p in res.get("paragraphs", []) if p.get("role") for s in p.get("spans", []))
@@ -1342,7 +1386,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     avisos = list(res.get("_avisos", []))
     for t in res.get("tables", []):
         try:
-            tabla = _tabla_ocr(t, contenido, factor, exclusiones)
+            tabla = _tabla_ocr(t, contenido, factor, exclusiones, giros)
         except Exception as e:  # noqa: BLE001 - se pierde esa tabla, no el documento
             avisos.append(f"una tabla del OCR no se puede leer ({motivo_error(e)})")
             continue
@@ -1352,7 +1396,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     for p in paginas:
         try:
             texto, de_la_pagina = "\n".join(normalizar_ocr(l["content"]) for l in p.get("lines", [])), \
-                _lineas_ocr(p, factor, rol, exclusiones, de_margen)
+                _lineas_ocr(p, factor, rol, exclusiones, de_margen, giros)
         except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
             avisos.append(f"página {p['pageNumber']}: OCR no legible ({motivo_error(e)}); se pierde esa página")
             textos.append("")
@@ -1366,13 +1410,13 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
                margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
 
 
-def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabla | None:
+def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict, giros: dict | None = None) -> Tabla | None:
     regiones = t.get("boundingRegions") or []
     if not regiones:
         return None
     for reg in regiones:
         n = reg["pageNumber"]
-        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
+        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0), (giros or {}).get(n)))
     html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
     filas = next(iter(tablas_html(html)), None)
     if filas is None:  # sin HTML: rejilla desde las celdas
@@ -1384,16 +1428,17 @@ def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabl
     if not filas:
         return None
     n = regiones[0]["pageNumber"]
-    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas)
+    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0), (giros or {}).get(n)), filas=filas)
 
 
-def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set) -> list[Linea]:
+def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set, giros: dict | None = None
+                ) -> list[Linea]:
     lineas = []
     n, f = p["pageNumber"], factor.get(p["pageNumber"], 72.0)
     for l in p.get("lines", []):
         off = l["spans"][0]["offset"] if l.get("spans") else -1
         r = rol(off)
-        caja = _caja(l["polygon"], f)
+        caja = _caja(l["polygon"], f, (giros or {}).get(n))
         if r in ROLES_MARGEN:
             de_margen.add(normalizar_ocr(l["content"].strip()))
             continue
@@ -1571,6 +1616,37 @@ def _codigo_fichero(ruta: Path) -> str | None:
     return m.group(1) if m else None
 
 
+def distancia_edicion(a: str, b: str) -> int:
+    """Levenshtein (insertar, borrar o cambiar un carácter)."""
+    if len(a) < len(b):
+        a, b = b, a
+    previa = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        fila = [i]
+        for j, cb in enumerate(b, 1):
+            fila.append(min(previa[j] + 1, fila[j - 1] + 1, previa[j - 1] + (ca != cb)))
+        previa = fila
+    return previa[-1]
+
+
+def max_errores_codigo(codigo: str) -> int:
+    """Cuántos caracteres puede haber cambiado el OCR en un código para corregirlo: 1 en uno corto ('EVR-IAM'), 2 a
+    partir de 10 caracteres ('SUP-SEC-HAL'). Más que eso ya es otro documento."""
+    return 2 if len(codigo) >= 10 else 1
+
+
+def codigo_mas_parecido(leido: str, conocidos, excluir=()) -> str | None:
+    """El código de `conocidos` más cercano a `leido` si está a pocos caracteres (`max_errores_codigo`) y no hay
+    empate; None si `leido` ya es uno de ellos o si no hay ninguno claro."""
+    if not leido or leido in conocidos:
+        return None
+    cerca = sorted((distancia_edicion(leido, c), c) for c in set(conocidos) - set(excluir) if c)
+    cerca = [(d, c) for d, c in cerca if d <= max_errores_codigo(c)]
+    if not cerca or (len(cerca) > 1 and cerca[0][0] == cerca[1][0]):
+        return None
+    return cerca[0][1]
+
+
 RE_VERSION_PORTADA = re.compile(r"\s*[vV]?\s*(\d+)\s*[.:,]\s*(\d+)(?![\d.])")
 
 
@@ -1600,6 +1676,12 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
     avisos: list[str] = []
     if leido:
         avisos.append(f"{codigo}: código de la portada corregido del OCR ('{leido}')")
+    # Escaneado: si el código leído en la portada está a uno o dos caracteres del que da el nombre del archivo
+    # ('SAS-SEC-MPS', 'REGFOR-2026'), manda el del nombre, que no pasa por el OCR. Uno muy distinto se respeta.
+    if codigo and pdf.escaneado and (fichero := _codigo_fichero(ruta)) and codigo_mas_parecido(codigo, [fichero]):
+        avisos.append(f"{fichero}: código de la portada mal leído por el OCR ('{codigo}'); se usa el del nombre del "
+                      f"archivo")
+        codigo = fichero
     if not codigo and pdf.escaneado:
         codigo = _codigo_fichero(ruta) or ""
         motivo = "portada ilegible con OCR y visión" if pdf.ocr else motivo_sin_ocr()
@@ -1649,9 +1731,45 @@ def _documentos(rutas) -> list[Documento]:
         with PYMUPDF:
             extraer_o_aviso(r)  # un PDF ilegible se salta aquí y se avisa en `avisos()`
     ocr_en_curso.join()
-    docs = [ext.documento.model_copy() for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
-    marcar_vigentes(docs, lista_maestra(docs))
+    exts = [ext for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
+    lista = lista_maestra([e.documento for e in exts])
+    corregir_codigos_con_lista(exts, lista)
+    docs = [e.documento.model_copy() for e in exts]
+    marcar_vigentes(docs, lista)
     return docs
+
+
+def renombrar_extraccion(ext: "Extraccion", nuevo: str, aviso: str) -> None:
+    """Cambia el código de un documento ya extraído en todo lo que lo lleva (documento, requisitos, figuras). Toca la
+    extracción en memoria, que es la que devuelven `extraer_pdf()` y `requisitos_documento()` en este proceso."""
+    viejo = ext.documento.codigo
+    ext.documento.codigo = nuevo
+    for r in ext.requisitos:
+        if r.documento == viejo:
+            r.documento = nuevo
+    for meta, _ in ext.figuras:
+        if meta.get("documento") == viejo:
+            meta["documento"] = nuevo
+    ext.avisos.append(aviso)
+
+
+def corregir_codigos_con_lista(exts: list["Extraccion"], lista: dict[str, list[dict]]) -> None:
+    """Escaneado cuyo código no está en LISTA-DOC (ni lo confirma el nombre del archivo): si hay un código de la lista a
+    uno o dos caracteres que no tenga ya otro documento del lote, es ese ('SUPSEC-HAL' → 'SUP-SEC-HAL'). Así un
+    carácter mal leído no deja fuera al documento de los cruces ni de la clave."""
+    if not lista:
+        return
+    usados = {e.documento.codigo for e in exts}
+    for e in exts:
+        d = e.documento
+        if not (d.escaneado and d.codigo) or d.codigo in lista or RE_SUFIJO_VERSION.sub("", d.codigo) in lista:
+            continue
+        if d.ruta and _codigo_fichero(Path(d.ruta)) == d.codigo:
+            continue  # el nombre del archivo lo confirma: es un documento que la lista no recoge
+        if nuevo := codigo_mas_parecido(d.codigo, lista, excluir=usados):
+            renombrar_extraccion(e, nuevo, f"{nuevo}: código de la portada mal leído por el OCR ('{d.codigo}'); se "
+                                           f"usa el de LISTA-DOC más parecido")
+            usados.add(nuevo)
 
 
 # ---------------------------------------------------------------- 4a. LISTA-DOC → vigente

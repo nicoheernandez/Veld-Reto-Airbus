@@ -78,6 +78,23 @@
   que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
   requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
 
+- **Robustez ante escaneados degradados (issue-9, 26/11)**. Se mide con `python -m src.agentes.diagnostico_extraccion
+  --niveles`: 14 documentos de la clave sin núcleo rasterizados y degradados, con el OCR real en caché.
+  | Nivel | Coincidencia con texto | Ubicaciones de la clave | Hallazgos de los módulos | Códigos mal leídos |
+  | --- | ---: | ---: | ---: | --- |
+  | limpio | 95,1 → 95,2 % | 170 → 170/171 | 22 → **25/25** | — |
+  | n1 (giro 1°) | 87,8 → 89,7 % | 168 → 170/171 | 19 → **25/25** | — |
+  | n2 (150 ppp, 2°, ruido) | 65,9 → 84,3 % | 154 → **171/171** | 16 → **25/25** | — |
+  | n3 (+ JPEG 35, sello) | 56,3 → 71,3 % | 139 → 158/171 | 2 → 19/25 | 1 → 0 |
+  | n4 (100 ppp, 3°, JPEG 25) | 19,0 → 20,5 % | 57 → 99/171 | 0 → 0/25 | 3 → 0 |
+  Arreglos: sin el espacio que el OCR mete antes de la puntuación («Verif .:» rompía la matriz); código de la portada
+  arbitrado con el del nombre del archivo y con LISTA-DOC (distancia de edición 1–2, sin empate, sin quitárselo a otro
+  documento); coordenadas enderezadas con `pages[].angle` antes de calcular cajas (la de una tabla girada se comía el
+  pie «Tabla N.»; no hizo falta enderezar la imagen); cifras con O/l/I, «Sí» deformado (S1, 5í, Sl, Sú) y columnas de
+  IDs sin mayoría canónica («P. 01», «P 02»…). F1 sin núcleo con main + proveedores + cruces: 0,914 → 0,914.
+  Lo que queda en n3: dos «Tabla 5 (§4) ↔ ID» (valor) y cuatro de SUP-SEC-HAL (continuación de la Tabla 5 en otra
+  página que sale como «§6»). n4 (100 ppp) es ilegible para el OCR: no compensa.
+
 ## Coste de Azure del extractor por ejecución (26/11, 75 PDF en frío, sin caché)
 - **Document Intelligence ('prebuilt-layout')**: 13 llamadas, una por escaneado: 8 SUP-SEC (4 páginas cada uno),
   AUD-2026-01/02/03 (4) y ACT-RD-2025/2026 (3). **50 páginas en total.** Los otros 62 PDF tienen texto y no se envían.
