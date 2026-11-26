@@ -319,3 +319,18 @@ nombre que casa con dos apartados → nada).
 - «cuando/si … lo permita» solo dispara si lo que lo permite son recursos (recursos, disponibilidad, carga de trabajo, tiempo, presupuesto, personal), y nunca tras «solo/únicamente si», «siempre que», «salvo que» o «excepto»: «solo si el propietario lo permite» es una autorización.
 - Cláusula de lo optativo: la declarada; si no hay, la de `CLAUSULA_POR_TEMA` del extractor (`clausula_parametro`, modo temas) en la frase, el título del apartado y el del documento, en ese orden; si no, .210. «Se recomienda» sigue con `_punto`. Resultado: PR-SEC-021 .255, 023 .220 (dudosa: el título dice «Recuperación»), 028 .240, 029 .245; 024 sigue en .210.
 - Medido y descartado: aplicar el tema en `_punto` a todas las reglas que caen en .210 por defecto (con el texto del requisito). Cambia EVR-C2L Tabla 3 R-17 (acierta en la clave con .210) a .205 y baja la cláusula correcta (limpio 167/169 → 166/169; n1 157 → 156; n2 154 → 153).
+
+## `llamar_llm`: parámetros opcionales (puesto 2, MR 60)
+`auditor.llamar_llm` acepta argumentos con nombre para que otros usos (la ayuda de la web) reutilicen el mismo mecanismo
+(Retry-After, tiempo máximo, opciones rechazadas, coste) con otros valores:
+- `ruta_costes`: archivo de la línea de coste (por defecto `RUTA_COSTES`).
+- `max_reintentos` / `max_reintentos_tiempo`: reintentos ante 429, 5xx o red / ante tiempo agotado (por defecto
+  `MAX_REINTENTOS` y `MAX_REINTENTOS_TIEMPO`).
+- `tiempo_max`: segundos por intento (por defecto `TIEMPO_MAX_LLAMADA`).
+- `opciones`: sustituye a `{temperature, reasoning_effort}`; `{}` = no se manda ninguna.
+- `etiquetas`: identificadores que se añaden a la línea de coste (nunca texto del prompt).
+- `espera_max`: si el servicio pide esperar más (Retry-After), no se reintenta: `FalloTransitorio` enseguida.
+
+Sin ellos, el auditor se comporta igual que antes: comprobado en el MR 60 con el CSV idéntico. La ayuda
+(`web/ayuda.py`) los usa con 30 s, 1 reintento, `espera_max` 5 s, `opciones={}` y etiquetas modo + id del aviso; su
+coste va a `datos/costes/ayuda.jsonl` (solo números e ids).
