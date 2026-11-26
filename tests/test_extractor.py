@@ -11,6 +11,7 @@ from src.agentes import extractor as ex
 from src.esquemas import Documento, Parametro, Requisito
 
 # Cachés reales (antes de que el fixture las redirija a tmp_path): solo las usa el test de no regresión.
+_ANALIZAR_REAL = ex._analizar  # el fixture lo sustituye por un pytest.fail
 _CACHES_REALES = {"_cache_extraccion": ex._cache_extraccion, "_cache_ocr": ex._cache_ocr, "_cache_vision": ex._cache_vision}
 
 @pytest.fixture(autouse=True)
@@ -1196,6 +1197,204 @@ def test_sin_clave_no_cuenta_portada_ni_referencias(tmp_path):
     """La cabecera y el historial (antes del primer apartado) no son ubicaciones, ni el código del propio documento."""
     falta = _sin_clave(pdf_con_texto(tmp_path / "Doc_974_SRS-SEC-ABC_x.pdf"))
     assert falta == []
+
+# ---------------------------------------------------------------- Correcciones del OCR (escaneados sintéticos)
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("AMN- 01", "AMN-01"), ("2026- 07-08", "2026-07-08"), ("SRS-SEC- NIMBUS-GCS", "SRS-SEC-NIMBUS-GCS"),
+    ("MPS-SEC-001 - El subsistema deberá", "MPS-SEC-001 — El subsistema deberá"),  # la raya del requisito
+    ("-", "—"), ("- (turno de operación)", "— (turno de operación)"),
+    ("MPS-SEC-001 ... MPS-SEC-006", "MPS-SEC-001 … MPS-SEC-006"),
+    ("pre- y post-proceso", "pre- y post-proceso"), ("Part-IS.I.OR", "Part-IS.I.OR"),  # esto no se toca
+])
+def test_normalizar_ocr(leido, esperado):
+    assert ex.normalizar_ocr(leido) == esperado
+
+
+def test_corregir_columna_letra_por_cifra():
+    col = ["u1005", "u1006", "ul111", "u1112", "u1113", "u1114", "adm1000"]
+    assert ex.corregir_columna(col) == ["u1005", "u1006", "u1111", "u1112", "u1113", "u1114", "adm1000"]
+    texto = ["Alta", "Baja", "Media", "Alta", "Baja", "Alta"]
+    assert ex.corregir_columna(texto) == texto  # columna sin cifras: no se toca
+    mezcla = ["A1", "Bl", "C-3 x", "dd", "e5", "f"]
+    assert ex.corregir_columna(mezcla) == mezcla  # sin forma dominante: no se arriesga
+
+
+def test_unir_filas_partidas_por_document_intelligence():
+    """Celda larga partida en filas ('IF-' / 'MPS-' / '01'), celda unida repetida y trozos ('AES-' + '256')."""
+    filas = [["ID", "Extremo", "Cifrado"],
+             ["IF-", "Pasarela de interfaces", "AES-"], ["MPS-", "externas (XIG)", "256"], ["01", "externas (XIG)", ""],
+             ["IF-", "Servicio de identidad", "AES-"], ["MPS-04", "Servicio de identidad", "256"],
+             ["MPS-04", "Servicio de identidad", ""],  # fragmento suelto: ya está en la fila de arriba
+             ["IF-MPS-05", "Monitorización", "AES-"], ["IF-MPS-05", "Monitorización", "256"],  # misma clave, trozo
+             ["IF-MPS-06", "Repetida", "AES-256"], ["IF-MPS-06", "Repetida", "AES-256"]]  # repetida exacta: se queda
+    assert ex._unir_filas_partidas(filas) == [
+        ["ID", "Extremo", "Cifrado"], ["IF-MPS-01", "Pasarela de interfaces externas (XIG)", "AES-256"],
+        ["IF-MPS-04", "Servicio de identidad", "AES-256"], ["IF-MPS-05", "Monitorización", "AES-256"],
+        ["IF-MPS-06", "Repetida", "AES-256"], ["IF-MPS-06", "Repetida", "AES-256"]]
+
+
+def _linea(pagina, y, texto):
+    return ex.Linea(pagina=pagina, y0=y, y1=y + 10, x0=40, x1=500, texto=texto, tam=10.0, negrita=False,
+                    inicio_negrita="")
+
+
+def test_cabecera_de_ocr_con_variantes_es_margen():
+    lineas = [_linea(1, 20, "QRX-DOC-77 v1.0 — DOCUMENTO SINTÉTICO (IndesIAhack)"), _linea(1, 300, "Cuerpo uno"),
+              _linea(2, 20, "QRX-DOC-77 v1.0 — DOCUMENTO SINTETICO (IndeslAhack)"), _linea(2, 300, "Cuerpo dos"),
+              _linea(3, 20, "QRX-DOC-77 v1.0 - DOCUMENTO SINTÉTICO (IndesIAhac"), _linea(3, 300, "Cuerpo tres")]
+    cuerpo = ["Cuerpo uno", "Cuerpo dos", "Cuerpo tres"]
+    assert [l.texto for l in ex.quitar_cabeceras_y_pies(lineas, 842, 3)] != cuerpo  # sin difuso no se reconocen
+    assert [l.texto for l in ex.quitar_cabeceras_y_pies(lineas, 842, 3, difuso=True)] == cuerpo
+    # Una sola vez en el margen, pero parecida a la que Document Intelligence marcó como cabecera: también es margen.
+    sola = [_linea(6, 20, "QRX-DOC-77 v1.0 — DOCUMENTO SINTÉTICO (IndesIAhac"), _linea(6, 300, "Fin")]
+    conocidas = {"QRX-DOC-77 v1.0 — DOCUMENTO SINTÉTICO (IndesIAhack)"}
+    assert [l.texto for l in ex.quitar_cabeceras_y_pies(sola, 842, 6, difuso=True, conocidos=conocidas)] == ["Fin"]
+
+
+def test_ocr_un_renglon_que_empieza_por_numero_no_es_titulo(tmp_path, monkeypatch):
+    res = respuesta_ocr()
+    for p in res["pages"]:
+        for l in p["lines"]:
+            if l["content"] == "El proveedor declara que la información es veraz.":
+                l["content"] = "12 meses. (IS.I.OR.210)"  # final de una frase partida, no el apartado 12
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: res)
+    ext = ex.extraer_pdf(pdf_escaneado(tmp_path / "04_proveedores" / "Doc_980_GZZ-SEC-QQ_x.pdf"))
+    assert "§12" not in {r.id for r in ext.requisitos} and "§4" in {r.id for r in ext.requisitos}
+
+
+def test_document_intelligence_que_no_termina_a_tiempo(monkeypatch):
+    class Poller:
+        def result(self, timeout=None):
+            return None  # así responde el SDK cuando se agota la espera
+
+    class Cliente:
+        def begin_analyze_document(self, *a, **k):
+            return Poller()
+
+    import src.config
+
+    monkeypatch.setattr(ex, "_sin_red_en_tests", lambda servicio: None)
+    monkeypatch.setattr(src.config, "cliente_ocr", lambda: Cliente())
+    with pytest.raises(TimeoutError, match="no terminó"):
+        _ANALIZAR_REAL(b"%PDF")
+
+
+def test_vision_sin_temperatura_si_el_despliegue_no_la_admite(monkeypatch):
+    llamadas = []
+
+    class Error400(Exception):
+        status_code = 400
+
+    class Completions:
+        def create(self, **kw):
+            llamadas.append(sorted(kw))
+            if "temperature" in kw:
+                raise Error400("Unsupported value: temperature does not support 0.0 with this model")
+            return "ok"
+
+    cliente = type("C", (), {"chat": type("Ch", (), {"completions": Completions()})()})()
+    monkeypatch.setattr(ex, "_vision_sin", set())
+    assert ex._crear_vision(cliente, "vision", []) == "ok" and ex._crear_vision(cliente, "vision", []) == "ok"
+    assert llamadas == [["messages", "model", "response_format", "temperature"],
+                        ["messages", "model", "response_format"],
+                        ["messages", "model", "response_format"]]  # aprendido: la segunda vez ya no la manda
+
+
+def test_vision_otro_error_400_no_se_oculta(monkeypatch):
+    class Error400(Exception):
+        status_code = 400
+
+    class Completions:
+        def create(self, **kw):
+            raise Error400("content filter")
+
+    cliente = type("C", (), {"chat": type("Ch", (), {"completions": Completions()})()})()
+    monkeypatch.setattr(ex, "_vision_sin", set())
+    with pytest.raises(Error400):
+        ex._crear_vision(cliente, "vision", [])
+
+
+def test_ultima_columna_estrecha_de_una_tabla_con_bordes(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    _Escritor._html(page, 45, 60, "<b>2. Trazabilidad</b>", 13)
+    _Escritor._html(page, 45, 85, "<b>Tabla 4. Requisitos por área.</b>", 10)
+    _rejilla_pdf(page, 45, 105, [200, 200, 36], [["Área", "Requisitos", "N.º"], ["Accesos", "R-1 … R-6", "6"],
+                                                 ["Registros", "R-7 … R-9", "3"]])
+    ruta = tmp_path / "Doc_981_ZZ-SEC-1_x.pdf"
+    doc.save(ruta)
+    filas = [r.columnas for r in ex.extraer_pdf(ruta).requisitos if r.columnas]
+    assert [f.get("N.º") for f in filas] == ["6", "3"]
+
+
+def test_rasterizar_y_comparar_extracciones(tmp_path):
+    from src.agentes import diagnostico_extraccion as dg
+
+    ruta = prosa_copia(tmp_path / "01_especificaciones" / "Doc_982_QRX-DOC-77_x.pdf")
+    esc = dg.rasterizar(ruta, tmp_path / "esc" / "Doc_982_QRX-DOC-77_x_ESCANEADO.pdf", ppp=72)
+    assert ex.es_escaneado(esc) and not ex.es_escaneado(ruta)
+    assert dg.rasterizar(ruta, esc, ppp=72) == esc  # ya existe: se reutiliza (el hash no cambia)
+    ref = ex.extraer_pdf(ruta)
+    res = dg.comparar_extracciones(ref, ref)
+    assert all(v[0] == v[1] and not v[2] for v in res.values())
+    otra = ex.Extraccion(ref.documento, [r for r in ref.requisitos if r.id != "PAU-07"])
+    assert "falta PAU-07" in dg.comparar_extracciones(ref, otra)["ids"][2]
+
+# ---------------------------------------------------------------- Cláusula por similitud de texto (respaldo de los temas)
+
+_NORMATIVA_JUGUETE = {
+    "IS.I.OR.220": "Information security incidents detection response and recovery. Restore systems after an incident.",
+    "IS.I.OR.240": "Personnel requirements. Training and competence of personnel.",
+    "IS.I.OR.245": "Record-keeping. Retention of records and logs.",
+}
+
+
+def test_similitud_elige_el_punto_mas_parecido():
+    sim = ex.SimilitudClausulas(_NORMATIVA_JUGUETE)
+    assert sim.mejor("competence of the personnel") == "IS.I.OR.240"
+    assert sim.mejor("retention of logs") == "IS.I.OR.245"
+    assert sim.mejor("incidente: respuesta") == "IS.I.OR.220"  # n-gramas: 'incidente' ~ 'incidents'
+    assert sim.mejor("zzzz qqqq") is None  # nada en común: no inventa
+    assert sim.mejor("training", candidatos=["IS.I.OR.220", "IS.I.OR.245"]) in (None, "IS.I.OR.220", "IS.I.OR.245")
+
+
+def test_clausula_parametro_modos():
+    sim = ex.SimilitudClausulas(_NORMATIVA_JUGUETE)
+    sin_tema = [("el nombre del parámetro", "Retention of logs")]  # ningún tema de CLAUSULA_POR_TEMA
+    assert ex.clausula_parametro([], sin_tema, sim, "temas") == (None, "sin cláusula")
+    assert ex.clausula_parametro([], sin_tema, sim, "respaldo") == ("IS.I.OR.245", "similitud con el texto de Part-IS (sin tema)")
+    con_tema = [("el nombre del parámetro", "Formación del personal")]  # tema «formaci» → .240
+    assert ex.clausula_parametro([], con_tema, sim, "respaldo")[0] == "IS.I.OR.240"  # el tema manda
+    assert ex.clausula_parametro([], con_tema, None, "respaldo")[0] == "IS.I.OR.240"  # sin normativa, igual
+    # Una cita explícita manda siempre, en cualquier modo.
+    cita = [("la columna «Origen»", "Part-IS IS.I.OR.245")]
+    for modo in ("temas", "respaldo", "mixto", "similitud"):
+        assert ex.clausula_parametro(cita, con_tema, sim, modo)[0] == "IS.I.OR.245"
+
+
+def test_clausula_parametro_mixto_desempata_entre_temas():
+    sim = ex.SimilitudClausulas({**_NORMATIVA_JUGUETE, "IS.I.OR.210": "Risk treatment measures"})
+    # «incidente» (.220) y «registro» (.245) casan: con desempate gana el más parecido al texto de la norma.
+    tema = [("la frase", "Conservación del registro de cada incidente: retention of records and logs")]
+    assert ex.clausula_parametro([], tema, sim, "respaldo")[0] == "IS.I.OR.220"  # primero de la lista de temas
+    clausula, origen = ex.clausula_parametro([], tema, sim, "mixto")
+    assert clausula == "IS.I.OR.245" and "desempate por similitud" in origen
+
+
+def test_similitud_suma_los_titulos_de_la_tabla_de_correspondencia(monkeypatch):
+    monkeypatch.setattr(ex, "_documentos_normativa", lambda ruta: dict(_NORMATIVA_JUGUETE))
+    fila = Requisito(id="IS.I.OR.220", texto="", columnas={"Cláusula": "IS.I.OR.220",
+                                                          "Título": "Incidentes: detección, respuesta y recuperación"})
+    sin, con = ex.similitud_clausulas([]), ex.similitud_clausulas([fila])
+    assert con.mejor("recuperación tras un incidente") == "IS.I.OR.220"
+    assert con.puntuar("recuperación")[0][0] > sin.puntuar("recuperación")[0][0]
+
+
+def test_modo_por_defecto_es_respaldo():
+    assert ex.MODO_CLAUSULA == "respaldo"  # medido el 26/11: reproduce las 36 de STD-SEC-001 (la similitud sola, 12)
 
 # ---------------------------------------------------------------- No regresión de la cobertura (corpus real)
 

@@ -33,8 +33,10 @@ Notas de implementación
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -295,7 +297,7 @@ def _filas_con_bordes(t, idx: IndicePagina, ef: bool) -> list[list[str]]:
         cy = (fila.bbox[1] + fila.bbox[3]) / 2
         valores = []
         for x0, x1 in zip(xs0, xs1):
-            cx = (x0 + x1) / 2
+            cx = (x0 + min(x1, t.bbox[2])) / 2  # la última columna se alarga para el texto, no para buscar su celda
             cubre = next((c for c in celdas if c[0] - 1 <= cx <= c[2] + 1 and c[1] - 1 <= cy <= c[3] + 1), None)
             valores.append(textos[tuple(cubre)] if cubre is not None else "")
         filas.append(valores)
@@ -449,21 +451,121 @@ def unir_misma_linea(lineas: list[Linea], tolerancia: float = 1.5) -> list[Linea
     return out
 
 
-def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int) -> list[Linea]:
+def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int, difuso: bool = False,
+                            conocidos: set[str] | None = None) -> list[Linea]:
     """Quita las líneas de margen que se repiten en varias páginas (con los números normalizados) y «Página N de M».
 
     Margen = 8 % superior o inferior de la página. Repetida = en al menos la mitad de las páginas (mínimo 2).
+    Con `difuso` (texto de OCR, que lee la misma cabecera con pequeñas diferencias en cada página: 'IndesIAhack' /
+    'IndeslAhack'), dos líneas de margen son la misma si se parecen en un 80 % o más.
     """
+    from difflib import SequenceMatcher
+
     def margen(l: Linea) -> bool:
         return l.y1 < alto * 0.08 or l.y0 > alto * 0.92
 
-    clave = lambda l: re.sub(r"\d+", "#", l.texto)  # noqa: E731
+    representantes: list[str] = []
+    conocidas = [re.sub(r"[^a-z#]", "", _sin_tildes(re.sub(r"\d+", "#", c))) for c in conocidos or ()]
+
+    def conocida(l: Linea) -> bool:
+        letras = re.sub(r"[^a-z#]", "", _sin_tildes(re.sub(r"\d+", "#", l.texto)))
+        return any(SequenceMatcher(None, letras, c).ratio() >= 0.8 for c in conocidas if c)
+
+    def clave(l: Linea) -> str:
+        k = re.sub(r"\d+", "#", l.texto)
+        if not difuso:
+            return k
+        letras = re.sub(r"[^a-z#]", "", _sin_tildes(k))
+        for r in representantes:
+            if SequenceMatcher(None, letras, r).ratio() >= 0.8:
+                return r
+        representantes.append(letras)
+        return letras
+
     paginas_por_clave: dict[str, set[int]] = {}
     for l in lineas:
         if margen(l):
             paginas_por_clave.setdefault(clave(l), set()).add(l.pagina)
     umbral = max(2, paginas // 2)
-    return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral or RE_NUM_PAGINA.match(l.texto)))]
+    return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral
+                                                      or RE_NUM_PAGINA.match(l.texto) or (difuso and conocida(l))))]
+
+
+# ---- Correcciones del texto que viene del OCR (genéricas: no dependen de ningún documento)
+# En los PDF de texto del corpus el guion nunca va entre espacios (la raya sí, 1882 veces): con OCR, « - » es « — ».
+# El OCR también mete un espacio tras el guion de un identificador o una fecha ('AMN- 01', '2026- 07-08').
+RE_GUION_ESPACIO = re.compile(r"(?<=[A-Za-z0-9])- (?=[A-Z0-9])")
+RE_GUION_SUELTO = re.compile(r"(?<=\S) - (?=\S)")
+# Confusiones letra ↔ cifra del OCR que se pueden deshacer cuando la columna dice qué forma tiene el valor.
+A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8", "Z": "2"}
+
+
+def normalizar_ocr(texto: str) -> str:
+    t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
+    t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
+    t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
+    return "—" if t.strip() in ("-", "--") else t
+
+
+def _forma(v: str) -> str:
+    return re.sub(r"[A-Za-z]", "a", re.sub(r"\d", "9", v))
+
+
+def corregir_columna(valores: list[str]) -> list[str]:
+    """En una columna de identificadores ('u1005', 'adm1122', 'E-1000'), un valor con una letra donde casi todos
+    llevan cifra ('ul111') se corrige si así toma la forma de la mayoría. Las demás columnas no se tocan."""
+    con = [v for v in valores if v and " " not in v.strip() and re.search(r"\d", v)]
+    if len(con) < 5:
+        return valores
+    formas = Counter(_forma(v) for v in con)
+    dominantes = {f for f, n in formas.items() if n * 5 >= len(con)}
+    if not dominantes or sum(formas[f] for f in dominantes) * 10 < len(con) * 7:
+        return valores  # la columna no tiene una forma clara: no se arriesga
+    out = []
+    for v in valores:
+        nuevo = v
+        if v and _forma(v) not in dominantes and " " not in v.strip():
+            for f in dominantes:
+                if len(f) == len(v):
+                    cand = "".join(A_CIFRA.get(c, c) if fc == "9" and not c.isdigit() else c for c, fc in zip(v, f))
+                    if _forma(cand) == f:
+                        nuevo = cand
+                        break
+        out.append(nuevo)
+    return out
+
+
+def _unir_filas_partidas(filas: list[list[str]]) -> list[list[str]]:
+    """Document Intelligence a veces parte una celda larga en varias filas ('IF-' / 'MPS-' / '01'): si la clave de
+    una fila termina en guion, la fila siguiente es su continuación (celda a celda; lo repetido no se duplica)."""
+    out: list[list[str]] = []
+    for f in filas:
+        prev = out[-1] if len(out) > 1 else None
+        # Fragmento suelto: su clave es el final de la de arriba y no trae nada que no esté ya en ella.
+        if prev and f and f[0].strip() and f[0].strip() != prev[0].strip() and prev[0].strip().endswith(f[0].strip()) \
+                and all(not c.strip() or c.strip() in a for c, a in zip(f, prev)):
+            continue
+        # Continuación: la clave de arriba quedó cortada en un guion, o es la misma clave (celda unida que DI repite)
+        # y esta fila completa una celda que arriba terminaba en guion ('AES-' + '256').
+        cortada = prev is not None and prev[0].rstrip().endswith("-")
+        misma = prev is not None and f and f[0].strip() == prev[0].strip() and any(
+            a.rstrip().endswith("-") and b.strip() and b.strip() != a.strip() for a, b in zip(prev, f))
+        if prev is not None and f and f[0].strip() and (cortada or misma):
+            prev = out[-1]
+            out[-1] = [a if (b.strip() and a.rstrip().endswith(b.strip())) else _unir_celdas(a, b)
+                       for a, b in zip(prev, f + [""] * (len(prev) - len(f)))]
+            continue
+        out.append(f)
+    return out
+
+
+def _corregir_tabla_ocr(filas: list[list[str]]) -> list[list[str]]:
+    filas = _unir_filas_partidas([[normalizar_ocr(c) for c in f] for f in filas])
+    if len(filas) < 3:
+        return filas
+    n = max(len(f) for f in filas)
+    cols = [corregir_columna([f[j] if j < len(f) else "" for f in filas[1:]]) for j in range(n)]
+    return [filas[0]] + [[cols[j][i] for j in range(len(f))] for i, f in enumerate(filas[1:])]
 
 
 def espacio_al_final(textos: list[str]) -> bool:
@@ -678,7 +780,10 @@ def _analizar(datos: bytes) -> dict:
     _sin_red_en_tests("Document Intelligence")
     poller = cliente_ocr().begin_analyze_document(MODELO_OCR, AnalyzeDocumentRequest(bytes_source=datos),
                                                   output_content_format="markdown")
-    return poller.result(timeout=ESPERA_MAX_OCR).as_dict()
+    resultado = poller.result(timeout=ESPERA_MAX_OCR)
+    if resultado is None:  # el poller devuelve None si el análisis no acaba a tiempo
+        raise TimeoutError(f"Document Intelligence no terminó en {ESPERA_MAX_OCR} s")
+    return resultado.as_dict()
 
 
 def _cache_ocr(sha: str) -> Path:
@@ -817,14 +922,34 @@ def _vision_png(png: bytes) -> str:
                     {"type": "text", "text": "Transcribe esta página."},
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]
     for _ in range(2):
-        r = con_reintentos(lambda: cliente_llm().chat.completions.create(
-            model=despliegue("vision"), messages=mensajes, temperature=0, response_format={"type": "json_object"}),
-            servicio="Visión (Azure OpenAI)")
+        r = con_reintentos(lambda: _crear_vision(cliente_llm(), despliegue("vision"), mensajes),
+                           servicio="Visión (Azure OpenAI)")
         try:
             return TranscripcionPagina.model_validate_json(r.choices[0].message.content or "").markdown
         except ValidationError:
             continue
     raise ValueError("la salida del modelo de visión no es un JSON válido de TranscripcionPagina")
+
+
+# Parámetros que el despliegue de visión rechaza (algunos modelos solo admiten la temperatura por defecto): se
+# aprenden en la primera llamada y no se vuelven a mandar.
+_vision_sin: set[str] = set()
+
+
+def _crear_vision(cliente, modelo: str, mensajes: list):
+    """Llamada al modelo de visión con temperatura 0 y salida JSON; si el despliegue rechaza alguno de los dos
+    (400 que lo nombra), se repite sin él."""
+    opcionales = {"temperature": 0, "response_format": {"type": "json_object"}}
+    while True:
+        kw = {k: v for k, v in opcionales.items() if k not in _vision_sin}
+        try:
+            return cliente.chat.completions.create(model=modelo, messages=mensajes, **kw)
+        except Exception as e:
+            rechazado = next((k for k in kw if _estado_http(e) == 400 and k in str(e)), None)
+            if rechazado is None:
+                raise
+            _log.info("El despliegue de visión no admite '%s': se llama sin él", rechazado)
+            _vision_sin.add(rechazado)
 
 
 def _cache_vision(sha_png: str) -> Path:
@@ -1043,7 +1168,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     textos, lineas, de_margen = [], [], set()
     for p in paginas:
         try:
-            texto, de_la_pagina = "\n".join(l["content"] for l in p.get("lines", [])), \
+            texto, de_la_pagina = "\n".join(normalizar_ocr(l["content"]) for l in p.get("lines", [])), \
                 _lineas_ocr(p, factor, rol, exclusiones, de_margen)
         except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
             avisos.append(f"página {p['pageNumber']}: OCR no legible ({motivo_error(e)}); se pierde esa página")
@@ -1052,7 +1177,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
         textos.append(texto)
         lineas.extend(de_la_pagina)
     lineas.sort(key=lambda l: (l.pagina, round(l.y0), l.x0))
-    cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas))
+    cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas), difuso=True, conocidos=de_margen)
     return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
                escaneado=True, lineas=cuerpo, alto=alto,
                margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
@@ -1072,7 +1197,7 @@ def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabl
         filas = [["" for _ in range(n_c)] for _ in range(n_f)]
         for c in t.get("cells", []):
             filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
-    filas = [f for f in filas if any(f)]
+    filas = _corregir_tabla_ocr([f for f in filas if any(f)])
     if not filas:
         return None
     n = regiones[0]["pageNumber"]
@@ -1087,12 +1212,14 @@ def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set) -
         r = rol(off)
         caja = _caja(l["polygon"], f)
         if r in ROLES_MARGEN:
-            de_margen.add(l["content"].strip())
+            de_margen.add(normalizar_ocr(l["content"].strip()))
             continue
         if _dentro(caja, exclusiones.get(n, [])):
             continue
-        texto = l["content"].strip()
-        titulo = r in ROLES_TITULO or bool(RE_APARTADO.match(texto) and len(texto) < 90 and not texto.endswith("."))
+        texto = normalizar_ocr(l["content"].strip())
+        m_ap = RE_APARTADO.match(texto)
+        titulo = r in ROLES_TITULO or bool(m_ap and len(texto) < 90 and not texto.endswith(".")
+                                           and m_ap.group(2)[:1].isupper())
         lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
                             tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
     return lineas
@@ -1878,6 +2005,15 @@ def claves_de_fila(t: TablaLogica) -> list[tuple[str, str]]:
             for i, (v, u) in enumerate(claves, start=1)]
 
 
+def sin_columnas_vacias(t: "TablaLogica") -> None:
+    """Quita las columnas sin cabecera ni valores en ninguna fila (artefacto de la lectura de la tabla)."""
+    n = len(t.cabecera)
+    vacias = {j for j in range(n) if not t.cabecera[j].strip() and all(j >= len(f) or not f[j].strip() for f in t.filas)}
+    if vacias and len(vacias) < n:
+        t.cabecera = [c for j, c in enumerate(t.cabecera) if j not in vacias]
+        t.filas = [[c for j, c in enumerate(f) if j not in vacias] for f in t.filas]
+
+
 def _cabeceras_unicas(cabecera: list[str]) -> list[str]:
     out: list[str] = []
     for j, h in enumerate(cabecera):
@@ -1898,6 +2034,7 @@ def _ubic_tabla(t: TablaLogica) -> str:
 def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie]) -> list[Requisito]:
     out: list[Requisito] = []
     for t in tablas_logicas(pdf, apartados, pies):
+        sin_columnas_vacias(t)
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None
@@ -2051,20 +2188,131 @@ def _clausula_tema(citas: list[str], *textos: str) -> str | None:
     return clausula_parametro([("", c) for c in citas], [("", t) for t in textos])[0]
 
 
-def clausula_parametro(citas: list[tuple[str, str]], temas: list[tuple[str, str]]) -> tuple[str | None, str]:
+# Cómo se elige la cláusula de un parámetro cuando el estándar no la cita (ver `clausula_parametro`). Medido el 26/11
+# contra las 36 de STD-SEC-001: similitud sola 12/36, desempate por similitud 33/36 (cambia 3 sin motivo), temas con
+# similitud solo de respaldo 36/36. La similitud léxica no salva el idioma (Part-IS en inglés, el estándar en español).
+MODO_CLAUSULA = "respaldo"  # "temas" | "respaldo" | "mixto" | "similitud"
+
+
+def _temas(texto: str) -> list[tuple[str, str]]:
+    t = _sin_tildes(texto or "")
+    return [(patron, clausula) for patron, clausula in CLAUSULA_POR_TEMA if re.search(_sin_tildes(patron), t)]
+
+
+def clausula_parametro(citas: list[tuple[str, str]], temas: list[tuple[str, str]], sim=None,
+                       modo: str | None = None) -> tuple[str | None, str]:
     """(cláusula, de dónde sale). `citas` y `temas` son pares (origen, texto) ordenados del más cercano al más
-    lejano: primero la cláusula que **cite** cualquiera de las citas (celda del valor, columna «Origen», título del
-    subapartado y luego del apartado padre); si ninguna cita una, el primer **tema** reconocible (nombre del
-    parámetro o frase, títulos de los apartados, texto del apartado)."""
+    lejano.
+
+    1. Manda la cláusula que **cite** cualquiera de las citas (celda del valor, columna «Origen», título del
+       subapartado y luego del apartado padre).
+    2. Si ninguna cita una, según `modo` (por defecto `MODO_CLAUSULA`):
+       - "temas": el primer **tema** reconocible (`CLAUSULA_POR_TEMA`) en el nombre/frase, los títulos o el texto.
+       - "similitud": el punto IS.I.OR.2xx más parecido (`sim`, TF-IDF) a todos esos textos juntos.
+       - "respaldo" (por defecto): temas; la similitud solo decide si no hay **ningún** tema.
+       - "mixto": como "respaldo" y, además, la similitud **desempata** cuando el primer texto con tema apunta a
+         varios puntos distintos.
+    """
+    modo = modo or MODO_CLAUSULA
     for origen, texto in citas:
         if m := RE_CLAUSULA_DECL.search(texto or ""):
             return m.group(0).split("/")[0].strip(), f"cita en {origen}" if origen else "cita"
+    contexto = "\n".join(t for _, t in temas if t)
+    if modo == "similitud" and sim is not None and (mejor := sim.mejor(contexto)):
+        return mejor, "similitud con el texto de Part-IS"
     for origen, texto in temas:
-        t = _sin_tildes(texto or "")
-        for patron, clausula in CLAUSULA_POR_TEMA:
-            if re.search(_sin_tildes(patron), t):
-                return clausula, f"tema «{patron}» en {origen}" if origen else f"tema «{patron}»"
+        casan = _temas(texto)
+        if not casan:
+            continue
+        donde = f" en {origen}" if origen else ""
+        distintos = list(dict.fromkeys(c for _, c in casan))
+        if modo == "mixto" and sim is not None and len(distintos) > 1 and (mejor := sim.mejor(contexto, distintos)):
+            patron = next(p for p, c in casan if c == mejor)
+            return mejor, f"tema «{patron}»{donde} (desempate por similitud entre {', '.join(distintos)})"
+        return casan[0][1], f"tema «{casan[0][0]}»{donde}"
+    if modo in ("respaldo", "mixto", "similitud") and sim is not None and (mejor := sim.mejor(contexto)):
+        return mejor, "similitud con el texto de Part-IS (sin tema)"
     return None, "sin cláusula"
+
+
+# ---------------------------------------------------------------- Cláusula por similitud de texto (sin LLM)
+#
+# Cuando el estándar no cita la cláusula, se puede elegir comparando el nombre y el contexto del parámetro con el
+# texto de cada punto IS.I.OR.2xx (norma + AMC + GM de datos/normativa.json, en inglés) y, si el propio estándar trae
+# una tabla de correspondencia con Part-IS («IS.I.OR.220 | Incidentes: detección, respuesta y recuperación»), con su
+# título en español. TF-IDF sobre palabras sin tildes y n-gramas de 4 letras (atrapan parecidos entre idiomas:
+# 'incidente'/'incident', 'auditoría'/'audit'). Coseno; gana el punto más parecido.
+
+PALABRAS_VACIAS = set("""a al and are as at be by con de del el en es for from has in is it la las los of on or para
+por que se su the to un una with y o e u its this that shall which be been""".split())
+RE_PUNTO_ISOR = re.compile(r"^IS\.I\.OR\.2\d\d$")
+
+
+def _rasgos(texto: str) -> Counter:
+    palabras = [w for w in re.findall(r"[a-z]{3,}", _sin_tildes(texto or "")) if w not in PALABRAS_VACIAS]
+    c = Counter(palabras)
+    for w in palabras:
+        if len(w) >= 5:
+            c.update(f"#{w[i:i + 4]}" for i in range(len(w) - 3))
+    return c
+
+
+@lru_cache(maxsize=4)
+def _documentos_normativa(ruta: str) -> dict[str, str]:
+    """{punto: texto} de los puntos IS.I.OR.2xx con su AMC y GM (`padre`)."""
+    import json
+
+    try:
+        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for c in datos:
+        punto = c.get("id") if RE_PUNTO_ISOR.match(c.get("id") or "") else c.get("padre")
+        if punto and RE_PUNTO_ISOR.match(punto):
+            out.setdefault(punto, []).append(f"{c.get('titulo', '')}\n{c.get('texto', '')}")
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+class SimilitudClausulas:
+    """TF-IDF + coseno entre un texto y cada punto IS.I.OR.2xx."""
+
+    def __init__(self, documentos: dict[str, str]):
+        self.puntos = sorted(documentos)
+        rasgos = {p: _rasgos(documentos[p]) for p in self.puntos}
+        n = len(self.puntos) or 1
+        df = Counter(t for r in rasgos.values() for t in r)
+        self.idf = {t: math.log((1 + n) / (1 + d)) + 1 for t, d in df.items()}
+        self.vectores = {p: self._pesar(r) for p, r in rasgos.items()}
+
+    def _pesar(self, r: Counter) -> dict[str, float]:
+        v = {t: (1 + math.log(f)) * self.idf.get(t, 0.0) for t, f in r.items() if t in self.idf}
+        norma = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {t: x / norma for t, x in v.items()}
+
+    def puntuar(self, texto: str, candidatos: list[str] | None = None) -> list[tuple[float, str]]:
+        q = self._pesar(_rasgos(texto))
+        out = [(sum(q.get(t, 0.0) * x for t, x in self.vectores[p].items() if t in q), p)
+               for p in (candidatos or self.puntos) if p in self.vectores]
+        return sorted(out, reverse=True)
+
+    def mejor(self, texto: str, candidatos: list[str] | None = None) -> str | None:
+        r = self.puntuar(texto, candidatos)
+        return r[0][1] if r and r[0][0] > 0 else None
+
+
+def similitud_clausulas(reqs_estandar: list[Requisito] | None = None) -> SimilitudClausulas | None:
+    """Índice de los puntos de Part-IS (datos/normativa.json) más los títulos en español de la tabla de
+    correspondencia del estándar, si la tiene. None si no hay normativa."""
+    from src.config import DATOS
+
+    docs = dict(_documentos_normativa(str(DATOS / "normativa.json")))
+    for r in reqs_estandar or []:
+        celdas = list(r.columnas.values())
+        puntos = [c.strip() for c in celdas if RE_PUNTO_ISOR.match(c.strip())]
+        if len(puntos) == 1 and puntos[0] in docs:
+            docs[puntos[0]] += "\n" + " ".join(c for c in celdas if c.strip() != puntos[0])
+    return SimilitudClausulas(docs) if docs else None
 
 
 def _cadena_apartados(num: str | None) -> list[str]:
@@ -2121,7 +2369,7 @@ def parametros_documento(doc: Documento) -> list[Parametro]:
     return [p for p, _ in parametros_con_origen(doc)]
 
 
-def parametros_con_origen(doc: Documento) -> list[tuple[Parametro, str]]:
+def parametros_con_origen(doc: Documento, modo: str | None = None) -> list[tuple[Parametro, str]]:
     """Como `parametros_documento`, con de dónde sale la cláusula de cada uno (para revisarlas)."""
     fuente_base = f"{doc.codigo} v{doc.version}" if doc.version else doc.codigo
     out: list[tuple[Parametro, str]] = []
@@ -2129,6 +2377,7 @@ def parametros_con_origen(doc: Documento) -> list[tuple[Parametro, str]]:
     reqs = requisitos_documento(doc.ruta, doc)
     cuerpos = {r.id[1:]: r.texto for r in reqs if r.id.startswith("§")}
     lineas = {r.id[1:]: r.seccion or r.id for r in reqs if r.id.startswith("§")}  # '10.4 Copias de seguridad…'
+    sim = similitud_clausulas(reqs) if (modo or MODO_CLAUSULA) != "temas" else None
 
     def anadir(clave: str, valor: float, unidad: str, comp: str, texto: str, seccion: str | None,
                propias: list[tuple[str, str]], tema: tuple[str, str]):
@@ -2141,7 +2390,7 @@ def parametros_con_origen(doc: Documento) -> list[tuple[Parametro, str]]:
         titulos = [(f"el título de §{a}", lineas[a]) for a in cadena if a in lineas]
         clausula, origen = clausula_parametro(
             propias + titulos,
-            [tema, *titulos, *[(f"el texto de §{a}", cuerpos[a]) for a in cadena[:1] if a in cuerpos]])
+            [tema, *titulos, *[(f"el texto de §{a}", cuerpos[a]) for a in cadena[:1] if a in cuerpos]], sim, modo)
         out.append((Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
                               fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base, clausula=clausula),
                     origen))

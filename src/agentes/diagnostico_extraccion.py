@@ -383,6 +383,119 @@ def informe_sin_clave(cands: list[Candidato], detalle: bool = True, max_por_doc:
                 lineas.append(f"      … y {len(faltan) - max_por_doc} más")
     return "\n".join(lineas)
 
+# ---------------------------------------------------------------- Escaneados sintéticos (texto → imagen → OCR)
+#
+# Un PDF de texto se convierte en un PDF de solo imágenes (como un escaneado) y se pasa por el OCR real. Su extracción
+# se compara con la de la versión de texto, que hace de referencia: así se mide el OCR con documentos de cualquier
+# familia, no solo con los 13 escaneados del corpus. Las imágenes y el informe van a cache/ (nunca al repo).
+
+CARPETA_SINTETICOS = Path(__file__).resolve().parents[2] / "cache" / "escaneados_sinteticos"
+
+
+def rasterizar(ruta: Path, destino: Path, ppp: int = 170) -> Path:
+    """Copia de `ruta` con cada página convertida en una imagen de `ppp` puntos por pulgada (sin capa de texto). Si
+    ya existe y es más reciente que el original, se reutiliza: rasterizar no es determinista (cambiaría el hash y se
+    volvería a pagar el OCR)."""
+    import pymupdf
+
+    if destino.exists() and destino.stat().st_mtime >= Path(ruta).stat().st_mtime:
+        return destino
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with pymupdf.open(ruta) as src, pymupdf.open() as out:
+        for page in src:
+            pix = page.get_pixmap(dpi=ppp, colorspace=pymupdf.csGRAY)
+            nueva = out.new_page(width=page.rect.width, height=page.rect.height)
+            nueva.insert_image(nueva.rect, pixmap=pix)
+        out.save(destino, deflate=True)
+    return destino
+
+
+def _txt(v) -> str:
+    return " ".join(str(v or "").split())
+
+
+def comparar_extracciones(ref, ocr, params_ref=None, params_ocr=None) -> dict:
+    """Coincidencia de la extracción de un escaneado (`ocr`) con la de su versión de texto (`ref`), por partes:
+    documento, IDs, ubicaciones, filas (misma ubicación y mismas columnas) y parámetros. Devuelve {parte: (iguales,
+    total, [diferencias])}."""
+    def ids(e):
+        return {r.id for r in e.requisitos if not r.id.startswith(("§", "Tabla", "Figura"))}
+
+    def ubics(e):
+        return {r.ubicacion or r.id for r in e.requisitos}
+
+    def filas(e):
+        return {r.ubicacion: {_txt(k): _txt(v) for k, v in r.columnas.items()} for r in e.requisitos if r.columnas}
+
+    out = {}
+    campos = ("codigo", "version", "fecha", "nivel", "titulo")
+    dif = [f"{c}: «{getattr(ref.documento, c)}» ≠ «{getattr(ocr.documento, c)}»" for c in campos
+           if _txt(getattr(ref.documento, c)) != _txt(getattr(ocr.documento, c))]
+    out["documento"] = (len(campos) - len(dif), len(campos), dif)
+    for nombre, f in (("ids", ids), ("ubicaciones", ubics)):
+        a, b = f(ref), f(ocr)
+        out[nombre] = (len(a & b), len(a), [f"falta {x}" for x in sorted(a - b)] + [f"sobra {x}" for x in sorted(b - a)])
+    fa, fb = filas(ref), filas(ocr)
+    dif = []
+    for u, cols in fa.items():
+        if u not in fb:
+            dif.append(f"falta la fila {u}")
+        elif cols != fb[u]:
+            distintas = [f"{k}: «{v}» ≠ «{fb[u].get(k)}»" for k, v in cols.items() if fb[u].get(k) != v][:3]
+            dif.append(f"{u}: " + "; ".join(distintas or [f"cabeceras {list(cols)} ≠ {list(fb[u])}"]))
+    out["filas"] = (len(fa) - len(dif), len(fa), dif)
+    if params_ref is not None:
+        pa = {p.clave: (p.valor, p.unidad, p.clausula) for p in params_ref}
+        pb = {p.clave: (p.valor, p.unidad, p.clausula) for p in params_ocr or []}
+        dif = [f"{k}: {v} ≠ {pb.get(k)}" for k, v in pa.items() if pb.get(k) != v]
+        dif += [f"sobra {k}" for k in pb if k not in pa]
+        out["parametros"] = (sum(pb.get(k) == v for k, v in pa.items()), len(pa), dif)
+    return out
+
+
+def escaneados_sinteticos(rutas: list[Path], ppp: int = 170) -> list[dict]:
+    """Rasteriza, pasa por el OCR real (en paralelo, con caché) y compara cada documento con su versión de texto."""
+    from src.agentes import extractor as ex
+
+    pares = []
+    for r in rutas:
+        r = Path(r)
+        familia = r.parent.name
+        pares.append((r, rasterizar(r, CARPETA_SINTETICOS / f"{ppp}ppp" / familia / f"{r.stem}_ESCANEADO.pdf", ppp)))
+    ex.precargar_ocr([s for _, s in pares])
+    out = []
+    for r, s in pares:
+        ref, ocr = ex.extraer_pdf(r), ex.extraer_pdf(s)
+        params = (None, None)
+        if ref.documento.nivel == "estandar":
+            params = (ex.parametros_documento(ref.documento), ex.parametros_documento(ocr.documento))
+        res = comparar_extracciones(ref, ocr, *params)
+        iguales = sum(v[0] for v in res.values())
+        total = sum(v[1] for v in res.values())
+        out.append({"documento": ref.documento.codigo, "ocr": ocr.documento.escaneado and not any(
+            "OCR no disponible" in a for a in ocr.avisos), "coincidencia": iguales / total if total else 1.0,
+            "partes": {k: {"iguales": v[0], "total": v[1], "diferencias": v[2]} for k, v in res.items()},
+            "avisos": ocr.avisos})
+    f = CARPETA_SINTETICOS / f"comparacion_{ppp}ppp.json"
+    f.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def informe_sinteticos(res: list[dict], max_dif: int = 8) -> str:
+    lineas = [f"{'Documento':22} {'total':>7}  " + "  ".join(f"{p:>12}" for p in ("documento", "ids", "ubicaciones", "filas", "parametros"))]
+    for d in res:
+        celdas = []
+        for p in ("documento", "ids", "ubicaciones", "filas", "parametros"):
+            v = d["partes"].get(p)
+            celdas.append(f"{v['iguales']:>5}/{v['total']:<5}" if v else f"{'—':>12}")
+        lineas.append(f"{d['documento']:22} {100 * d['coincidencia']:6.1f}%  " + "  ".join(f"{c:>12}" for c in celdas))
+    for d in res:
+        difs = [f"{p}: {x}" for p, v in d["partes"].items() for x in v["diferencias"]]
+        if difs:
+            lineas.append(f"\n{d['documento']} ({len(difs)} diferencias):")
+            lineas += [f"  {x[:160]}" for x in difs[:max_dif]] + ([f"  … y {len(difs) - max_dif} más"] if len(difs) > max_dif else [])
+    return "\n".join(lineas)
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sin-nucleo", action="store_true", help="Excluye los 5 documentos de 00_nucleo (evaluación final)")
@@ -393,8 +506,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resumen", action="store_true", help="Sin la lista de ubicaciones que faltan")
     ap.add_argument("--sin-clave", nargs="*", default=None, metavar="RUTA",
                     help="Sin la clave: busca en el texto de cada PDF lo que parece una ubicación y si algún Requisito lo cubre")
+    ap.add_argument("--escaneados-sinteticos", nargs="+", default=None, metavar="PDF",
+                    help="Convierte estos PDF de texto en imágenes, los pasa por el OCR real y compara (cache/)")
+    ap.add_argument("--ppp", type=int, default=170, help="Resolución de los escaneados sintéticos")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
+    if a.escaneados_sinteticos:
+        print(informe_sinteticos(escaneados_sinteticos([Path(x) for x in a.escaneados_sinteticos], a.ppp)))
+        return 0
     if a.sin_clave is not None:
         print(informe_sin_clave(sin_clave(a.sin_clave or ["datos/corpus"]), detalle=not a.resumen))
         return 0
