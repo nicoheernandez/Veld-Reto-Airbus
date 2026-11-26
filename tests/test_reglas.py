@@ -1334,3 +1334,41 @@ def test_proveedor_declaracion_incoherente_cita_texto_real():
     for h in reglas.proveedor_declaracion_incoherente(filas, [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR]):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# EVR-* (issue-32): riesgo de nivel Alto sin tratamiento.
+FILA_RIESGO_ALTO_SIN_TRATAMIENTO = Requisito(
+    id="R-17", texto="ID: R-17 · Activo: Enlace de comunicaciones · Nivel: Alto · Tratamiento: Ninguno (riesgo asumido)",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-17", tabla="Tabla 3",
+    columnas={"ID": "R-17", "Activo": "Enlace de comunicaciones", "Nivel": "Alto", "Tratamiento": "Ninguno (riesgo asumido)"},
+)
+FILA_RIESGO_ALTO_CON_TRATAMIENTO = Requisito(
+    id="R-06", texto="ID: R-06 · Activo: Servidor principal · Nivel: Alto · Tratamiento: Segmentación de red",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-06", tabla="Tabla 3",
+    columnas={"ID": "R-06", "Activo": "Servidor principal", "Nivel": "Alto", "Tratamiento": "Segmentación de red"},
+)
+FILA_RIESGO_BAJO_SIN_TRATAMIENTO = Requisito(
+    id="R-02", texto="ID: R-02 · Activo: Cortafuegos · Nivel: Bajo · Tratamiento: Ninguno (riesgo asumido)",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-02", tabla="Tabla 3",
+    columnas={"ID": "R-02", "Activo": "Cortafuegos", "Nivel": "Bajo", "Tratamiento": "Ninguno (riesgo asumido)"},
+)
+
+
+def test_riesgo_alto_sin_tratamiento_detecta_el_caso():
+    hs = reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_SIN_TRATAMIENTO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_riesgo_alto_con_tratamiento_no_es_defecto():
+    assert reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_CON_TRATAMIENTO]) == []
+
+
+def test_riesgo_bajo_sin_tratamiento_no_es_defecto():
+    """Falso positivo evitado: asumir un riesgo Bajo sin tratamiento es aceptable; solo Alto no."""
+    assert reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_BAJO_SIN_TRATAMIENTO]) == []
+
+
+def test_riesgo_alto_sin_tratamiento_cita_texto_real():
+    for h in reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_SIN_TRATAMIENTO]):
+        assert h.citas[0].texto_literal in FILA_RIESGO_ALTO_SIN_TRATAMIENTO.texto

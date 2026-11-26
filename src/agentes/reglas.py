@@ -64,6 +64,8 @@ Hechas (con tests):
 - `proveedor_declaracion_incoherente` (SUP-SEC-*, sin validar: ver "Pendiente"): certificación
   caducada antes de la fecha de la declaración pero declarada vigente, o persona con acceso cuya
   última formación caducó más de lo que permite STD-SEC-001 en esa misma fecha.
+- `riesgo_alto_sin_tratamiento` (EVR-*, Tabla 8 de las SRS): riesgo de "Nivel" "Alto" con
+  "Tratamiento" "Ninguno"/"asumido": no se puede asumir sin más, tiene que tratarse.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -1583,6 +1585,37 @@ def proveedor_declaracion_incoherente(
     return out
 
 
+_TRATAMIENTO_PALABRAS = {"tratamiento"}
+_NIVEL_RIESGO_PALABRAS = {"nivel"}
+_SIN_TRATAMIENTO = ("ninguno", "asumido")
+
+
+def riesgo_alto_sin_tratamiento(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de evaluación de riesgos (con columnas "Nivel" y "Tratamiento") de nivel "Alto" cuyo
+
+    tratamiento es "Ninguno"/"asumido" (sin plan): un riesgo de nivel alto no se puede asumir sin
+    más, tiene que tratarse. Categórico, sin ningún `Parametro`.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        nivel = _col_por_palabras(r, _NIVEL_RIESGO_PALABRAS)
+        tratamiento = _col_por_palabras(r, _TRATAMIENTO_PALABRAS)
+        if not (nivel and tratamiento and nivel[1] and tratamiento[1]):
+            continue
+        if nivel[1].strip().lower() != "alto":
+            continue
+        valor_tratamiento = _sin_acentos(tratamiento[1].lower())
+        if any(p in valor_tratamiento for p in _SIN_TRATAMIENTO):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Riesgo de nivel {nivel[1].strip()} sin tratamiento ({tratamiento[0]}: {tratamiento[1].strip()}).",
+                f"{tratamiento[0]}: {tratamiento[1]}", "riesgo_alto_sin_tratamiento",
+            ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1722,6 +1755,7 @@ def aplicar(
     out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
     out += notificacion_incidente_fuera_de_plazo(requisitos, parametros)
     out += proveedor_declaracion_incoherente(requisitos, documentos, parametros)
+    out += riesgo_alto_sin_tratamiento(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
