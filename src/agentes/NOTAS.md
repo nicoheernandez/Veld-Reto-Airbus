@@ -161,6 +161,20 @@
   Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
   R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
 
+- Cobertura por alcance y precisión frente al STD (rama issue-cobertura-politicas):
+  1. Cobertura: el mensaje lleva el alcance declarado (apartados de objeto o alcance; si no, el título) y el prompt
+     solo exige lo que cae dentro y una fase entera del propio tema (no obligaciones accesorias del punto). A una
+     especificación no se le piden obligaciones de toda la organización ante la autoridad u otras organizaciones.
+  2. No cumple igual o más estricto que el parámetro del STD que cita → fuera (`_igual_o_mas_estricto`): la cita
+     lleva cifra, cae en un solo aspecto del parámetro (los separa «;») y todas las cifras del requisito de esa
+     dimensión cumplen max/min. Sin el «un solo aspecto» se perdía un defecto real de «formación previa al acceso».
+  3. Prompt: probar «tras cada cambio, antes de la puesta en servicio» = probar antes de implantar.
+  4. Si la cita literal no está en el requisito nombrado y sí en exactamente otro del lote, el defecto pasa a ese.
+  Medición (PYTHONHASHSEED=0, `evaluacion.medir`): sin núcleo F1 0,925 → 0,928, P 1,000 → 1,000, R 0,860 → 0,865
+  (+ICD §14); con núcleo P 0,994 → 1,000 (fuera GCS Capítulo 5). En frío ×2 sobre 19 documentos afectados: main
+  P 0,971 · F1 0,449/0,459, rama P 1,000 · F1 0,463/0,473. Cobertura en políticas, manual y anexo: 7 → 3 (quedan
+  POL-SEC-002/004 y ANX-SEC-SUP según la pasada); las Cobertura de la clave siguen todas.
+
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
 Los huecos de C2L y MPS son **un requisito de la plantilla que se ha quitado de un SRS**. MPS no tiene el requisito de

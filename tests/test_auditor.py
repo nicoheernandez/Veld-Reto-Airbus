@@ -408,3 +408,73 @@ def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
     assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
     assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
     assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
+
+
+# ---------------------------------------------------------------- Alcance, equivalencia con el estándar y ubicación
+
+def _param(texto, valor, unidad, comparacion="max"):
+    return Parametro(clave="p", valor=valor, unidad=unidad, texto=texto, fuente="STD-SEC-001 v3.0 §5",
+                     comparacion=comparacion)
+
+
+REVISION = _param("Revisión del inventario: Al menos cada 12 meses y ante cambios relevantes", 12, "meses")
+
+
+@pytest.mark.parametrize("texto, descarta", [
+    ("El inventario se revisará cada 9 meses y ante cambios relevantes.", True),   # más estricto, misma fórmula
+    ("El inventario se revisará cada 12 meses.", True),                             # igual
+    ("El inventario se revisará cada 18 meses.", False),                            # más laxo
+    ("El inventario se revisará cada 2 años.", False),                              # más laxo en otra unidad
+    ("El inventario se revisará periódicamente.", False),                           # sin cifra: decide el LLM
+])
+def test_igual_o_mas_estricto_que_el_estandar(texto, descarta):
+    assert bool(auditor._igual_o_mas_estricto(texto, REVISION.texto, [REVISION])) is descarta
+
+
+def test_minimo_del_estandar_y_cita_de_otro_concepto():
+    longitud = _param("Longitud mínima de contraseña: 14 caracteres", 14, "caracteres", "min")
+    assert auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 10 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "otro texto de 14 caracteres", [longitud])
+    # sin cifra en la cita, la objeción no es numérica: decide el LLM
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "Longitud mínima de contraseña", [longitud])
+
+
+def test_parametro_con_varios_aspectos_solo_descarta_el_aspecto_numerico():
+    curso = _param("Curso de seguridad: Antes de operar el sistema; repetición cada 12 meses", 12, "meses")
+    tarde = "El operador hará el curso de seguridad dentro de los 12 meses siguientes a empezar a operar."
+    assert not auditor._igual_o_mas_estricto(tarde, curso.texto, [curso])  # el defecto es «antes de operar»
+    assert not auditor._igual_o_mas_estricto(tarde, "Antes de operar el sistema", [curso])
+    assert auditor._igual_o_mas_estricto("El curso se repetirá cada 9 meses.", "repetición cada 12 meses", [curso])
+
+
+def test_no_cumple_igual_o_mas_estricto_que_el_estandar_no_sale(llm):
+    req = Requisito(id="DEM-SEC-001", texto="El inventario se revisará cada 9 meses y ante cambios relevantes.",
+                    documento="SRS-SEC-DEMO", ubicacion="DEM-SEC-001 (§6.1)", seccion="6.1")
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="cada 9 meses", cita_norma=REVISION.texto)})
+    assert auditor.auditar([req], [REVISION], DOCUMENTOS, normas=NORMAS, cache=None) == []
+
+
+def test_la_ubicacion_sigue_a_la_cita_si_esta_en_otro_requisito_del_lote(llm):
+    reqs = [_req(1), _req(2, texto="Los cambios se aplicarán por el medio más ágil.")]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-002 (§6.2)" and h.requisito_ids == ["DEM-SEC-002"]
+
+
+def test_cobertura_lleva_el_alcance_declarado():
+    alcance = Requisito(id="§1", texto="Esta política regula el uso de soportes extraíbles.", documento="POL-DEMO",
+                        seccion="1. Objeto y alcance", clausula_declarada=None)
+    reqs = [alcance, _req(1, doc="POL-DEMO"), _req(2, doc="POL-DEMO")]
+    assert auditor.alcance_declarado(reqs) == "Esta política regula el uso de soportes extraíbles."
+    assert "Alcance declarado: Esta política regula" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs)
+    assert "Alcance declarado: (sin apartado" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs[1:])
+    assert "ALCANCE DECLARADO" in auditor.PROMPT_COBERTURA
+
+
+def test_la_ubicacion_no_se_mueve_si_la_cita_esta_en_varios_requisitos(llm):
+    texto = "Los cambios se aplicarán por el medio más ágil."
+    reqs = [_req(1), _req(2, texto=texto), _req(3, texto=texto)]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-001 (§6.1)"  # ambigua: se queda la del LLM

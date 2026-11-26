@@ -98,6 +98,14 @@ juzga lo que dice, no lo que le falta.
 exigen. Admitir una alternativa «equivalente» aprobada, remitir a otro documento o dar más detalle no lo es.
 - NO compares cifras con los valores de STD-SEC-001 (plazos, longitudes, periodos, versiones): eso lo calcula \
 el código. Sí señala una obligación que contradiga lo que el texto de la Part-IS exige expresamente.
+- Un requisito que fija lo mismo que el parámetro equivalente del estándar, o algo más estricto, NO es defecto, \
+aunque lo redacte de otra forma o añada condiciones («y ante cambios significativos», «como mínimo»).
+- Probar o verificar un cambio «tras cada cambio, antes de su puesta en servicio» equivale a probarlo antes de \
+implantarlo: no es defecto. Solo lo es si se prueba o se evalúa DESPUÉS de implantarlo, o si se permite implantarlo \
+sin probar.
+- Juzga cada requisito por separado: que uno tenga un defecto no dice nada del siguiente. Si dos requisitos seguidos \
+tienen defectos, señala los dos, cada uno con su ubicación; la `cita_literal` debe estar en el texto del requisito \
+de esa `ubicacion`.
 - NO señales la redacción como recomendación («se recomienda», «debería»), las referencias a otros IDs ni los \
 IDs repetidos: lo revisa el código.
 - `ubicacion`: copia exactamente la ubicación del requisito tal como aparece en el lote.
@@ -133,6 +141,12 @@ accesos, no de mejora continua.
 7. «EJ-SEC-066 (§6.9)», apartado que declara IS.I.OR.240, cláusula declarada IS.I.OR.245: «Las actas de los cursos \
 de seguridad se conservarán durante seis años.» → sin defecto de trazabilidad: conservar registros es IS.I.OR.245, \
 aunque el apartado trate de personal.
+8. «EJ-SEC-072 (§6.3)»: «El inventario de soportes se revisará cada 4 meses y siempre que cambie la instalación.» \
+con un estándar que pide revisarlo al menos cada 6 meses y ante cambios relevantes → sin defecto: mismo control y \
+más estricto.
+9. «EJ-SEC-081 (§6.10)»: «Cada modificación del firmware se ensayará en el banco de pruebas antes de cargarla en los \
+equipos de vuelo.» → sin defecto: la prueba es previa a la implantación. En cambio, «la modificación se cargará y \
+después se comprobará su efecto» sí lo sería (IS.I.OR.255).
 """
 
 PROMPT_COBERTURA = """Eres auditor de cumplimiento de seguridad de la información en aviación. Recibes TODOS los \
@@ -141,6 +155,18 @@ desarrollar. Tu tarea: encontrar obligaciones de esos puntos declarados que NING
 (tipo "Cobertura faltante").
 
 Reglas:
+- Primero lee el ALCANCE DECLARADO del documento (título y apartado de objeto o alcance): solo son exigibles las \
+obligaciones de los puntos declarados que caen dentro de ese alcance. Un documento de un solo tema (una política o un \
+procedimiento de un control concreto, un anexo sobre un tipo de relación, un manual que remite el detalle a otros \
+documentos) no tiene que cubrir los demás temas de un punto ni de la Part-IS. Una especificación de un sistema \
+sí debe cubrir lo que los puntos declarados exigen al sistema y a su operación (protección, detección, respuesta, \
+recuperación, notificación de incidentes, tratamiento de riesgos…), pero no las obligaciones que solo puede cumplir la \
+organización en su conjunto ante la autoridad o ante otras organizaciones (cooperar en investigaciones ajenas, actuar \
+sobre hallazgos o medidas de la autoridad, derechos del personal sobre sus registros).
+- Solo cuenta que falte una fase ENTERA del propio tema del documento (en incidentes: detectar, responder, recuperar, \
+notificar; en riesgos: identificar, evaluar, tratar; en cambios: evaluar, aprobar, probar). Las obligaciones \
+accesorias del texto del punto (comunicar resultados, establecer una política general, cooperar con otros, facilitar \
+el acceso a los registros, documentar o archivar) NO son cobertura faltante.
 - Revisa solo los puntos que el documento declara desarrollar. Busca obligaciones sustantivas y enteras del texto del \
 punto, por ejemplo: la recuperación tras un incidente (además de detección y respuesta), la notificación a la \
 autoridad competente (además del reporte interno), la definición de medidas de tratamiento de los riesgos \
@@ -159,6 +185,9 @@ exigen los requisitos.
 Ejemplo (inventado): un documento cuyo apartado «§4.3» declara IS.I.OR.215 y cuyos requisitos solo regulan quién \
 analiza los eventos notificados, sin dar a nadie un canal para notificarlos → faltante: el canal de reporte \
 interno para todo el personal, IS.I.OR.215, apartado «§4.3».
+Ejemplo (inventado): una «Política de uso de soportes extraíbles», cuyo alcance son los soportes de la organización y \
+que declara IS.I.OR.210 → no le falta el cifrado de las comunicaciones ni la gestión de parches: son otros temas de \
+IS.I.OR.210, fuera de su alcance.
 
 ## Part-IS (IS.I.OR)
 
@@ -416,6 +445,64 @@ def _literal_en(cita: str, textos: list[str]) -> bool:
     return bool(literal) and any(literal in _normalizar(t) for t in textos)
 
 
+# Cifra con unidad en un texto: «9 meses», «24 h», «14 caracteres», «80 %». Valores en una unidad común por dimensión.
+RE_CIFRA = re.compile(r"(\d+(?:[.,]\d+)?)\s*(minutos?|min\b|horas?|h\b|d[íi]as?|semanas?|meses|mes\b|a[ñn]os?|"
+                      r"caracteres|%)", re.IGNORECASE)
+_UNIDAD_TEXTO = {"min": ("tiempo", 1 / 60), "hor": ("tiempo", 1), "h": ("tiempo", 1), "dí": ("tiempo", 24),
+                 "di": ("tiempo", 24), "sem": ("tiempo", 168), "mes": ("tiempo", 730), "añ": ("tiempo", 8760),
+                 "an": ("tiempo", 8760), "car": ("caracteres", 1), "%": ("porcentaje", 1)}
+_UNIDAD_PARAMETRO = {"minutos": ("tiempo", 1 / 60), "horas": ("tiempo", 1), "dias": ("tiempo", 24),
+                     "meses": ("tiempo", 730), "anios": ("tiempo", 8760), "caracteres": ("caracteres", 1),
+                     "porcentaje": ("porcentaje", 1)}
+
+
+def _cifras(texto: str) -> list[tuple[str, float]]:
+    """(dimensión, valor en la unidad común) de cada cifra con unidad del texto."""
+    out = []
+    for numero, unidad in RE_CIFRA.findall(texto):
+        u = unidad.lower()
+        clave = next((k for k in sorted(_UNIDAD_TEXTO, key=len, reverse=True) if u.startswith(k)), None)
+        if clave:
+            dimension, factor = _UNIDAD_TEXTO[clave]
+            out.append((dimension, float(numero.replace(",", ".")) * factor))
+    return out
+
+
+def _igual_o_mas_estricto(texto: str, cita: str, parametros: list[Parametro]) -> Parametro | None:
+    """El parámetro del estándar que cita el defecto, si el requisito fija lo mismo o algo más estricto: entonces no
+    es defecto (un documento más exigente que el estándar no incumple).
+
+    Concepto: la cita lleva una cifra (la objeción es numérica) y cae en el parámetro: si el parámetro tiene varios
+    aspectos separados por «;» («previa al acceso; renovación cada 12 meses»), dentro de un solo aspecto con cifra;
+    si tiene uno, vale también la cita que contiene el texto entero. Número: todas las cifras del requisito de la misma
+    dimensión cumplen su `comparacion` (max: ≤; min: ≥). Si algún candidato no se cumple, o el requisito no trae cifras
+    de esa dimensión, no se descarta nada.
+    """
+    literal = _normalizar(cita)
+    if not literal or not _cifras(cita):
+        return None
+
+    def casa(p: Parametro) -> bool:
+        etiqueta, _, valor = p.texto.partition(":")
+        aspectos = [a for a in valor.split(";") if a.strip()] or [valor]
+        if len(aspectos) == 1:
+            return literal in _normalizar(p.texto) or _normalizar(p.texto) in literal
+        return any(_cifras(a) and literal in _normalizar(f"{etiqueta}: {a.strip()}") for a in aspectos)
+
+    candidatos = [p for p in parametros if p.unidad in _UNIDAD_PARAMETRO and p.comparacion in ("max", "min") and casa(p)]
+    cifras = _cifras(texto)
+    if not candidatos or not cifras:
+        return None
+    for p in candidatos:
+        dimension, factor = _UNIDAD_PARAMETRO[p.unidad]
+        valores = [v for d, v in cifras if d == dimension]
+        limite = p.valor * factor
+        if not valores or not all(v <= limite + 1e-9 if p.comparacion == "max" else v >= limite - 1e-9
+                                  for v in valores):
+            return None
+    return candidatos[0]
+
+
 def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], parametros: list[Parametro],
                 puntos: set[str], par: bool, estandar: list[Clausula] | None = None,
                 normas: list[Clausula] | None = None, apartados: dict[str, str] | None = None) -> Hallazgo | None:
@@ -430,6 +517,17 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
         return None
     else:
         citados = citados[:1]
+        if not _literal_en(d.cita_literal, [citados[0].texto]):
+            # La cita está en otro requisito del lote (p. ej. el vecino): el defecto es de ese, no del nombrado. Solo si
+            # está en exactamente uno; si está en varios, no se sabe cuál y se deja la ubicación del LLM.
+            con_cita = [r for r in candidatos if _literal_en(d.cita_literal, [r.texto])]
+            if len(con_cita) == 1:
+                log.info("auditor: ubicación %s → %s (allí está la cita)", d.ubicacion, _ubicacion(con_cita[0]))
+                citados = con_cita
+    if d.tipo == TipoHallazgo.NO_CUMPLE.value and not par and (p := _igual_o_mas_estricto(citados[0].texto,
+                                                                                           d.cita_norma, parametros)):
+        log.info("auditor: No cumple descartado en %s: igual o más estricto que «%s»", d.ubicacion, p.texto)
+        return None
     ubicacion = " ↔ ".join(_ubicacion(r) for r in citados)
     m = RE_PUNTO.search(d.clausula.replace(" ", ""))
     clausula = m.group(0) if m and m.group(0) in puntos else None
@@ -542,6 +640,17 @@ def _puntos_declarados(rs: list[Requisito]) -> set[str]:
     return {p for r in rs for p in RE_PUNTO.findall(r.clausula_declarada or "")}
 
 
+RE_ALCANCE = re.compile(r"\b(objeto|alcance|[áa]mbito|prop[óo]sito|finalidad)\b", re.IGNORECASE)
+MAX_ALCANCE = 800  # caracteres del apartado de alcance que van al prompt
+
+
+def alcance_declarado(rs: list[Requisito]) -> str:
+    """Texto de los apartados de objeto o alcance del documento (por el título de su sección), recortado. Vacío si no
+    hay: el prompt usa entonces el título del documento (va en «Tipo de documento»)."""
+    texto = re.sub(r"\s+", " ", " ".join(r.texto for r in rs if RE_ALCANCE.search(r.seccion or ""))).strip()
+    return texto[:MAX_ALCANCE] + ("…" if len(texto) > MAX_ALCANCE else "")
+
+
 def mensaje_cobertura(doc: str, tipo: str, rs: list[Requisito]) -> str | None:
     """Requisitos del documento agrupados por apartado, con los puntos que declara cada apartado. None si el
     documento no declara ningún punto IS.I.OR (no hay contra qué medir su cobertura) o tiene menos de 2 unidades."""
@@ -559,7 +668,9 @@ def mensaje_cobertura(doc: str, tipo: str, rs: list[Requisito]) -> str | None:
                    " / ".join(sorted({p for r in con_id if _num_apartado(r.seccion or "") == num
                                       for p in RE_PUNTO.findall(r.clausula_declarada or "")})))
         lineas.append(f"### §{num}" + (f" (declara {declara})" if declara else "") + "\n" + "\n".join(items))
-    return f"Documento: {doc}\nTipo de documento: {tipo}\n\nRequisitos por apartado:\n\n" + "\n\n".join(lineas) + "\n"
+    alcance = alcance_declarado(rs) or "(sin apartado de objeto o alcance: usa el título)"
+    return (f"Documento: {doc}\nTipo de documento: {tipo}\nAlcance declarado: {alcance}\n\nRequisitos por apartado:\n\n"
+            + "\n\n".join(lineas) + "\n")
 
 
 def _a_hallazgo_cobertura(f: FaltanteLLM, documento: str, rs: list[Requisito], puntos: set[str]) -> Hallazgo | None:
