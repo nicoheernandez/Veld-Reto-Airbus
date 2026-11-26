@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -192,7 +193,10 @@ def escribir_csv(filas: list[FilaSalida], ruta, parcial: bool = False) -> Path:
         if escrito is None:
             escrito = ruta.with_name(f"{ruta.stem}_{datetime.now():%H%M%S}{ruta.suffix}")
             os.replace(tmp, escrito)
-        escribir_entrega(filas, ruta.parent / ENTREGA)
+        try:  # el fichero limpio nunca puede romper respuestas.csv ni la ejecución
+            escribir_entrega(filas, ruta.parent / ENTREGA)
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("auditoria").error("respuestas_entrega: %s: %s", type(e).__name__, e)
         return escrito
     finally:
         tmp.unlink(missing_ok=True)

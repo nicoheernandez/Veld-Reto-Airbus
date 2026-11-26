@@ -209,6 +209,22 @@ def test_respuestas_entrega_una_linea_por_fila_y_solo_5_columnas(tmp_path):
     assert informe.entrega_limpia(ruta) == entrega
 
 
+def test_si_falla_respuestas_entrega_respuestas_csv_sale_igual(tmp_path, monkeypatch, caplog):
+    filas = a_filas([_h()], REQ)
+    (tmp_path / "antes").mkdir()
+    antes = escribir_csv(filas, tmp_path / "antes" / "respuestas.csv")  # sin fallo, para comparar
+
+    def falla(*args, **kw):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(informe, "escribir_entrega", falla)
+    ruta = escribir_csv(filas, tmp_path / "respuestas.csv")
+    assert ruta == tmp_path / "respuestas.csv" and ruta.read_bytes() == antes.read_bytes()
+    assert validar_csv(ruta) == [] and not (tmp_path / "respuestas_entrega.csv").exists()
+    assert any("respuestas_entrega: OSError: disco lleno" in r.getMessage() for r in caplog.records)
+    assert entregar({"salida": str(tmp_path / "x"), "hallazgos": [_h()], "requisitos": REQ})["filas"] == 1  # ni la ejecución
+
+
 def test_un_caracter_que_no_existe_en_utf8_no_rompe_el_csv(tmp_path):
     ruta = escribir_csv(a_filas([_h(justificacion="texto \ud800 roto")], REQ), tmp_path / "r.csv")
     assert validar_csv(ruta) == []
