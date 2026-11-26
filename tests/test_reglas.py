@@ -2378,3 +2378,31 @@ def test_aceptacion_riesgo_residual_cita_texto_real():
     for h in reglas.aceptacion_riesgo_residual_rol_incorrecto([FILA_ACEPTACION_ROL_INCORRECTO],
                                                                [CLAUSULA_PARAMETROS_RIESGO]):
         assert h.citas[0].texto_literal in FILA_ACEPTACION_ROL_INCORRECTO.texto
+
+
+def test_nodo_pasa_clausulas_a_aplicar_y_dispara_aceptacion_residual():
+    """`nodo()` es lo que llama el grafo (nunca `aplicar()` directamente): comprueba que
+
+    `estado["clausulas"]` de verdad llega a `aceptacion_riesgo_residual_rol_incorrecto`, no solo
+    que `aplicar()` lo acepte como argumento.
+    """
+    estado = {
+        "requisitos": [FILA_ACEPTACION_ROL_INCORRECTO],
+        "hallazgos": [],
+        "clausulas": [CLAUSULA_PARAMETROS_RIESGO],
+    }
+    res = reglas.nodo(estado)
+    nombres = {t.split()[1] for h in res["hallazgos"] for t in h.traza if t.startswith("regla ")}
+    assert "aceptacion_residual" in nombres
+
+
+def test_nodo_sin_clausulas_sigue_funcionando_como_hasta_ahora():
+    """Sin `estado["clausulas"]` (p. ej. en demo, o si el extractor no las deja), `nodo()` no
+
+    rompe: `aceptacion_riesgo_residual_rol_incorrecto` simplemente no dispara, el resto de reglas
+    sigue igual.
+    """
+    estado = {"requisitos": [FILA_ACEPTACION_ROL_INCORRECTO], "hallazgos": []}
+    res = reglas.nodo(estado)
+    nombres = {t.split()[1] for h in res["hallazgos"] for t in h.traza if t.startswith("regla ")}
+    assert "aceptacion_residual" not in nombres
