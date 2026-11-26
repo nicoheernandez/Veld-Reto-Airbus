@@ -16,7 +16,7 @@ import src.grafo as grafo
 import src.informe as informe
 from src.agentes import auditor, critico, extractor, figuras, reglas
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento
+from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento, Veredicto
 from src.grafo import construir, ejecutar, reanudar, revisar_en_consola, supervisor
 from src.informe import validar_csv
 
@@ -557,6 +557,23 @@ def test_la_salud_va_justo_detras_del_extractor_y_llega_al_informe(simular, sali
     html = (salida / "informe.html").read_text(encoding="utf-8").split("Salud de los documentos", 1)[1]
     assert "1 rojo" in html and "1 ámbar" in html and "1 verde" in html
     assert "ESCANEO.pdf" in html and "3 de 12 filas sin fecha" in html
+
+
+def test_con_ocr_dudoso_sus_hallazgos_van_a_revision_y_no_al_csv(simular, salida, monkeypatch):
+    """Salvaguarda del crítico: confianza media del OCR < critico.UMBRAL_OCR_DUDOSO → Requiere revisión, fuera del CSV."""
+    otro = hallazgo(id="H-2", documento="OTRO-DOC", ubicacion="§2")
+    simular([REQ], [hallazgo(), otro])
+    dudoso = {"archivo": "SRS-SEC-DEMO.pdf", "codigo": "SRS-SEC-DEMO", "estado": "ambar",
+              "motivos": ["confianza media del OCR 56 % (< 80 %)"], "confianza_ocr": 0.56}
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(lambda rutas, **kw: [dudoso]))
+    final = correr()
+    veredictos = {h.documento: h.veredicto for h in final["hallazgos"]}
+    assert veredictos == {"SRS-SEC-DEMO": Veredicto.REVISAR, "OTRO-DOC": Veredicto.NO_CUMPLE}
+    assert {(f["documento"], f["ubicacion"]) for f in leer_csv(salida / "respuestas.csv")} == {("OTRO-DOC", "§2")}
+    guardado = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    [h] = [h for h in guardado["hallazgos"] if h["documento"] == "SRS-SEC-DEMO"]
+    assert h["veredicto"] == "Requiere revisión" and any("crítico: OCR dudoso" in t for t in h["traza"])
+    assert guardado["salud"][0]["confianza_ocr"] == 0.56
 
 
 def test_la_salud_no_cambia_lo_que_se_audita_ni_el_csv(simular, salida, monkeypatch):
