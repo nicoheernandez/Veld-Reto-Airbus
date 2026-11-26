@@ -43,6 +43,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
+from src.agentes import celdas as _celdas
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Documento, Nivel, Parametro, Requisito
 
@@ -166,6 +167,9 @@ class Pdf:
     margenes: set[str] = field(default_factory=set)  # cabeceras y pies de página quitados (texto literal)
     ocr: bool = False  # el texto viene de Document Intelligence o de visión (sin estilos de letra fiables)
     avisos: list[str] = field(default_factory=list)  # p. ej. páginas transcritas con el plan B de visión
+    # Solo con OCR: confianza de cada celda de tabla de DI (la mínima de sus palabras), por `celdas.clave_confianza`
+    # de su texto. Si el mismo texto sale en varias celdas, la más alta (no se sabe cuál es): no marca de más.
+    confianza_celdas: dict[str, float] = field(default_factory=dict)
 
 
 class PdfIlegible(Exception):
@@ -1471,6 +1475,11 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
             continue
         if tabla:
             tablas.append(tabla)
+    try:
+        confianzas = confianza_celdas_ocr(res)
+    except Exception as e:  # noqa: BLE001 - sin confianza por celda se sigue igual
+        avisos.append(f"confianza por celda del OCR no disponible ({motivo_error(e)})")
+        confianzas = {}
     if partidas := partir_columnas_fundidas(tablas):
         _log.info("%s: %d columnas fundidas por el OCR partidas en dos", ruta.name, partidas)
     textos, lineas, de_margen = [], [], set()
@@ -1488,7 +1497,31 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas), difuso=True, conocidos=de_margen)
     return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
                escaneado=True, lineas=cuerpo, alto=alto,
-               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
+               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos,
+               confianza_celdas=confianzas)
+
+
+def confianza_celdas_ocr(res: dict) -> dict[str, float]:
+    """{clave del texto de la celda: confianza} de las celdas de tabla de Document Intelligence. La confianza de una
+    celda es la mínima de las palabras (`pages[].words`, con `span` y `confidence`) cuyo span cae dentro de los spans
+    de la celda; si un mismo texto sale en varias celdas, se queda la más alta."""
+    import bisect
+
+    palabras = sorted((w["span"]["offset"], float(w["confidence"])) for p in res.get("pages", [])
+                      for w in p.get("words", []) if w.get("span") and w.get("confidence") is not None)
+    inicios = [o for o, _ in palabras]
+    out: dict[str, float] = {}
+    for t in res.get("tables", []):
+        for c in t.get("cells", []):
+            confs = []
+            for s in c.get("spans", []):
+                i = bisect.bisect_left(inicios, s["offset"])
+                while i < len(palabras) and palabras[i][0] < s["offset"] + s["length"]:
+                    confs.append(palabras[i][1])
+                    i += 1
+            if confs and (clave := _celdas.clave_confianza(c.get("content", ""))):
+                out[clave] = max(out.get(clave, 0.0), min(confs))
+    return out
 
 
 def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict, giros: dict | None = None) -> Tabla | None:
@@ -2455,16 +2488,29 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
             ubicacion=ubic, canal="tabla", tabla=nombre, clausula_declarada=clausula_declarada(t.pie),
             referencias=referencias(t.pie, None, doc.codigo),
         ))
-        for (ident, clave), fila in zip(claves_de_fila(t), t.filas):
+        dudosas = celdas_dudosas_tabla(pdf, doc, cab, t.filas) if pdf.ocr else [{} for _ in t.filas]
+        for (ident, clave), fila, dudosa in zip(claves_de_fila(t), t.filas, dudosas):
             columnas = {h: v for h, v in zip(cab, fila)}
             texto = " · ".join(f"{h}: {v}" for h, v in columnas.items())
             out.append(Requisito(
                 id=ident, texto=texto, seccion=t.seccion, pagina=t.pagina, documento=doc.codigo,
                 ubicacion=f"{ubic}, {clave}" if t.numero is not None or t.seccion else clave,
                 canal="tabla", tabla=nombre, columnas=columnas, clausula_declarada=clausula_declarada(texto),
-                referencias=referencias(texto, ident, doc.codigo),
+                referencias=referencias(texto, ident, doc.codigo), celdas_dudosas=dudosa,
             ))
     return out
+
+
+def celdas_dudosas_tabla(pdf: Pdf, doc: Documento, cab: list[str], filas: list[list[str]]) -> list[dict[str, str]]:
+    """Celdas de una tabla de OCR que probablemente están mal leídas (`celdas.marcar_tabla`), {cabecera: motivo}
+    por fila. Nunca lanza: si falla, ninguna celda es dudosa."""
+    try:
+        anio = int(doc.fecha[:4]) if doc.fecha and doc.fecha[:4].isdigit() else None
+        conf = pdf.confianza_celdas
+        return _celdas.marcar_tabla(cab, filas, lambda texto: conf.get(_celdas.clave_confianza(texto)), anio)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("%s: celdas dudosas no calculadas (%s)", doc.codigo, motivo_error(e))
+        return [{} for _ in filas]
 
 
 # ---------------------------------------------------------------- 6. Figuras (recortes para el puesto 4)
@@ -2909,6 +2955,7 @@ def version_extractor() -> str:
     import pymupdf
 
     h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update(Path(_celdas.__file__).read_bytes())  # las celdas dudosas van en la caché
     h.update(pymupdf.VersionBind.encode())
     return h.hexdigest()[:12]
 

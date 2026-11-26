@@ -112,6 +112,7 @@ import unicodedata
 from collections import Counter
 from datetime import date, datetime
 
+from src.agentes.comun import apartar_celdas_dudosas, valor_fiable
 from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
 
 CONFIANZA_REGLA = 0.9
@@ -656,6 +657,8 @@ def plazo_registro(
         if fin_col is None:
             continue
         _, cab_fin, val_fin = fin_col
+        if valor_fiable(r, cab_inicio) is None or valor_fiable(r, cab_fin) is None:
+            continue  # celda dudosa del OCR: no se compara (ni plazo ni «sigue abierta»)
         inicio = _fecha(val_inicio)
         if inicio is None:
             continue
@@ -1011,7 +1014,7 @@ def cruce_personal_cuentas(requisitos: list[Requisito], parametros: list[Paramet
         emp_id = empleado[1].strip()
         personal_ids.add(emp_id)
         baja = _col_por_palabras(r, _BAJA_CAMBIO_PALABRAS)
-        if baja and _fecha_hora(baja[1]) is not None:
+        if baja and valor_fiable(r, baja[0]) is not None and _fecha_hora(baja[1]) is not None:
             personal_bajas[emp_id] = (r, baja[0], baja[1])
     if not personal_ids:
         return []  # no hay registro de personal en el lote: nada con lo que cruzar
@@ -1039,6 +1042,8 @@ def cruce_personal_cuentas(requisitos: list[Requisito], parametros: list[Paramet
         r_per, cab_baja, val_baja = personal_bajas[emp_id]
         fecha_baja = _fecha_hora(val_baja)
         revocacion = _col_por_palabras(r, _REVOCACION_PALABRAS)
+        if revocacion and valor_fiable(r, revocacion[0]) is None:
+            continue  # celda dudosa del OCR: ni «cuenta activa» ni plazo
         fecha_revocacion = _fecha_hora(revocacion[1]) if revocacion and revocacion[1] else None
         if fecha_revocacion is None:
             out.append(_hallazgo_cruzado(
@@ -2561,7 +2566,8 @@ def aplicar(
     documentos: list[Documento] | None = None,
     clausulas: list[Clausula] | None = None,
 ) -> list[Hallazgo]:
-    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos, clausulas)]
+    hallazgos = [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos, clausulas)]
+    return apartar_celdas_dudosas(hallazgos, requisitos)  # apoyados en una celda dudosa del OCR → Requiere revisión
 
 
 def nodo(estado: dict) -> dict:
