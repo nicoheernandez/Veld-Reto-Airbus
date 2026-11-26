@@ -357,7 +357,7 @@ const ORIGEN = { regla: "Regla en código", auditor: "Auditor IA", critico: "Rev
 const ESTADO = { pendiente: "Por revisar", aprobado: "Aprobado", corregido: "Aprobado con cambios", rechazado: "Rechazado", dudoso: "Dudoso" };
 const FAMILIA = { nucleo: "Núcleo", especificaciones: "Especificaciones", politicas_y_estandares: "Políticas y estándares",
   procedimientos: "Procedimientos", proveedores: "Proveedores", registros_operativos: "Registros operativos", verificacion: "Verificación",
-  interfaces: "Interfaces", evaluaciones_riesgo: "Evaluaciones de riesgo", auditorias_revision: "Auditorías y revisión",
+  interfaces: "Interfaces", evaluaciones_riesgo: "Evaluaciones de riesgo", auditorias_revision: "Auditorías y revisión", auditorias_y_revision: "Auditorías y revisión",
   cumplimiento_normativo: "Cumplimiento normativo" };
 const RE_CL = /IS\.I\.OR\.2\d\d/;
 const SALUD = { verde: "Leído sin problemas", ambar: "Conviene revisar la lectura", rojo: "Lectura con problemas" };
@@ -390,10 +390,15 @@ function normalizar(t) {
   t = String(t ?? "").normalize("NFKC").replace(/[‐-―−]/g, "-");
   return t.replace(/§\s+/g, "§").replace(/\s+/g, " ").replace(/^[ .,;:]+|[ .,;:]+$/g, "").toUpperCase();
 }
+// Las carpetas no llevan tildes: si una familia no está en FAMILIA, se le ponen a las palabras conocidas
+const TILDES = { nucleo: "núcleo", politicas: "políticas", estandares: "estándares", verificacion: "verificación",
+  auditorias: "auditorías", auditoria: "auditoría", revision: "revisión", evaluacion: "evaluación",
+  gestion: "gestión", informacion: "información", documentacion: "documentación", formacion: "formación" };
 function nombreFamilia(f) {
   if (!f) return "Sin familia";
   const k = f.replace(/^\d+_/, "");
-  return FAMILIA[k] || k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  if (FAMILIA[k]) return FAMILIA[k];
+  return k.split("_").filter(Boolean).map((w) => TILDES[w.toLowerCase()] || w).join(" ").replace(/^./, (c) => c.toUpperCase());
 }
 function isoAhora() {
   const d = new Date(), z = -d.getTimezoneOffset(), p = (n) => String(Math.abs(n)).padStart(2, "0");
