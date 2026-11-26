@@ -503,6 +503,8 @@ A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8",
 # Cláusula de Part-IS que el OCR deforma ('IS.I.OR 210', 'IS.I.OR:240', 'IS.LOR.220', '15.1.OR.245', 'ISJ.OR.245'):
 # I/1/l/J/L por la I, 5 por la S y cualquier separador. IS.D.OR (con D) no casa y no se toca.
 RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\s?OR\s?[.,:]?\s?(\d{3})(?!\d)")
+# «ISO/IEC» con la barra leída como letra o espacio y la I como 1, l, L o | ('ISOAEC', 'ISO/1EC', 'ISO IEC', 'ISO/lEC').
+RE_ISO_IEC_OCR = re.compile(r"\bIS[O0]\s?(?:[/|\\]\s?[I1lL|]|[AI1l|])\s?EC\b")
 # El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
 SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
                                   "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
@@ -512,7 +514,7 @@ def normalizar_ocr(texto: str) -> str:
     t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
     t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
     t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
-    t = RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE))
+    t = RE_ISO_IEC_OCR.sub("ISO/IEC", RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE)))
     return "—" if t.strip() in ("-", "--") else t
 
 
@@ -702,6 +704,30 @@ def normalizar_categorias_columna(valores: list[str]) -> list[str]:
     for v in valores:
         cands = por_clave.get(clave(v.strip()), []) if v.strip() and cuenta[v.strip()] == 1 else []
         out.append(cands[0] if len(cands) == 1 else v)
+    return out
+
+
+def quitar_filas_fragmento(filas: list[list[str]]) -> list[list[str]]:
+    """Filas que el OCR repite al partir una celda (en la misma página o entre páginas): una fila contigua con la misma
+    clave cuyas celdas llenas son todas iguales a las de su vecina y que tiene menos celdas llenas no añade nada y se
+    quita ('P. 22 · ¿Plan…? · Sí; probado… · Informe' seguida de 'P. 22 · ¿Plan…? ·  · Informe'). Un duplicado exacto
+    se queda: puede ser un ID repetido de verdad."""
+    def llenas(f: list[str]) -> int:
+        return sum(bool(c.strip()) for c in f)
+
+    def contenida(a: list[str], b: list[str]) -> bool:  # a no aporta nada que no esté en b
+        return all(not x.strip() or x.strip() == (b[j].strip() if j < len(b) else "") for j, x in enumerate(a))
+
+    out: list[list[str]] = []
+    for f in filas:
+        prev = out[-1] if out else None
+        if prev and f and prev and f[0].strip() and f[0].strip() == prev[0].strip():
+            if llenas(f) < llenas(prev) and contenida(f, prev):
+                continue  # el fragmento va detrás
+            if llenas(prev) < llenas(f) and contenida(prev, f):
+                out[-1] = f  # el fragmento iba delante
+                continue
+        out.append(f)
     return out
 
 
@@ -2216,7 +2242,8 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
         sin_columnas_vacias(t)
         if pdf.ocr and t.filas:  # IDs deformados por el OCR, con la tabla ya unida entre páginas
             ids = normalizar_ids_columna([f[0] if f else "" for f in t.filas])
-            t.filas = corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)])
+            t.filas = quitar_filas_fragmento(
+                corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)]))
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None

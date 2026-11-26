@@ -328,3 +328,83 @@ def test_no_verificable_usa_la_clausula_declarada_por_el_requisito(llm):
     llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="No verificable", clausula="IS.I.OR.205")})
     [h] = _auditar([_req(1)])  # _req declara IS.I.OR.210
     assert h.clausula == "IS.I.OR.210" and any("cláusula declarada" in t for t in h.traza)
+
+
+# ---------------------------------------------------------------- Trazabilidad incorrecta (en los lotes)
+
+
+def test_trazabilidad_lleva_la_clausula_del_contenido(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205")})
+    [h] = _auditar([_req(1)])  # _req declara IS.I.OR.210
+    assert h.tipo.value == "Trazabilidad incorrecta" and h.clausula == "IS.I.OR.205"
+    assert h.veredicto == Veredicto.NO_CUMPLE and h.ubicacion == "DEM-SEC-001 (§6.1)"
+    assert any("declara IS.I.OR.210" in t and "IS.I.OR.205" in t for t in h.traza)
+
+
+def test_trazabilidad_con_la_misma_clausula_declarada_se_descarta(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.210")})
+    assert _auditar([_req(1)]) == []
+
+
+def test_trazabilidad_si_declara_varios_puntos_basta_con_uno(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205")})
+    req = _req(1).model_copy(update={"clausula_declarada": "IS.I.OR.205 / IS.I.OR.210"})
+    assert _auditar([req]) == []
+
+
+def test_trazabilidad_sin_clausula_declarada_se_descarta(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205")})
+    assert _auditar([_req(1).model_copy(update={"clausula_declarada": None})]) == []
+
+
+def test_trazabilidad_cede_ante_otro_defecto_del_mismo_requisito(llm):
+    traz = _defecto("DEM-SEC-002", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205", confianza=0.95)
+    par = _defecto("DEM-SEC-002 ↔ DEM-SEC-005", tipo="Inconsistencia", confianza=0.6, cita_norma="otro")
+    llm(lote={"DEM-SEC-002 (§6.2)": traz}, pares=[par])
+    [h] = _auditar([_req(i) for i in range(1, 7)])
+    assert h.tipo.value == "Inconsistencia"  # aunque tenga menos confianza
+
+
+def test_lote_lleva_la_clausula_que_declara_el_apartado(llm):
+    falso = llm()
+    cab = Requisito(id="§6.1", texto="Introducción del apartado.", documento="SRS-SEC-DEMO", ubicacion="§6.1",
+                    seccion="6.1", clausula_declarada="IS.I.OR.235")
+    _auditar([cab, _req(1), _req(2)])
+    lote = falso.llamadas[0][1]["content"]
+    assert "apartado: 6.1 (el apartado declara IS.I.OR.235) | cláusula declarada: IS.I.OR.210" in lote
+    pares = next(m for m in falso.llamadas if m[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]))
+    assert "el apartado declara" not in pares[1]["content"]  # contradicciones: sin cambios
+
+
+def _cab(seccion="6.1", declara="IS.I.OR.210"):
+    return Requisito(id=f"§{seccion}", texto="Introducción.", documento="SRS-SEC-DEMO", ubicacion=f"§{seccion}",
+                     seccion=seccion, clausula_declarada=declara)
+
+
+def test_trazabilidad_coherente_con_su_apartado_se_descarta(llm):
+    # declara lo mismo que su apartado (210) y lo propuesto (220) no es del apartado: discute el tema del apartado
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.220")})
+    assert _auditar([_cab(declara="IS.I.OR.210"), _req(1), _req(2)]) == []
+
+
+def test_trazabilidad_con_cola_distinta_del_apartado_se_mantiene(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.240")})
+    [h] = _auditar([_cab(declara="IS.I.OR.240"), _req(1), _req(2)])  # cola 210 en un apartado 240
+    assert h.clausula == "IS.I.OR.240"
+
+
+def test_trazabilidad_hacia_otro_punto_del_apartado_se_mantiene(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205")})
+    [h] = _auditar([_cab(declara="IS.I.OR.205 / IS.I.OR.210"), _req(1), _req(2)])
+    assert h.clausula == "IS.I.OR.205"
+
+
+def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
+    # 0,7 basta para otros tipos (umbral 0,6) pero no para Trazabilidad incorrecta (0,8)
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205",
+                                              confianza=0.7),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.7)})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
+    assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
+    assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
