@@ -1,0 +1,16 @@
+[
+  {
+    "archivo": "SRS-SEC-DEMO.pdf",
+    "codigo": "SRS-SEC-DEMO",
+    "estado": "ambar",
+    "motivos": ["Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"],
+    "confianza_ocr": null
+  },
+  {
+    "archivo": "STD-DEMO.pdf",
+    "codigo": "STD-DEMO",
+    "estado": "verde",
+    "motivos": [],
+    "confianza_ocr": 0.93
+  }
+]

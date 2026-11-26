@@ -29,6 +29,7 @@ import importlib.util
 import io
 import json
 import re
+import sys
 from collections import Counter
 from contextlib import redirect_stdout
 from datetime import datetime
@@ -160,6 +161,52 @@ def fuera_de_clave(clave_completa: list[dict], resp: list[dict]) -> dict:
     }
 
 
+MIN_SOLO_CLAVE = 2  # filas con clave a partir de las que un origen sin ninguna fuera de la clave es sospechoso
+RATIO_ALARMA = 0.5  # sin/con por debajo de esto, la familia rinde mucho menos fuera de la clave
+
+
+def familias(hallazgos: str | Path | None = HALLAZGOS) -> dict[str, str]:
+    """Código → familia de cada documento de la ejecución (`documentos_info.json`, junto a `hallazgos.json`)."""
+    ruta = Path(hallazgos).parent / "documentos_info.json" if hallazgos else None
+    if not ruta or not ruta.exists():
+        return {}
+    return {d["codigo"]: d.get("familia") or "?" for d in json.loads(ruta.read_text(encoding="utf-8")) if d.get("codigo")}
+
+
+def sobreajuste(clave_completa: list[dict], resp: list[dict], mapa_origen: dict, familia: dict[str, str]) -> dict:
+    """¿Rendimos igual fuera de la clave? Dos comprobaciones, sin el núcleo:
+
+    - por familia, hallazgos por documento con clave frente a sin clave, contando TODOS los documentos de la familia
+      (también los que no tienen ningún hallazgo: un 0 fuera de la clave es justo la señal);
+    - por origen (regla o agente), filas en documentos con clave frente a sin clave. Un origen con al menos
+      MIN_SOLO_CLAVE filas con clave y ninguna fuera solo funciona donde lo hemos medido: no entra sin una regla
+      general que lo justifique (acuerdo del 26/11).
+    """
+    con_clave = {g["doc"] for g in clave_completa}
+    nucleo = {g["doc"] for g in clave_completa if g.get("familia") == "00_nucleo"}
+    nucleo |= {d for d, f in familia.items() if f == "00_nucleo"}
+    filas = [r for r in resp if r.get("documento", "").strip() and r["documento"].strip() not in nucleo]
+    por_doc = Counter(r["documento"].strip() for r in filas)
+    por_familia = {}
+    for f in sorted({f for d, f in familia.items() if d not in nucleo}):
+        docs = [d for d, x in familia.items() if x == f and d not in nucleo]
+        c, s = [d for d in docs if d in con_clave], [d for d in docs if d not in con_clave]
+        dc = round(sum(por_doc[d] for d in c) / len(c), 1) if c else None
+        ds = round(sum(por_doc[d] for d in s) / len(s), 1) if s else None
+        por_familia[f] = {"docs_con": len(c), "con": dc, "docs_sin": len(s), "sin": ds,
+                          "ratio": round(ds / dc, 2) if dc and ds is not None else None,
+                          "sin_hallazgos": sorted(d for d in s if not por_doc[d])}
+    por_origen: dict[str, list[int]] = {}
+    for r in filas:
+        o = origen_de(mapa_origen, r["documento"].strip(), r.get("ubicacion", "").strip()) if mapa_origen else "?"
+        por_origen.setdefault(o, [0, 0])[0 if r["documento"].strip() in con_clave else 1] += 1
+    solo = sorted((o for o, (c, s) in por_origen.items() if o != "?" and c >= MIN_SOLO_CLAVE and s == 0),
+                  key=lambda o: -por_origen[o][0])
+    return {"por_familia": por_familia, "por_origen": {o: {"con": c, "sin": s} for o, (c, s) in por_origen.items()},
+            "solo_con_clave": solo, "filas_solo_con_clave": sum(por_origen[o][0] for o in solo),
+            "familias_alarma": [f for f, v in por_familia.items() if v["ratio"] is not None and v["ratio"] < RATIO_ALARMA]}
+
+
 def evaluar(clave: str | Path, respuestas: str | Path, puntuar: str | Path = KIT / "puntuar.py",
             sin_nucleo: bool = False, hallazgos: str | Path | None = HALLAZGOS) -> dict:
     mod = cargar_puntuador(puntuar)
@@ -170,9 +217,29 @@ def evaluar(clave: str | Path, respuestas: str | Path, puntuar: str | Path = KIT
     gold_completo = _csv(clave)
     gold = [g for g in gold_completo if g.get("familia") != "00_nucleo"] if sin_nucleo else gold_completo
     resp = _csv(respuestas)
-    r.update(fallos(mod, gold, resp, origenes(hallazgos)))
+    mapa = origenes(hallazgos)
+    r.update(fallos(mod, gold, resp, mapa))
     r["fuera_de_clave"] = fuera_de_clave(gold_completo, resp)
+    r["sobreajuste"] = sobreajuste(gold_completo, resp, mapa, familias(hallazgos))
     return r
+
+
+def imprimir_sobreajuste(s: dict) -> None:
+    if s["por_familia"]:
+        print("\nSobreajuste por familia (hallazgos por documento, contando los que no tienen ninguno):")
+        print("  familia                      con clave        sin clave        sin/con")
+        for f, v in s["por_familia"].items():
+            con = f"{v['con']} ({v['docs_con']} docs)" if v["con"] is not None else "—"
+            sin = f"{v['sin']} ({v['docs_sin']} docs)" if v["sin"] is not None else "—"
+            marca = "  ⚠" if f in s["familias_alarma"] else ""
+            print(f"  {f:28} {con:16} {sin:16} {v['ratio'] if v['ratio'] is not None else '—'}{marca}")
+            if marca and v["sin_hallazgos"]:
+                print(f"      sin ningún hallazgo fuera de la clave: {', '.join(v['sin_hallazgos'])}")
+    if s["solo_con_clave"]:
+        print(f"\n⚠ Orígenes que solo disparan en documentos con clave ({s['filas_solo_con_clave']} filas; no entran sin "
+              "una regla general que lo justifique):")
+        for o in s["solo_con_clave"]:
+            print(f"  - {o}: {s['por_origen'][o]['con']} con clave · 0 sin clave")
 
 
 def registrar(resultado: dict, etiqueta: str, sin_nucleo: bool) -> None:
@@ -183,7 +250,16 @@ def registrar(resultado: dict, etiqueta: str, sin_nucleo: bool) -> None:
         f.write(json.dumps(linea, ensure_ascii=False) + "\n")
 
 
+def proteger_salida() -> None:
+    """Como `src/grafo.py`: en Windows, una consola o un archivo en cp1252 no puede tumbar la ejecución por un «⚠» o
+    un «↔» (UnicodeEncodeError). Lo que no se puede escribir sale como «?»; el resultado no cambia."""
+    for flujo in (sys.stdout, sys.stderr):
+        if hasattr(flujo, "reconfigure"):
+            flujo.reconfigure(errors="replace")
+
+
 if __name__ == "__main__":
+    proteger_salida()
     p = argparse.ArgumentParser()
     p.add_argument("--pred", default="salidas/respuestas.csv")
     p.add_argument("--clave", default=str(KIT / "clave_desarrollo.csv"))
@@ -204,6 +280,7 @@ if __name__ == "__main__":
     f = r["fuera_de_clave"]
     print(f"\nFuera de la clave (sobreajuste): {f['hallazgos']} hallazgos en {f['documentos']} documentos sin clave · "
           f"{f['densidad_fuera']} por documento frente a {f['densidad_dentro']} en los de la clave")
+    imprimir_sobreajuste(r["sobreajuste"])
     for nombre in ("falsos_positivos", "no_detectados", "clausula_incorrecta"):
         if r[nombre]:
             print(f"\n{nombre.replace('_', ' ').capitalize()} ({len(r[nombre])}):")

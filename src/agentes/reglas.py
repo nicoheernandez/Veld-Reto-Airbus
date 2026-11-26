@@ -68,6 +68,30 @@ Hechas (con tests):
   misma fecha.
 - `riesgo_alto_sin_tratamiento` (EVR-*, Tabla 8 de las SRS): riesgo de "Nivel" "Alto" con
   "Tratamiento" "Ninguno"/"asumido": no se puede asumir sin más, tiene que tratarse.
+- `seguimiento_accion_incoherente` (tabla de seguimiento de hallazgos o acciones, p. ej. auditorías
+  internas): cerrada sin evidencia, "Verificado por" igual al "Responsable", o sigue abierta con su
+  "Fecha límite" vencida a la fecha de corte del documento (o el propio documento ya dice "vencido"
+  en el estado, sin "Fecha límite" que recalcular).
+- `plazo_evaluacion_periodica` (evaluaciones de riesgos): prosa con la fecha de la evaluación
+  anterior frente a la fecha de corte del documento (la evaluación actual), comparado con el
+  `Parametro` de periodicidad de STD-SEC-001 que mejor encaje.
+- `tratamiento_riesgo_vencido_sin_iniciar` (evaluaciones de riesgos): fila con "Plazo" y "Estado"
+  cuyo plazo ya pasó la fecha de corte del informe y el tratamiento sigue "Planificado"/"Previsto"
+  (nunca iniciado), sin ningún `Parametro`.
+- `activo_riesgo_no_en_inventario` (evaluaciones de riesgos): el "Activo" de una fila del registro
+  de riesgos no figura en la tabla de inventario de activos del mismo documento.
+- `aceptacion_riesgo_residual_rol_incorrecto` (evaluaciones de riesgos): "Aceptado por" no es el
+  rol que exige STD-SEC-001 — el rol se lee de la propia tabla de parámetros del estándar, nunca
+  fijo en el código.
+- `version_protocolo_insegura`: versión de TLS citada en prosa o en tabla (p. ej. "Protocolo de
+  transporte: TLS 1.0 o superior") por debajo del mínimo de STD-SEC-001, leído por concepto
+  ("tls" en la clave del `Parametro`), nunca fijo en el código.
+- `responsabilidad_sin_definir` (tabla de responsabilidades compartidas, notificación o
+  contactos, p. ej. entre las dos partes de una interfaz): "Parte"/"Responsable"/"Plazo"/
+  "Contacto" es "No definido"/"Por definir"/"TBD"/"—"/vacío.
+- `alcance_declarado_vs_tabla`: prosa que declara cubrir un rango de puntos IS.I.OR frente a una
+  tabla de alcance del mismo documento (columna "Cláusula") a la que le faltan puntos del rango;
+  el paso entre puntos se infiere de la propia tabla, nunca fijo.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -88,7 +112,7 @@ import unicodedata
 from collections import Counter
 from datetime import date, datetime
 
-from src.esquemas import Cita, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
+from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo
 
 CONFIANZA_REGLA = 0.9
 RE_RECOMENDACION = re.compile(r"\b(se recomienda|deber[ií]a|deber[ií]an|es aconsejable)\b", re.IGNORECASE)
@@ -106,6 +130,13 @@ RE_PALABRA = re.compile(r"[a-z]+")
 _VACIAS = {
     "de", "la", "el", "en", "los", "las", "un", "una", "se", "a", "por", "con", "que", "para",
     "no", "su", "al", "y", "del", "o", "es", "sin", "lo", "sus",
+    # "tras" (preposición, "después de") no es un concepto: aparece en el texto de casi cualquier
+    # parámetro de plazo de STD-SEC-001 ("revocación TRAS baja...") y en casi cualquier frase de
+    # plazo del documento ("bloquearse TRAS 2 horas de inactividad") solo por gramática, no porque
+    # hablen del mismo control — falso positivo real (issue-36): "2 horas" de bloqueo de sesión
+    # (C2L-SEC-026, MPS-SEC-028) emparejaba con "revocación tras baja o cambio de función" (24h) en
+    # vez de con "bloqueo de sesión por inactividad" (15 min) solo por compartir "tras".
+    "tras",
     # Unidades de tiempo y cuantificadores: aparecen en casi cualquier parámetro numérico de
     # STD-SEC-001 (24 horas, 72 horas, 6 meses…), así que por sí solas no indican que la frase
     # hable del MISMO concepto — si cuentan como solapamiento, "72 horas de notificación" empareja
@@ -333,6 +364,120 @@ def residual_mayor_que_inherente(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_PARTE_PALABRAS = {"parte"}
+_RESPONSABILIDAD_PALABRAS = {"responsabilidad"}
+_CONTACTO_PALABRAS = {"contacto"}
+# Sets propios (no los compartidos _RESPONSABLE_PALABRAS/_PLAZO_PALABRAS, definidos más abajo en
+# el archivo): esta lista se evalúa al cargar el módulo, antes de que existan esos nombres.
+_ROL_O_PLAZO_PALABRAS = (_PARTE_PALABRAS, {"responsable"}, {"plazo"}, _CONTACTO_PALABRAS)
+_INDEFINIDO_RAICES = {"nodefinido", "pordefinir", "tbd"}
+
+
+def _es_indefinido(valor: str | None) -> bool:
+    if valor is None:
+        return True
+    compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.strip().lower()))
+    return compacto == "" or compacto in _INDEFINIDO_RAICES
+
+
+def responsabilidad_sin_definir(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Tabla de responsabilidades compartidas, notificación o contactos (reconocida por tener una
+
+    columna "Responsabilidad" o "Parte" — nunca por nombre de documento, p. ej. la tabla de
+    responsabilidades entre las dos partes de una interfaz): una fila cuyo "Parte"/"Responsable"/
+    "Plazo"/"Contacto" es "No definido", "Por definir", "TBD", "—" o está vacío es una
+    responsabilidad sin asignar, no verificable — riesgo de interfaz (o de notificación) sin
+    gestionar. Sin "Responsabilidad" ni "Parte" en la fila, no es esta tabla: no se adivina (un
+    "Responsable" vacío en una tabla de procedimiento o de riesgos es asunto de otra regla, si lo
+    es de alguna).
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        if not (_col_por_palabras(r, _RESPONSABILIDAD_PALABRAS) or _col_por_palabras(r, _PARTE_PALABRAS)):
+            continue
+        indefinidos = [c for palabras in _ROL_O_PLAZO_PALABRAS if (c := _col_por_palabras(r, palabras))
+                      and _es_indefinido(c[1])]
+        if not indefinidos:
+            continue
+        descripcion = _col_por_palabras(r, _RESPONSABILIDAD_PALABRAS)
+        tema = f" para «{descripcion[1]}»" if descripcion else ""
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.COBERTURA, _punto(r, "IS.I.OR.205"),
+            f"No se define {' ni '.join(c[0].lower() for c in indefinidos)}{tema}: responsabilidad "
+            "sin asignar, riesgo sin gestionar.",
+            f"{indefinidos[0][0]}: {indefinidos[0][1]}", "responsabilidad_indefinida",
+        ))
+    return out
+
+
+RE_RANGO_CLAUSULAS = re.compile(r"IS\.I\.OR\.(\d{3})\s*(?:a|y|-)\s*IS\.I\.OR\.(\d{3})", re.IGNORECASE)
+RE_CLAUSULA_IS = re.compile(r"IS\.I\.OR\.(\d{3})", re.IGNORECASE)
+_CLAUSULA_COL_PALABRAS = {"clausula"}
+
+
+def alcance_declarado_vs_tabla(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Prosa que declara cubrir un rango de puntos IS.I.OR (p. ej. "cubierto todas las cláusulas
+
+    de Part-IS.I.OR, IS.I.OR.200 a IS.I.OR.260") frente a una tabla de alcance del MISMO
+    documento (columna "Cláusula" con valores IS.I.OR.xxx, reconocida por vocabulario de cabecera,
+    nunca por nombre de documento): si a la tabla le faltan puntos dentro del rango declarado, es
+    una inconsistencia entre lo que el documento AFIRMA cubrir y lo que de verdad tiene registrado.
+    El paso entre puntos (normalmente 5) se infiere del salto mínimo entre los propios valores
+    presentes en la tabla, nunca asumido fijo: así generaliza a un estándar con otro paso. Con
+    menos de dos puntos presentes dentro del rango no hay con qué inferir el paso: no se adivina.
+    """
+    alcance_por_doc: dict[str, tuple[str, set[int]]] = {}
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        col = _col_por_palabras(r, _CLAUSULA_COL_PALABRAS)
+        if not col or not col[1]:
+            continue
+        m = RE_CLAUSULA_IS.search(col[1])
+        if not m:
+            continue
+        # Del `ubicacion` de la fila (p. ej. "Tabla 1 (§2), «IS.I.OR.200»"), no de `r.tabla`: éste
+        # último no lleva el apartado ("Tabla 1"), y la clave espera "Tabla 1 (§2)".
+        ubic_tabla = (r.ubicacion or "").split(",")[0].strip() or r.tabla or ""
+        _, puntos = alcance_por_doc.setdefault(r.documento, (ubic_tabla, set()))
+        puntos.add(int(m.group(1)))
+
+    out = []
+    for r in requisitos:
+        if r.canal != "prosa":
+            continue
+        m = RE_RANGO_CLAUSULAS.search(r.texto)
+        if not m:
+            continue
+        inicio, fin = int(m.group(1)), int(m.group(2))
+        if inicio >= fin:
+            continue
+        entry = alcance_por_doc.get(r.documento)
+        if entry is None:
+            continue
+        ubic_tabla, puntos = entry
+        presentes = sorted(p for p in puntos if inicio <= p <= fin)
+        if len(presentes) < 2:
+            continue
+        paso = min(b - a for a, b in zip(presentes, presentes[1:]) if b > a)
+        if paso <= 0:
+            continue
+        faltan = sorted(set(range(inicio, fin + 1, paso)) - puntos)
+        if not faltan:
+            continue
+        faltan_texto = ", ".join(f"IS.I.OR.{p}" for p in faltan)
+        ubicacion = f"{r.ubicacion or r.id} ↔ {ubic_tabla}"
+        r_sintetico = r.model_copy(update={"ubicacion": ubicacion})
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.INCONSISTENCIA, "IS.I.OR.260",
+            f"Declara cubrir IS.I.OR.{inicio} a IS.I.OR.{fin}, pero {ubic_tabla} no incluye {faltan_texto}.",
+            m.group(0), "alcance_declarado",
+        ))
+    return out
+
+
 def comparar_parametro(valor: float, unidad: str, p: Parametro) -> bool:
     """True si el valor del documento respeta el parámetro del estándar (más exigente también vale)."""
     if unidad in A_HORAS and p.unidad in A_HORAS:
@@ -344,11 +489,88 @@ def comparar_parametro(valor: float, unidad: str, p: Parametro) -> bool:
     return {"max": valor <= ref, "min": valor >= ref, "igual": valor == ref}[p.comparacion]
 
 
+RE_TLS_VERSION = re.compile(r"TLS\s*(\d+)\.(\d+)", re.IGNORECASE)
+
+
+def version_protocolo_insegura(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Versión de TLS citada en prosa o en una celda de tabla (p. ej. "Protocolo de transporte:
+
+    TLS 1.0 o superior", "Versión mínima de TLS: TLS 1.1") frente al mínimo que exige STD-SEC-001,
+    leído por concepto ("tls" en la clave del `Parametro`), nunca fijo en el código. Si el texto
+    cita más de una versión (p. ej. "TLS 1.3 (mínimo TLS 1.2)"), se compara la MÁS BAJA: es la que
+    de verdad admite la interfaz, no la más exigente de las dos. El propio STD-SEC-001 (vigente o
+    sustituido) queda excluido: no "incumple" su propio texto, es la fuente del mínimo. Las filas
+    "de leyenda" de una tabla (sin `columnas`, p. ej. "Tabla 5 (§4)") traen en `texto` el volcado
+    bruto de TODA la tabla: se saltan para no duplicar el mismo defecto que ya señala su fila
+    específica con una ubicación menos exacta. Lo mismo si la fila solo cita, en una columna
+    "Requisito", el ID de un requisito en PROSA del mismo documento que ya declara esa versión de
+    TLS (p. ej. Tabla 5 "Versión mínima de TLS · TLS 1.1 · OPC-SEC-011" junto al propio
+    OPC-SEC-011): el requisito en prosa es el que lleva la cita, la fila de la tabla solo lo
+    resume — sin esto, el mismo defecto saldría dos veces con dos ubicaciones distintas.
+    """
+    parametro = next((p for p in (parametros or []) if "tls" in _tokens(p.clave)), None)
+    if parametro is None:
+        return []
+    documentos_estandar = {d.codigo for d in (documentos or []) if d.nivel == "estandar"}
+    ids_prosa_por_doc: dict[str, set[str]] = {}
+    for r in requisitos:
+        if r.canal == "prosa" and RE_ID.fullmatch(r.id):
+            ids_prosa_por_doc.setdefault(r.documento, set()).add(r.id)
+    out = []
+    for r in requisitos:
+        if r.documento in documentos_estandar or (r.canal == "tabla" and not r.columnas):
+            continue
+        if r.canal == "tabla":
+            requisito_col = _col_por_palabras_exactas(r, {"requisito"})
+            if requisito_col and requisito_col[1] in ids_prosa_por_doc.get(r.documento, set()):
+                continue
+        versiones = [(int(m.group(1)), int(m.group(2))) for m in RE_TLS_VERSION.finditer(r.texto)]
+        if not versiones:
+            continue
+        minimo = min(versiones)
+        try:
+            cumple = comparar_parametro(minimo[0] + minimo[1] / 10, "version", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        cita = f"TLS {minimo[0]}.{minimo[1]}"
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, parametro.clausula or _punto(r),
+            f"Se admite {cita}; {parametro.fuente} exige {parametro.texto.split(':')[-1].strip()} como mínimo.",
+            cita, "version_protocolo",
+        ))
+    return out
+
+
 def _col_e_indice(items: list[tuple[str, str]], palabras: set[str], desde: int = 0) -> tuple[int, str, str] | None:
     for idx in range(desde, len(items)):
         cab, val = items[idx]
         if _tokens(cab) & palabras:
             return idx, cab, val
+    return None
+
+
+def _col_e_indice_fecha(items: list[tuple[str, str]], palabras: set[str], desde: int = 0) -> tuple[int, str, str] | None:
+    """Como `_col_e_indice`, pero sigue buscando hasta encontrar una columna cuyo valor sea de
+
+    verdad una fecha interpretable: una columna puede compartir vocabulario (p. ej. "Notificación
+    externa" con "notificacion" de `_FIN_PALABRAS`) sin ser la fecha correcta de la fila (su valor
+    es "No"/"No aplica" en vez de fecha, con la fecha real en OTRA columna más allá) — quedarse con
+    la primera que solo comparte vocabulario hace que `fecha_imposible` descarte la fila entera en
+    vez de mirar la columna siguiente (bug real: LOG-INC-2026, "Fecha detección" / "Fecha cierre"
+    con "Notificación externa" por en medio).
+    """
+    idx = desde
+    while (encontrado := _col_e_indice(items, palabras, desde=idx)) is not None:
+        i, cab, val = encontrado
+        if _fecha(val) is not None:
+            return encontrado
+        idx = i + 1
     return None
 
 
@@ -1345,6 +1567,171 @@ def limite_vencido_con_estado_activo(
     return out
 
 
+_CIERRE_PALABRAS = {"cierre"}
+_EVIDENCIA_PALABRAS = {"evidencia"}
+_RESPONSABLE_PALABRAS = {"responsable"}
+_VERIFICADO_PALABRAS = {"verificado"}
+_CERRADA_RAICES = ("cerrad",)
+_VENCIDO_RAICES = ("vencid",)
+# "Fecha del informe" (distinta de "fecha de corte de seguimiento": son dos fechas del mismo
+# documento con significados distintos — el plazo de corrección de un hallazgo cuenta desde la
+# primera, el "¿sigue vencido hoy?" desde la segunda). Es un HECHO del propio documento (como
+# `Documento.fecha` en el resto del archivo), no una política: el plazo MÁXIMO permitido, en
+# cambio, viene de un `Parametro` de STD-SEC-001 (`_plazo_correccion_std`), nunca de aquí.
+RE_FECHA_INFORME = re.compile(r"informe\D{0,15}?(\d{4}-\d{1,2}-\d{1,2})", re.IGNORECASE)
+
+
+def _fila_cerrada(cierre: tuple[str, str] | None, estado: tuple[str, str] | None) -> bool | None:
+    """True si la fila está cerrada, False si sigue abierta, None si no es interpretable.
+
+    Dos formas de saberlo, según qué tenga la tabla: una columna "Cierre" con fecha o "Abierto"
+    (como en `plazo_registro`, vía `_valor_fecha_o_abierta`), o una columna "Estado" categórica
+    ("Cerrado"/"Abierto..."), como las tablas de seguimiento de auditorías.
+    """
+    if cierre and cierre[1]:
+        fecha, abierta = _valor_fecha_o_abierta(cierre[1])
+        if fecha is not None:
+            return True
+        if abierta:
+            return False
+    if estado and estado[1]:
+        compacto = re.sub(r"[^a-z]", "", _sin_acentos(estado[1].strip().lower()))
+        if any(raiz in compacto for raiz in _CERRADA_RAICES):
+            return True
+        if any(raiz in compacto for raiz in _ABIERTA_RAICES):
+            return False
+    return None
+
+
+def _plazo_correccion_std(categoria: str, parametros: list[Parametro] | None) -> Parametro | None:
+    """El `Parametro` de STD-SEC-001 para el plazo de corrección de una categoría ("mayor"/
+
+    "menor"), por concepto (clave que contiene "correctiv" y la propia categoría) — nunca un
+    número fijo en el código ni leído de la prosa del documento auditado: si STD-SEC-001 cambia el
+    plazo entre corpus, esta función lo sigue. Real: `plazo_de_acciones_correctivas_mayor` (30
+    días) / `_menor` (90 días), STD-SEC-001 v3.0 §9.
+    """
+    return next(
+        (p for p in (parametros or []) if "correctiv" in p.clave.lower() and categoria in p.clave.lower()), None,
+    )
+
+
+def seguimiento_accion_incoherente(
+    requisitos: list[Requisito],
+    documentos: list[Documento] | None = None,
+    parametros: list[Parametro] | None = None,
+) -> list[Hallazgo]:
+    """Tabla de seguimiento de hallazgos o acciones (auditorías, no conformidades, planes de
+
+    acción…), reconocida por vocabulario de cabecera — nunca por nombre de documento: "Cierre" o
+    "Estado" (si está cerrada o sigue abierta), "Evidencia", "Responsable", "Verificado por" y
+    "Fecha límite". Cuatro defectos; los tres primeros son categóricos o con fechas del propio
+    documento (sin ningún `Parametro`); la cláusula es fija (IS.I.OR.260, gestión de auditorías
+    internas): el defecto está en el PROCESO de seguimiento, no en el control que audita cada fila
+    (confirmado con la clave de desarrollo — AUD-2026-01 cita una cláusula distinta por fila en su
+    propia columna "Cláusula", pero sus 6 defectos de seguimiento usan todos IS.I.OR.260):
+    - cerrada sin evidencia (columna "Evidencia" vacía o "—" con la fila ya cerrada): el propio
+      criterio de cierre de una auditoría exige evidencia verificada, no basta con la fecha;
+    - "Verificado por" es la misma persona que el "Responsable" de la acción: sin segregación de
+      funciones, la verificación no es independiente;
+    - sigue abierta con su "Fecha límite" anterior a la fecha de corte del documento, o el propio
+      documento ya dice "vencido" en el estado (sin "Fecha límite" que recalcular, como una tabla
+      de seguimiento de auditorías anteriores que solo trae el estado);
+    - una fila con "Tipo" ("mayor"/"menor") y "Fecha límite" cuyo plazo asignado, contado desde la
+      fecha del propio informe (no la de corte de seguimiento: son fechas distintas), supera el
+      máximo del `Parametro` de STD-SEC-001 para esa categoría (`_plazo_correccion_std`) — nunca
+      leído de la prosa del documento auditado ni fijo en el código, solo del estándar corporativo.
+      La "fecha del informe" en sí (desde cuándo cuenta el plazo) sí es del propio documento: es un
+      HECHO de cada informe, no una política — como `Documento.fecha` en el resto del archivo.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    fecha_informe_por_doc: dict[str, date] = {}
+    for r in requisitos:
+        if r.canal != "prosa":
+            continue
+        if (m := RE_FECHA_INFORME.search(r.texto)) and (f := _fecha(m.group(1))):
+            fecha_informe_por_doc[r.documento] = f
+
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        # Exacta, no por solapamiento: "Evidencia de cierre" también contiene "cierre" y no es la
+        # columna de cierre de la fila (falso positivo real al escribir los tests de esta regla).
+        cierre = _col_por_palabras_exactas(r, _CIERRE_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        cerrada = _fila_cerrada(cierre, estado) if (cierre or estado) else None
+
+        if cierre or estado:
+            evidencia = _col_por_palabras(r, _EVIDENCIA_PALABRAS)
+            if cerrada is True and evidencia and not _codigo_citado(evidencia[1]):
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                    f"Cerrada sin evidencia ({evidencia[0]}: «{evidencia[1]}»): un hallazgo se cierra "
+                    "con evidencia verificada, no basta con la fecha de cierre.",
+                    f"{(cierre or estado)[0]}: {(cierre or estado)[1]}", "seguimiento_evidencia",
+                ))
+
+            responsable = _col_por_palabras(r, _RESPONSABLE_PALABRAS)
+            verificado = _col_por_palabras(r, _VERIFICADO_PALABRAS)
+            if (responsable and responsable[1] and verificado and verificado[1]
+                    and _sin_acentos(responsable[1].strip().lower()) == _sin_acentos(verificado[1].strip().lower())):
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                    f"{verificado[0]} ({verificado[1]}) es la misma persona que {responsable[0]} "
+                    f"({responsable[1]}): la verificación no es independiente.",
+                    f"{verificado[0]}: {verificado[1]}", "seguimiento_verificacion",
+                ))
+
+            if cerrada is False:
+                limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+                fecha_limite = _fecha(limite[1]) if limite and limite[1] else None
+                doc = docs.get(r.documento)
+                corte = _fecha(doc.fecha) if doc else None
+                vencido_explicito = bool(
+                    estado and estado[1] and any(raiz in _sin_acentos(estado[1].lower()) for raiz in _VENCIDO_RAICES)
+                )
+                if fecha_limite is not None and corte is not None and corte > fecha_limite:
+                    dias = (corte - fecha_limite).days
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        f"Sigue abierta con {limite[0]}: {limite[1]}, {dias} días antes de la fecha de "
+                        f"corte del documento ({doc.fecha}).",
+                        f"{limite[0]}: {limite[1]}", "seguimiento_vencido",
+                    ))
+                elif limite is None and vencido_explicito:
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        f"Sigue abierta y vencida según el propio documento ({estado[0]}: {estado[1]}).",
+                        f"{estado[0]}: {estado[1]}", "seguimiento_vencido",
+                    ))
+
+        tipo = _col_por_palabras(r, _TIPO_PALABRAS)
+        limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+        fecha_informe = fecha_informe_por_doc.get(r.documento)
+        if tipo and tipo[1] and limite and limite[1] and fecha_informe and parametros:
+            valor_tipo = _sin_acentos(tipo[1].strip().lower())
+            categoria = next((c for c in ("mayor", "menor") if c in valor_tipo), None)
+            parametro = _plazo_correccion_std(categoria, parametros) if categoria else None
+            fecha_limite_fila = _fecha(limite[1])
+            if parametro is not None and fecha_limite_fila is not None:
+                dias_asignados = (fecha_limite_fila - fecha_informe).days
+                try:
+                    cumple = comparar_parametro(dias_asignados, "dias", parametro)
+                except ValueError:
+                    cumple = True  # unidad no comparable: no se adivina
+                if not cumple:
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or "IS.I.OR.260",
+                        f"{tipo[0]}: {tipo[1]} con {limite[0]}: {limite[1]}, {dias_asignados} días desde "
+                        f"la fecha del informe ({fecha_informe.isoformat()}); supera el máximo de "
+                        f"{parametro.valor} {parametro.unidad} de {parametro.fuente} para una no "
+                        f"conformidad {categoria}.",
+                        f"{tipo[0]}: {tipo[1]} · {limite[0]}: {limite[1]}", "seguimiento_plazo_correccion",
+                    ))
+    return out
+
+
 _TIPO_PALABRAS = {"tipo"}
 _MFA_PALABRAS = {"mfa"}
 _PRIVILEGIADA = {"privilegiada", "privilegiado"}
@@ -1758,24 +2145,236 @@ def riesgo_alto_sin_tratamiento(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_PLAZO_PALABRAS = {"plazo"}
+_NO_INICIADO_RAICES = ("planificad", "previst")
+
+
+def tratamiento_riesgo_vencido_sin_iniciar(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Fila de tratamiento de riesgo (columnas "Plazo" y "Estado") cuyo plazo ya es anterior a la
+
+    fecha de corte del documento (el informe) y el tratamiento sigue sin iniciarse
+    ("Planificado"/"Previsto", nunca "En curso" ni cerrado): categórico una vez calculada la
+    fecha, sin ningún `Parametro` de STD-SEC-001.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        plazo = _col_por_palabras(r, _PLAZO_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        if not (plazo and plazo[1] and estado and estado[1]):
+            continue
+        compacto = re.sub(r"[^a-z]", "", _sin_acentos(estado[1].strip().lower()))
+        if not any(raiz in compacto for raiz in _NO_INICIADO_RAICES):
+            continue
+        fecha_plazo = _fecha(plazo[1])
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if fecha_plazo is None or corte is None or corte <= fecha_plazo:
+            continue
+        dias = (corte - fecha_plazo).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"{plazo[0]}: {plazo[1]}, {dias} días antes de la fecha de corte del informe "
+            f"({doc.fecha}), con «{estado[0]}: {estado[1]}» (sin iniciar).",
+            f"{plazo[0]}: {plazo[1]}", "tratamiento_vencido",
+        ))
+    return out
+
+
+_ACTIVO_PALABRAS = {"activo"}
+
+
+def activo_riesgo_no_en_inventario(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de registro de riesgos (columnas "Activo" y "Nivel") cuyo activo no figura en la tabla
+
+    de inventario del MISMO documento (columnas "Activo" y "Propietario", sin "Nivel": así se
+    distingue del registro de riesgos sin nombrar ninguna tabla por su número). Cruce dentro del
+    propio documento, nunca por nombre de documento. Sin tabla de inventario en el documento, no
+    se puede comprobar: no se adivina.
+    """
+    inventario: dict[str, set[str]] = {}
+    filas_riesgo: list[tuple[Requisito, str, str]] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        activo = _col_por_palabras(r, _ACTIVO_PALABRAS)
+        if not activo or not activo[1]:
+            continue
+        nivel = _col_por_palabras(r, _NIVEL_RIESGO_PALABRAS)
+        propietario = _col_por_palabras(r, _PROPIETARIO_PALABRAS)
+        if propietario and not nivel:
+            inventario.setdefault(r.documento, set()).add(_sin_acentos(activo[1].strip().lower()))
+        elif nivel:
+            filas_riesgo.append((r, activo[0], activo[1]))
+    out = []
+    for r, cab, val in filas_riesgo:
+        activos_doc = inventario.get(r.documento)
+        if not activos_doc or _sin_acentos(val.strip().lower()) in activos_doc:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.205"),
+            f"El riesgo se refiere al activo «{val.strip()}» ({cab}), que no figura en el "
+            "inventario de activos del documento.",
+            f"{cab}: {val}", "activo_no_inventario",
+        ))
+    return out
+
+
+_ACEPTADO_PALABRAS = {"aceptado"}
+_ACEPTACION_CONCEPTO = {"aceptacion", "residual"}
+
+
+def _rol_aceptacion_residual(clausulas: list[Clausula] | None) -> str | None:
+    """El rol que STD-SEC-001 exige para aceptar el riesgo residual (p. ej. "Dirección"), leído de
+
+    la propia tabla de parámetros del estándar — nunca fijo en el código: si el estándar cambia de
+    rol entre corpus, esta función lo sigue. El extractor deja estos apartados como texto con
+    líneas "Parámetro · Valor · Origen" (mismo separador "·" que usa para los `Parametro`
+    numéricos); el de aceptación del riesgo residual no es numérico y no llega como `Parametro`,
+    así que se lee aquí por vocabulario de la primera columna, no por posición de línea.
+    """
+    for c in clausulas or []:
+        if c.tipo != "estandar":
+            continue
+        for linea in c.texto.splitlines():
+            partes = [p.strip() for p in linea.split("·")]
+            if len(partes) < 2 or not partes[1]:
+                continue
+            if _ACEPTACION_CONCEPTO <= _tokens(partes[0]):
+                return partes[1]
+    return None
+
+
+def aceptacion_riesgo_residual_rol_incorrecto(
+    requisitos: list[Requisito], clausulas: list[Clausula] | None = None,
+) -> list[Hallazgo]:
+    """Fila de aceptación del riesgo residual ("Aceptado por") cuyo rol no es el que exige
+
+    STD-SEC-001 (leído de la propia tabla de parámetros del estándar, nunca fijo en el código:
+    ver `_rol_aceptacion_residual`). Sin ese rol en la extracción, no se compara nada. Si la fila
+    dice que el riesgo no se acepta (p. ej. "No se aceptan: requieren tratamiento adicional"), no
+    hay ningún rol que comparar: no es este defecto.
+    """
+    rol_exigido = _rol_aceptacion_residual(clausulas)
+    if not rol_exigido:
+        return []
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        aceptado = _col_por_palabras(r, _ACEPTADO_PALABRAS)
+        valor = _codigo_citado(aceptado[1]) if aceptado else None
+        if valor is None:
+            continue
+        compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.lower()))
+        if "acept" in compacto:
+            continue  # no es un rol, es la propia decisión de (no) aceptar: no hay con qué comparar
+        if _sin_acentos(rol_exigido.lower()) in _sin_acentos(valor.lower()):
+            continue  # el rol exigido aparece citado: cumple
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, "IS.I.OR.210",
+            f"El riesgo residual lo acepta «{valor}» ({aceptado[0]}), no «{rol_exigido}» como exige STD-SEC-001.",
+            f"{aceptado[0]}: {valor}", "aceptacion_residual",
+        ))
+    return out
+
+
+RE_FECHA_ANTERIOR = re.compile(
+    r"anterior\D{0,20}?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE,
+)
+
+
+def plazo_evaluacion_periodica(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Prosa que declara la fecha de la evaluación anterior (p. ej. "Fecha de la evaluación
+
+    anterior: 2023-06-02", en el §1 de una evaluación de riesgos): el plazo transcurrido hasta la
+    fecha de corte del propio documento (la evaluación actual) se calcula con código y se compara
+    con el `Parametro` de periodicidad de STD-SEC-001 que mejor encaje por vocabulario de la frase
+    (nunca por nombre de documento). Sin `Parametro` de tiempo que encaje, no se adivina.
+
+    El concepto de ESTA regla es siempre "revisión/evaluación de RIESGOS" (es el tema del propio
+    §1 de cualquier EVR-*, por definición): se prioriza un `Parametro` cuya clave tenga "riesgo" y
+    "evaluacion"/"revision" juntos sobre el de mejor solapamiento genérico de `_mejor_parametro`.
+    Caso real (EVR-PRV): "evaluación de riesgos de seguridad de la información de: Servicios
+    prestados por proveedores" comparte "evaluación" con `evaluacion_de_seguridad_del_proveedor`
+    (IS.I.OR.235, periodicidad de evaluación de PROVEEDORES, concepto distinto) y gana por
+    solapamiento de toda la frase; ni `_mejor_parametro_prosa` lo corrige, porque "evaluación" —la
+    única palabra que comparten AMBOS candidatos— ya basta para que el chequeo de proximidad local
+    se dé por satisfecho. "riesgo" sí distingue: solo lo tiene `revision_de_la_evaluacion_de_
+    riesgos`, el concepto correcto para la periodicidad de ESTA evaluación.
+    """
+    parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
+    if not parametros_tiempo:
+        return []
+    docs = {d.codigo: d for d in (documentos or [])}
+    out = []
+    for r in requisitos:
+        if r.canal != "prosa":
+            continue
+        m = RE_FECHA_ANTERIOR.search(r.texto)
+        if not m:
+            continue
+        anterior = _fecha(m.group(1))
+        doc = docs.get(r.documento)
+        actual = _fecha(doc.fecha) if doc else None
+        if anterior is None or actual is None or actual <= anterior:
+            continue
+        dias = (actual - anterior).days
+        parametro = None
+        if "riesgo" in _tokens(r.texto):
+            parametro = next(
+                (p for p in parametros_tiempo
+                 if "riesgo" in _tokens(p.clave) and _tokens(p.clave) & {"evaluacion", "revision"}),
+                None,
+            )
+        parametro = parametro or _mejor_parametro(r.texto, parametros_tiempo)
+        if parametro is None:
+            continue
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r),
+            f"Han transcurrido {dias} días desde la evaluación anterior ({m.group(1)}) hasta la "
+            f"fecha de esta evaluación ({doc.fecha}); supera el máximo de {parametro.valor} "
+            f"{parametro.unidad} de {parametro.fuente} («{parametro.texto}»).",
+            m.group(0), "plazo_evaluacion",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
     detección, cierre antes de apertura…): un registro incoherente que se detecta sin ningún
     `Parametro` de STD-SEC-001. Mismas palabras de cabecera que `plazo_registro` (nunca por nombre
     de documento); si la fila está abierta ('Pendiente', '—'…) no hay dos fechas que comparar y no
-    es esta regla la que debe mirarla.
+    es esta regla la que debe mirarla. Busca columnas que de verdad sean fecha (`_col_e_indice_
+    fecha`), no solo que compartan vocabulario: una columna categórica de por medio ("Notificación
+    externa": "No"/"No aplica") no debe hacer que se descarte la fila entera si la fecha real está
+    en la columna siguiente.
     """
     out = []
     for r in requisitos:
         if r.canal != "tabla" or not r.columnas:
             continue
         items = list(r.columnas.items())
-        inicio_col = _col_e_indice(items, _INICIO_PALABRAS)
+        inicio_col = _col_e_indice_fecha(items, _INICIO_PALABRAS)
         if inicio_col is None:
             continue
         idx_inicio, cab_inicio, val_inicio = inicio_col
-        fin_col = _col_e_indice(items, _FIN_PALABRAS, desde=idx_inicio + 1)
+        fin_col = _col_e_indice_fecha(items, _FIN_PALABRAS, desde=idx_inicio + 1)
         if fin_col is None:
             continue
         _, cab_fin, val_fin = fin_col
@@ -1916,34 +2515,43 @@ def recuento_resumen_vs_detalle(
 # corpus oculto) es comentar o borrar UNA línea de esta lista, siempre en el mismo sitio, sin
 # tener que distinguir entre reglas con distinta firma o gateadas por un `if parametros:` suelto.
 REGLAS_ACTIVAS = [
-    ("recomendacion", lambda req, par, doc: recomendacion(req)),
-    ("referencia_rota", lambda req, par, doc: referencia_rota(req)),
-    ("id_duplicado", lambda req, par, doc: id_duplicado(req)),
-    ("riesgo_mal_calculado", lambda req, par, doc: riesgo_mal_calculado(req)),
-    ("residual_mayor_que_inherente", lambda req, par, doc: residual_mayor_que_inherente(req)),
-    ("fecha_imposible", lambda req, par, doc: fecha_imposible(req)),
-    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req, doc)),
-    ("cruce_personal_cuentas", lambda req, par, doc: cruce_personal_cuentas(req, par)),
-    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
-    ("cruce_acceso_formacion", lambda req, par, doc: cruce_acceso_formacion(req, par, doc)),
-    ("cruce_version_lista_doc", lambda req, par, doc: cruce_version_lista_doc(req, doc)),
-    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc: plazo_evento_recurrente_por_sistema(req, par, doc)),
-    ("limite_vencido_con_estado_activo", lambda req, par, doc: limite_vencido_con_estado_activo(req, doc)),
-    ("cuenta_privilegiada_insegura", lambda req, par, doc: cuenta_privilegiada_insegura(req)),
-    ("revision_accesos_incoherente", lambda req, par, doc: revision_accesos_incoherente(req)),
-    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc: vulnerabilidad_cerrada_sin_verificar(req)),
-    ("prueba_restauracion_incoherente", lambda req, par, doc: prueba_restauracion_incoherente(req)),
-    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc: incidencia_copia_fuera_de_plazo(req, par)),
+    ("recomendacion", lambda req, par, doc, cla: recomendacion(req)),
+    ("referencia_rota", lambda req, par, doc, cla: referencia_rota(req)),
+    ("id_duplicado", lambda req, par, doc, cla: id_duplicado(req)),
+    ("riesgo_mal_calculado", lambda req, par, doc, cla: riesgo_mal_calculado(req)),
+    ("residual_mayor_que_inherente", lambda req, par, doc, cla: residual_mayor_que_inherente(req)),
+    ("fecha_imposible", lambda req, par, doc, cla: fecha_imposible(req)),
+    ("recuento_resumen_vs_detalle", lambda req, par, doc, cla: recuento_resumen_vs_detalle(req, doc)),
+    ("cruce_personal_cuentas", lambda req, par, doc, cla: cruce_personal_cuentas(req, par)),
+    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc, cla: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
+    ("cruce_acceso_formacion", lambda req, par, doc, cla: cruce_acceso_formacion(req, par, doc)),
+    ("cruce_version_lista_doc", lambda req, par, doc, cla: cruce_version_lista_doc(req, doc)),
+    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc, cla: plazo_evento_recurrente_por_sistema(req, par, doc)),
+    ("limite_vencido_con_estado_activo", lambda req, par, doc, cla: limite_vencido_con_estado_activo(req, doc)),
+    ("seguimiento_accion_incoherente", lambda req, par, doc, cla: seguimiento_accion_incoherente(req, doc, par)),
+    ("cuenta_privilegiada_insegura", lambda req, par, doc, cla: cuenta_privilegiada_insegura(req)),
+    ("revision_accesos_incoherente", lambda req, par, doc, cla: revision_accesos_incoherente(req)),
+    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc, cla: vulnerabilidad_cerrada_sin_verificar(req)),
+    ("prueba_restauracion_incoherente", lambda req, par, doc, cla: prueba_restauracion_incoherente(req)),
+    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc, cla: incidencia_copia_fuera_de_plazo(req, par)),
     # Sin pasarle `parametros`: solo corren los dos defectos categóricos (sin notificación /
     # notificación inexistente). El sub-chequeo de plazo queda desactivado, ver el docstring de
     # la función: no hay un parámetro exacto de IS.I.OR.230 con el que medirlo.
-    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
-    ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
-    ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
-    ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
+    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc, cla: notificacion_incidente_fuera_de_plazo(req)),
+    ("riesgo_alto_sin_tratamiento", lambda req, par, doc, cla: riesgo_alto_sin_tratamiento(req)),
+    ("plazo_evaluacion_periodica", lambda req, par, doc, cla: plazo_evaluacion_periodica(req, par, doc) if par else []),
+    ("tratamiento_riesgo_vencido_sin_iniciar", lambda req, par, doc, cla: tratamiento_riesgo_vencido_sin_iniciar(req, doc)),
+    ("activo_riesgo_no_en_inventario", lambda req, par, doc, cla: activo_riesgo_no_en_inventario(req)),
+    ("aceptacion_riesgo_residual_rol_incorrecto",
+     lambda req, par, doc, cla: aceptacion_riesgo_residual_rol_incorrecto(req, cla)),
+    ("valor_prosa_vs_estandar", lambda req, par, doc, cla: valor_prosa_vs_estandar(req, par, doc) if par else []),
+    ("plazo_registro", lambda req, par, doc, cla: plazo_registro(req, par, doc) if par else []),
+    ("version_protocolo_insegura", lambda req, par, doc, cla: version_protocolo_insegura(req, par, doc) if par else []),
+    ("responsabilidad_sin_definir", lambda req, par, doc, cla: responsabilidad_sin_definir(req)),
+    ("alcance_declarado_vs_tabla", lambda req, par, doc, cla: alcance_declarado_vs_tabla(req)),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
-    # ("proveedor_declaracion_incoherente", lambda req, par, doc: proveedor_declaracion_incoherente(req, doc, par)),
+    # ("proveedor_declaracion_incoherente", lambda req, par, doc, cla: proveedor_declaracion_incoherente(req, doc, par)),
 ]
 
 
@@ -1951,21 +2559,25 @@ def aplicar(
     requisitos: list[Requisito],
     parametros: list[Parametro] | None = None,
     documentos: list[Documento] | None = None,
+    clausulas: list[Clausula] | None = None,
 ) -> list[Hallazgo]:
-    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos)]
+    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos, clausulas)]
 
 
 def nodo(estado: dict) -> dict:
     """Las reglas corren igual en demo y en real: no llaman a ningún servicio. Toda la lógica vive
 
     en `aplicar()`; este nodo solo lee del estado y evita duplicados. `parametros`
-    (`list[Parametro]`) y `documentos_info` (`list[Documento]`) son opcionales — sin ellos solo
-    corren las reglas que no dependen de STD-SEC-001. Ojo: `estado["documentos"]` son rutas de PDF
-    (`list[str]`), no `Documento`; el campo con los `Documento` es `documentos_info`.
+    (`list[Parametro]`), `documentos_info` (`list[Documento]`) y `clausulas` (`list[Clausula]`,
+    normativa + apartados de STD-SEC-001, los mismos que usan el auditor y la trazabilidad) son
+    opcionales — sin ellos solo corren las reglas que no dependen de STD-SEC-001. Ojo:
+    `estado["documentos"]` son rutas de PDF (`list[str]`), no `Documento`; el campo con los
+    `Documento` es `documentos_info`.
     """
     ya = {(h.documento, h.ubicacion) for h in estado["hallazgos"] if h.veredicto == "No cumple"}
     nuevos = [
-        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"))
+        h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"),
+                           estado.get("clausulas"))
         if (h.documento, h.ubicacion) not in ya
     ]
     return {"hallazgos": estado["hallazgos"] + nuevos, "reglas_hechas": True}

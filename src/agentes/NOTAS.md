@@ -77,6 +77,29 @@
   (el que tiene la mayoría de sus IDs): ID inexistente, método «N/A» o método de catálogo distinto del «Verif.»; informe
   que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
   requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
+- **Cruces 2 (issue-10)**: fila con «Clasificación» protegida (Confidencial, Restringido…) y un control negado en seco
+  («No», «Ninguno»; no «No requerido») que exige una frase de obligación del propio documento o la tabla de clasificación
+  del estándar vigente (cabecera genérica «Cifrado»: solo si se exige en reposo y en tránsito) → No cumple; matriz con
+  «Resultado» Conforme y «Evidencia» vacía/«—» → No verificable; «Fecha» anterior a «El plan … se aprobó el …» del propio
+  informe → Inconsistencia. Sin núcleo 0,921 → 0,941 (+6, P 1,000); aciertos de código 115 → 121, 0 FP; +18 filas en
+  documentos sin clave (5 revisadas a mano: correctas).
+
+- **Robustez ante escaneados degradados (issue-9, 26/11)**. Se mide con `python -m src.agentes.diagnostico_extraccion
+  --niveles`: 14 documentos de la clave sin núcleo rasterizados y degradados, con el OCR real en caché.
+  | Nivel | Coincidencia con texto | Ubicaciones de la clave | Hallazgos de los módulos | Códigos mal leídos |
+  | --- | ---: | ---: | ---: | --- |
+  | limpio | 95,1 → 95,2 % | 170 → 170/171 | 22 → **25/25** | — |
+  | n1 (giro 1°) | 87,8 → 89,7 % | 168 → 170/171 | 19 → **25/25** | — |
+  | n2 (150 ppp, 2°, ruido) | 65,9 → 84,3 % | 154 → **171/171** | 16 → **25/25** | — |
+  | n3 (+ JPEG 35, sello) | 56,3 → 71,3 % | 139 → 158/171 | 2 → 19/25 | 1 → 0 |
+  | n4 (100 ppp, 3°, JPEG 25) | 19,0 → 20,5 % | 57 → 99/171 | 0 → 0/25 | 3 → 0 |
+  Arreglos: sin el espacio que el OCR mete antes de la puntuación («Verif .:» rompía la matriz); código de la portada
+  arbitrado con el del nombre del archivo y con LISTA-DOC (distancia de edición 1–2, sin empate, sin quitárselo a otro
+  documento); coordenadas enderezadas con `pages[].angle` antes de calcular cajas (la de una tabla girada se comía el
+  pie «Tabla N.»; no hizo falta enderezar la imagen); cifras con O/l/I, «Sí» deformado (S1, 5í, Sl, Sú) y columnas de
+  IDs sin mayoría canónica («P. 01», «P 02»…). F1 sin núcleo con main + proveedores + cruces: 0,914 → 0,914.
+  Lo que queda en n3: dos «Tabla 5 (§4) ↔ ID» (valor) y cuatro de SUP-SEC-HAL (continuación de la Tabla 5 en otra
+  página que sale como «§6»). n4 (100 ppp) es ilegible para el OCR: no compensa.
 
 ## Coste de Azure del extractor por ejecución (26/11, 75 PDF en frío, sin caché)
 - **Document Intelligence ('prebuilt-layout')**: 13 llamadas, una por escaneado: 8 SUP-SEC (4 páginas cada uno),
@@ -160,6 +183,28 @@
   dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
   Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
   R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
+- Concurrencia y reintentos (rama issue-concurrencia): `AUDITOR_CONCURRENCIA` llamadas a la vez (por defecto 8),
+  hasta 5 reintentos ante 429 y errores transitorios (Retry-After o espera exponencial), 120 s como máximo por llamada
+  y 2 reintentos como mucho si se agota (el SDK esperaba hasta 600 s). Un fallo definitivo deja lo de esa llamada en
+  Requiere revisión y se sigue. `consumo` cuenta `n429` y `reintentos`; el `usage` de cada llamada va a
+  `datos/costes/auditor.jsonl`. Medido en frío con 10 documentos variados (53 llamadas): 4 → 118 s, 8 → 71 s,
+  12 → 57 s; 0 × 429 y 0 errores en las tres. Extrapolado a los 75 PDF (304 llamadas): 11,3 / 6,8 / 5,5 min y
+  unos 1,3–1,6 $. Los hallazgos varían 5–6 de ~31 entre pasadas por el propio LLM (sin temperatura), no por la
+  concurrencia. C2L/MPS/MDR con concurrencia 8: F1 combinado 0,835, igual que en issue-23, con caché y en frío.
+
+- Cobertura por alcance y precisión frente al STD (rama issue-cobertura-politicas):
+  1. Cobertura: el mensaje lleva el alcance declarado (apartados de objeto o alcance; si no, el título) y el prompt
+     solo exige lo que cae dentro y una fase entera del propio tema (no obligaciones accesorias del punto). A una
+     especificación no se le piden obligaciones de toda la organización ante la autoridad u otras organizaciones.
+  2. No cumple igual o más estricto que el parámetro del STD que cita → fuera (`_igual_o_mas_estricto`): la cita
+     lleva cifra, cae en un solo aspecto del parámetro (los separa «;») y todas las cifras del requisito de esa
+     dimensión cumplen max/min. Sin el «un solo aspecto» se perdía un defecto real de «formación previa al acceso».
+  3. Prompt: probar «tras cada cambio, antes de la puesta en servicio» = probar antes de implantar.
+  4. Si la cita literal no está en el requisito nombrado y sí en exactamente otro del lote, el defecto pasa a ese.
+  Medición (PYTHONHASHSEED=0, `evaluacion.medir`): sin núcleo F1 0,925 → 0,928, P 1,000 → 1,000, R 0,860 → 0,865
+  (+ICD §14); con núcleo P 0,994 → 1,000 (fuera GCS Capítulo 5). En frío ×2 sobre 19 documentos afectados: main
+  P 0,971 · F1 0,449/0,459, rama P 1,000 · F1 0,463/0,473. Cobertura en políticas, manual y anexo: 7 → 3 (quedan
+  POL-SEC-002/004 y ANX-SEC-SUP según la pasada); las Cobertura de la clave siguen todas.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
@@ -176,3 +221,27 @@ Propuesta: **comparar con los documentos hermanos de la misma familia**.
 - Cláusula: la que declara el requisito de la plantilla.
 Generaliza al corpus oculto (misma estructura, 10 SRS) y no añade llamadas, porque los candidatos van en la llamada de
 cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de 1 de 3 a 3 de 3.
+
+## Salud de la extracción (issue-12, puesto 1)
+`salud.evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]` da `{archivo, codigo, estado, motivos}` por PDF, en orden. No relee los PDF: usa los argumentos del grafo y, si falta alguno, `extractor.extraccion_en_cache()` (memoria o disco; nunca extrae) y `cache/ocr`. Nunca lanza. Tarda 0,13 s en los 75 PDF dentro del proceso y 0,56 s en un proceso nuevo con la caché. Para ver la tabla: `python -m src.agentes.salud datos/corpus`. Umbrales en `docs/decisiones.md`.
+
+## Probado y descartado: contradicciones con embeddings (puesto 2)
+Rama `issue-contradicciones-embeddings` (0a76874, sin MR). En documentos con al menos `MIN_REQ_CONTRADICCIONES_EMB`
+(40) requisitos de prosa, cada requisito permisivo («podrá», «sin…», «no será necesario») se empareja con sus 2
+vecinos más cercanos por embedding (text-embedding-3-large) en otros apartados, como mucho 15 pares, en una llamada
+más de contradicciones. La selección cubre los 6 pares de la clave (la pareja sale 1.ª o 2.ª entre los vecinos).
+- En frío, sin núcleo y con semilla 0: F1 0,948 = 0,948, P 1,000, auditor 26 aciertos en las dos, reglas sin cambios,
+  0 falsos positivos nuevos. Coste: +10 llamadas de embeddings y ~10 de chat en el corpus.
+- MDR-018 ↔ 091 llega al LLM en la llamada nueva, pero no lo marca: lee «reutilizar al retirar» y «eliminar al final
+  de la vida útil» como momentos distintos, también con una regla general sobre omitir un control.
+- Única detección nueva: TLM-021 ↔ 061 (MFA frente a usuario y contraseña en mantenimiento urgente), fuera de la
+  clave; convence. No suma en la clave: no entra en main.
+- Antes, con TF-IDF de palabras: el par quedaba en la posición 281 de 3 907 (solo comparten «soportes»).
+
+## Salvaguardas del crítico (puesto 5, issue-63)
+Antes del CSV, en este orden: OCR dudoso (`confianza_ocr` < 0,65 → todo el documento a Requiere revisión), ráfaga
+(`RAFAGA_FRACCION` 0,5 de una tabla de `RAFAGA_MIN_FILAS` 10, por regla) e ID no encontrado con un escaneado de
+`confianza_ocr` < `UMBRAL_OCR_ID` 0,85 (`REGLAS_ID_NO_ENCONTRADO`). La regla sale de la primera línea de la traza
+(«regla plazo», «cruces: matriz», «proveedores: formacion»), no del ID. Medido con los degradados del puesto 1 en
+`docs/decisiones.md`. Lo que queda en n3 (61 FP: REG-VUL 27, SUP-SEC-HAL 7, REG-ACC 7, REG-FOR 6…) es de extracción
+y reglas: tablas que pierden su «Tabla N», nombres leídos como filas, fechas con punto.
