@@ -27,6 +27,31 @@ def test_cada_patron_dispara_solo():
         assert reglas.recomendacion([prosa("7.2", texto)]), texto
 
 
+def test_cuando_lo_permita_solo_si_habla_de_recursos():
+    for texto in ("El acceso se concede solo si el propietario lo permite.",
+                  "Se instala cuando el fabricante lo permite.",
+                  "El cambio se aplica únicamente si los recursos lo permiten.",
+                  "La copia se repite siempre que el tiempo lo permita."):
+        assert reglas.recomendacion([prosa("7.2", texto)]) == [], texto
+    for texto in ("Se revisa si el presupuesto lo permite.", "Se forma al equipo cuando el personal lo permita."):
+        assert reglas.recomendacion([prosa("7.2", texto)]), texto
+
+
+def test_clausula_de_lo_optativo_por_tema_si_no_declara():
+    from src.esquemas import Documento
+    docs = [Documento(codigo=DOC, titulo="Procedimiento de gestión de cambios")]
+    assert reglas.recomendacion([prosa("7.4", OPCIONAL)], [], docs)[0].clausula == "IS.I.OR.255"
+    # La frase manda sobre el título del documento; sin ningún tema, .210.
+    texto = "La formación de refuerzo es opcional."
+    assert reglas.recomendacion([prosa("7.4", texto)], [], docs)[0].clausula == "IS.I.OR.240"
+    assert reglas.recomendacion([prosa("7.4", OPCIONAL)], [], [Documento(codigo=DOC, titulo="Procedimiento")])[0].clausula == "IS.I.OR.210"
+
+
+def test_la_recomendacion_no_cambia_de_clausula():
+    r = prosa("6.5", "XX-SEC-030 — El sistema debería cifrar los registros de auditoría.", "XX-SEC-030")
+    assert reglas.recomendacion([r])[0].clausula == "IS.I.OR.210"  # `_punto` sin declarada: .210 como antes
+
+
 def test_misma_logica_de_clausula_que_la_recomendacion():
     r = prosa("6.5", "XX-SEC-031 — El sistema registrará, cuando sea posible, los accesos.", "XX-SEC-031")
     r.clausula_declarada = "IS.I.OR.245"
