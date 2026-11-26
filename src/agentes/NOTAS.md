@@ -72,6 +72,12 @@
   `Parametro` de formación. Medido sobre la salida de main + el módulo: 18/18 en HAL y AER, 0 FP, F1 sin núcleo 0,679 →
   0,762. En las 6 declaraciones sin clave, 7–10 filas por documento (HAL 10, AER 8). Lo engancha el puesto 5.
 
+- **Cruces (issue-8)**: `src/agentes/cruces.py`, misma interfaz. Fila con «Requisito» + «Valor/Plazo…» cuyos números no
+  están en el requisito citado → «Tabla N (§x) ↔ ID»; matriz con «Requisito» + «Método» frente al documento verificado
+  (el que tiene la mayoría de sus IDs): ID inexistente, método «N/A» o método de catálogo distinto del «Verif.»; informe
+  que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
+  requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
+
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
 - 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**; con el OCR en caché y sin caché de extracción, 53 s
   (26/11; una pasada de 429 s el mismo día fue la máquina, no el código: medido documento a documento). Con caché caliente: ~4 s. Diagnóstico: ~18 s.
