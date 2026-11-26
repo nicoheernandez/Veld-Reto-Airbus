@@ -133,26 +133,93 @@ def test_la_pagina_ensena_el_semaforo_de_salud():
     assert 'fetch("api/ayuda"' in html  # la página llama a la ayuda cuando api/estado dice asistente: true
 
 
-def test_llamar_llm_pide_salida_estructurada_y_solo_con_la_prueba(monkeypatch):
-    from types import SimpleNamespace
+class ClienteFalso:
+    """Imita `AzureOpenAI`: lanza los errores de `errores` en orden y después responde `parsed` con su `usage`."""
 
+    def __init__(self, parsed, errores=()):
+        from types import SimpleNamespace
+
+        self.parsed, self.errores, self.llamadas, self.vistos, self.opciones = parsed, list(errores), 0, {}, None
+        self.chat = SimpleNamespace(completions=self)
+        self._ns = SimpleNamespace
+
+    def with_options(self, **kw):
+        self.opciones = kw
+        return self
+
+    def parse(self, **kw):
+        ns = self._ns
+        self.llamadas += 1
+        self.vistos = kw
+        if self.errores:
+            raise self.errores.pop(0)
+        uso = ns(prompt_tokens=900, completion_tokens=60, prompt_tokens_details=ns(cached_tokens=0),
+                 completion_tokens_details=ns(reasoning_tokens=10))
+        return ns(choices=[ns(message=ns(parsed=self.parsed, refusal=None))], usage=uso)
+
+
+@pytest.fixture
+def azure(monkeypatch, tmp_path):
+    """Instala un `ClienteFalso` en src.config; los costes van a tmp_path y las esperas no esperan."""
     from src import config
+    from src.agentes import auditor
     from web import ayuda
 
-    vistos = {}
-
-    class Completions:
-        def parse(self, **kw):
-            vistos.update(kw)
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=RespuestaExplicar(texto="ok")))])
-
-    cliente = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
-    cliente.with_options = lambda **kw: cliente
-    monkeypatch.setattr(config, "cliente_llm", lambda: cliente)
+    monkeypatch.setattr(ayuda, "RUTA_COSTES", tmp_path / "costes" / "ayuda.jsonl")
+    monkeypatch.setattr(auditor, "RUTA_COSTES", tmp_path / "costes" / "auditor.jsonl")
+    monkeypatch.setattr(auditor.time, "sleep", lambda s: None)
     monkeypatch.setattr(config, "despliegue", lambda tipo: "chat-dep")
+
+    def instalar(parsed, errores=()):
+        falso = ClienteFalso(parsed, errores)
+        monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+        return falso
+
+    return instalar
+
+
+def test_llamar_llm_pide_salida_estructurada_y_solo_con_la_prueba(azure):
+    from web import ayuda
+
+    falso = azure(RespuestaExplicar(texto="ok"))
     r = ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    vistos = falso.vistos
     assert r.texto == "ok" and vistos["model"] == "chat-dep" and vistos["response_format"] is RespuestaExplicar
-    assert "temperature" not in vistos and "Otro texto" not in json.dumps(vistos["messages"], ensure_ascii=False)
+    assert "temperature" not in vistos and "reasoning_effort" not in vistos
+    assert "Otro texto" not in json.dumps(vistos["messages"], ensure_ascii=False)
+    assert falso.opciones == {"max_retries": 0, "timeout": ayuda.ESPERA}  # reintentos y tiempo: los del auditor
+
+
+def test_el_coste_se_anota_por_llamada_real_y_no_desde_la_memoria(azure):
+    from web import ayuda
+
+    azure(RespuestaExplicar(texto="Se guardan 2 años y la norma pide 5."))
+    a = Asistente()
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})  # misma pregunta: de la memoria, sin pagar
+    [linea] = [json.loads(x) for x in ayuda.RUTA_COSTES.read_text(encoding="utf-8").splitlines()]
+    assert linea["esquema"] == "RespuestaExplicar" and linea["modelo"] == "chat-dep"
+    assert (linea["prompt_tokens"], linea["completion_tokens"]) == (900, 60)
+    from src.agentes import auditor
+    assert not auditor.RUTA_COSTES.exists()  # la ayuda no se mezcla con el coste de la auditoría
+
+
+def test_un_reintento_si_azure_se_cuelga_y_despues_503(azure):
+    import httpx
+    import openai
+
+    from web import ayuda
+
+    def colgada():
+        return openai.APITimeoutError(request=httpx.Request("POST", "https://recurso-secreto.openai.azure.com"))
+
+    falso = azure(RespuestaExplicar(texto="ok"), [colgada()])
+    assert ayuda.llamar_llm("explicar", prueba(H1, INFORME)).texto == "ok" and falso.llamadas == 2
+    falso = azure(RespuestaExplicar(texto="ok"), [colgada() for _ in range(5)])
+    with pytest.raises(AyudaNoDisponible) as e:
+        ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.llamadas == 1 + ayuda.REINTENTOS
+    assert "APITimeoutError" in str(e.value) and "recurso-secreto" not in str(e.value)
 
 
 # ---------------------------------------------------------------- Contrato: ejemplos y claves

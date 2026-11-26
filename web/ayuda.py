@@ -17,11 +17,17 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from src.agentes import auditor
+from src.config import DATOS
 from src.esquemas import Hallazgo, InformeAuditoria
 from src.informe import donde, indexar
 
 Modo = Literal["explicar", "corregir"]
-ESPERA = 60  # segundos como mucho por respuesta
+# La llamada es la del auditor (`auditor.llamar_llm`: Retry-After, tiempo máximo, opciones rechazadas, coste), con
+# valores de página web: alguien espera delante, así que menos tiempo y un solo reintento.
+ESPERA = 60  # segundos como mucho por intento
+REINTENTOS = 1  # ante 429, 5xx o red; con tiempo agotado, también 1
+RUTA_COSTES = DATOS / "costes" / "ayuda.jsonl"  # una línea por llamada real (no se sube: datos/)
 MAX_TEXTO = 2500  # caracteres del requisito que se pasan como mucho
 
 POR_QUE = {
@@ -96,27 +102,21 @@ def sin_fuente(texto: str, p: dict) -> list[str]:
 
 
 def llamar_llm(modo: Modo, p: dict) -> BaseModel:
-    """Una llamada a Azure OpenAI con salida estructurada. Sin temperature: hay despliegues que solo admiten la de serie."""
-    from src.config import cliente_llm, despliegue
-
+    """Una llamada a Azure OpenAI con salida estructurada, con el mecanismo del auditor. Sin temperature ni esfuerzo de
+    razonamiento: hay despliegues que solo admiten los de serie. Cualquier fallo → `AyudaNoDisponible`, cuyo mensaje
+    lleva solo el nombre del error (nunca su texto: puede traer la URL del recurso)."""
+    mensajes = [{"role": "system", "content": SISTEMA},
+                {"role": "user", "content": PIDE[modo] + "\n\nPrueba del aviso (JSON):\n" + json.dumps(p, ensure_ascii=False)}]
     try:
-        cliente = cliente_llm()
-        if hasattr(cliente, "with_options"):
-            cliente = cliente.with_options(timeout=ESPERA, max_retries=1)
-        r = cliente.chat.completions.parse(
-            model=despliegue("chat"), response_format=ESQUEMA[modo],
-            messages=[{"role": "system", "content": SISTEMA},
-                      {"role": "user", "content": PIDE[modo] + "\n\nPrueba del aviso (JSON):\n" + json.dumps(p, ensure_ascii=False)}])
-        respuesta = r.choices[0].message.parsed
-        if respuesta is None:
-            raise AyudaNoDisponible("El asistente no ha devuelto una respuesta válida. Prueba otra vez.")
+        respuesta, _ = auditor.llamar_llm(mensajes, ESQUEMA[modo], ruta_costes=RUTA_COSTES, max_reintentos=REINTENTOS,
+                                          max_reintentos_tiempo=REINTENTOS, tiempo_max=ESPERA, opciones={})
         return ESQUEMA[modo].model_validate(respuesta.model_dump())
-    except AyudaNoDisponible:
-        raise
     except ValidationError as e:
         raise AyudaNoDisponible("El asistente ha devuelto una respuesta que no cumple el formato. Prueba otra vez.") from e
     except Exception as e:  # noqa: BLE001 - cualquier fallo de red o de Azure: la revisión sigue sin asistente
-        raise AyudaNoDisponible(f"El asistente no ha podido responder ahora ({type(e).__name__}). La revisión sigue funcionando.") from e
+        causa = e.__cause__ if isinstance(e, auditor.FalloTransitorio) and e.__cause__ else e
+        raise AyudaNoDisponible(f"El asistente no ha podido responder ahora ({type(causa).__name__}). "
+                                "La revisión sigue funcionando.") from e
 
 
 def componer(modo: Modo, r: BaseModel, p: dict) -> dict:
