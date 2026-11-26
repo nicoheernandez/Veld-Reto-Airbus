@@ -15,7 +15,9 @@ flowchart LR
     PDF[("PDF")] --> EX["Extractor<br/>prosa, tablas, figuras"]
     NORMA[("Part-IS y<br/>STD-SEC-001")] --> TR
     NORMA --> AU
-    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
+    EX --> SA["Salud<br/>semáforo por documento"]
+    SA -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
+    SA -.->|"verde, ámbar, rojo"| JSON
     AU --> FI["Figuras<br/>visión"]
     FI --> RE["Reglas<br/>código"]
     RE --> TR["Trazabilidad<br/>verifica las citas"]
@@ -35,6 +37,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Pieza | Qué hace | Dónde | Estado |
 | --- | --- | --- | --- |
 | Extractor | PDF → `Requisito` con ubicación exacta (prosa, filas de tabla, pies de figura), `Parametro` de STD-SEC-001 y cabeceras. Caché por hash | `src/agentes/extractor.py` | Hecho, con OCR de escaneados |
+| Salud del documento | Semáforo verde, ámbar o rojo por PDF, con los motivos y sus cifras: rojo si no se puede leer, no tiene código en la portada o no da requisitos; ámbar si da menos de 3, tiene páginas sin texto, el OCR tiene confianza baja o caracteres basura, o el extractor avisó de algo. Sin LLM y sin releer el PDF; no cambia qué se audita ni da filas en el CSV: sale en `informe.json`, el HTML y el panel (pestaña Documentos, filtro y aviso en el detalle) | `src/agentes/salud.py`, nodo `salud` en `src/grafo.py` | Hecho (!35, !36) |
 | Auditor | Contrasta cada requisito con la norma: LLM con los 13 puntos IS.I.OR.200-260 y STD-SEC-001 por apartados en el prompt; citas verificadas en código | `src/agentes/auditor.py` | Hecho |
 | Reglas | Recomendaciones, referencias rotas, duplicados, P × I, plazos, valores frente al estándar, cruce de personal y cuentas | `src/agentes/reglas.py` | Hecho; faltan cruces entre otros registros |
 | Proveedores | Declaraciones de proveedores (cuestionario): respuestas que no son un «Sí», subcontratas sin autorizar, certificados caducados, formación vencida. Va en la etapa de reglas, detrás de ellas, sin repetir documento y ubicación; si falla, siguen las reglas | `src/agentes/proveedores.py` | Hecho (!19) |
@@ -43,7 +46,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Trazabilidad | Comprueba en código cada cita y la cobertura de cláusulas | `src/agentes/trazabilidad.py` | Hecho |
 | Crítico | Pide reevaluar lo dudoso y filtra antes del CSV | `src/agentes/critico.py` | Bucle hecho; la consistencia con LLM, pendiente |
 | Informe | CSV oficial (una fila por defecto), JSON y HTML | `src/informe/` | Hecho |
-| Panel | Filtros, evidencia resaltada, revisión firmada, regenerar el CSV | `app.py` | Hecho |
+| Panel | Filtros, evidencia resaltada, revisión firmada, regenerar el CSV, semáforo de salud por documento | `app.py` | Hecho |
 | Evaluación | Puntuador oficial y lista de fallos | `evaluacion/evaluar.py` | Hecho |
 
 ## Puesta en marcha
@@ -124,7 +127,7 @@ PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
 # PowerShell: $env:PYTHONHASHSEED = "0"; python -m src.grafo <carpeta del corpus> --tiempo-max 38
 ```
 
-Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 11 min en los 75 PDF. `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
+Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 6 min en frío en los 75 PDF (8f50f76; en el peor caso medido del auditor, unos 17 min). `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
 
 ## Resultados (75 PDF, puntuador oficial)
 
@@ -135,18 +138,21 @@ Medidas con `python -m evaluacion.medir` sobre `main`, **en frío** (caché vac�
 | 25/11 23:21 | 1638833 (= 0da0181 + evaluación) | Extractor y reglas; sin auditor, OCR ni visión | 0,386 | 0,827 | 0,251 | 43/171 | 93 % | 231 s |
 | 26/11 08:59 | 88a9ced | Grafo completo: auditor, OCR y visión de figuras | 0,682 | 0,948 | 0,532 | 91/171 | 97 % | 404 s |
 | 26/11 11:25 | 0861b20 | Reglas de registros, cobertura y proveedores (!19, !22) | 0,884 | 0,986 | 0,801 | 137/171 | 98 % | 622 s |
-| 26/11 12:01 | **0941670** | Trazabilidad del auditor (!21) y cruces (!20, !23) | **0,925** | **1,000** | **0,860** | **147/171** | **98 %** | **650 s** |
+| 26/11 12:01 | 0941670 | Trazabilidad del auditor (!21) y cruces (!20, !23) | 0,925 | 1,000 | 0,860 | 147/171 | 98 % | 650 s |
+| 26/11 13:48 | **8f50f76** | Cruces 2 (!29), cobertura por alcance (!27), concurrencia del auditor (!24), robustez del OCR (!26) y salud por documento (!35, !36) | **0,944** | **1,000** | **0,895** | **153/171** | **99 %** | **357 s** |
 
-- Con núcleo (213 defectos), 0941670 da F1 0,874 · P 0,994 · R 0,779 · cláusula 97 % · 166/213.
-- 0941670 tarda 650 s: extractor 92 s, auditor 475 s, figuras 71 s, reglas 9 s y el resto, 1 s.
+- Con núcleo (213 defectos), 8f50f76 da F1 0,894 · P 1,000 · R 0,808 · cláusula 98 % · 172/213.
+- 8f50f76 tarda 357 s: extractor 101 s, salud 0,2 s, auditor 167 s, figuras 65 s, reglas 12 s y el resto, 1 s. El auditor bajó de 475 s a 167 s con la concurrencia (!24).
+- Por origen, 8f50f76 acierta 90 con reglas, 18 con proveedores, 13 con cruces, 26 con el auditor y 6 con visión; 481 filas en el CSV.
 - La de 0861b20 se midió con `src.grafo` directamente, sin fijar `PYTHONHASHSEED`; las demás, con semilla 0.
 - La lista completa, con los aciertos por canal y por familia, está en `evaluacion/NOTAS.md`.
 
 ## Límites conocidos
 
-- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan los hallazgos fuera de ella: en 0941670, 300 en 49 documentos, 6,12 por documento frente a 9,28 en los de la clave, la misma proporción que antes de los cruces.
+- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan las filas fuera de ella: en 8f50f76, 309 en 49 documentos, 6,31 por documento frente a 10,93 en los de la clave (en 0941670, 6,12 frente a 9,28).
 - **El auditor no es determinista.** Con el mismo código, sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 min a 17 min en el peor caso medido.
-- **Quedan 24 defectos sin detectar sin núcleo**, y todos tienen su requisito extraído: 20 son de tablas o cruces donde una regla no dispara, 3 son del auditor (contradicciones entre requisitos y cobertura) y 1 es de visión.
+- **Quedan 18 defectos sin detectar sin núcleo** en 8f50f76. En 0941670 eran 24, y todos tenían su requisito extraído: 20 de tablas o cruces donde una regla no disparaba (los cruces 2 recuperaron 6), 3 del auditor y 1 de visión.
+- **Un escaneado muy degradado da filas falsas.** Con un sintético de REG-ACC-2026 a 100 ppp, girado, con ruido y sello (OCR con confianza media del 56 %), salen 37 filas y ninguna coincide con las 18 del PDF limpio: fechas y nombres mal leídos. El semáforo lo marca en ámbar para que se revise; no las quita del CSV.
 - El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco se conserva para la siguiente ejecución).
 
 ## Cómo trabajamos
