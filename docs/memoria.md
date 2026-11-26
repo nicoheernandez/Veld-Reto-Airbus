@@ -52,7 +52,29 @@ caché de `0941670`, 148 aciertos): reglas 90 · declaraciones de proveedores 18
 verificación 4/7 · interfaces 2/5 · auditorías 1/7. Lo que no funciona todavía: las auditorías y actas escaneadas (el
 OCR las lee, pero casi no hay reglas para ellas), las interfaces y la verificación, y los registros de tipos que solo
 aparecen fuera de la clave (ver «Generalización» en §7).
-[PENDIENTE: estado del crítico y de la revisión humana (puesto 5).]
+
+**Estado en el ensayo de entrega** (jueves 17:39, main `11376f2` con el código congelado, 75 PDF en frío desde la
+línea de comandos con `--tiempo-max 38`, como en la entrega; sin núcleo): F1 0,994 · P 0,994 · R 0,994 · 170/171 ·
+400 s. **Esta cifra va siempre con su advertencia:** a las 15:28 (`143c662`), 51 de los aciertos salían de reglas que
+solo disparan en documentos con clave (sobre todo cruces entre registros ACC, FOR, PER, VUL y CAM). En el ensayo la
+densidad fuera de la clave es la misma, así que no es la cifra esperable en el corpus oculto (ver «Generalización» en
+§7).
+
+**Crítico.** Fusiona duplicados (un defecto, una fila), descarta lo que no tiene evidencia verificada y devuelve al
+auditor los hallazgos dudosos (ver §3.10). Además tiene tres salvaguardas que mandan hallazgos a «Requiere revisión»
+(fuera del CSV, recuperables en el panel). Todas se deciden con números, nunca leyendo el texto de los motivos:
+- **OCR dudoso:** documento escaneado con confianza media del OCR < 0,65.
+- **Ráfaga:** una misma regla marca ≥ 50 % de las filas de una tabla de ≥ 10 filas. Suele ser una columna mal leída,
+  no 30 defectos.
+- **ID mal leído:** referencia rota o cruce de versión cuyo documento (propio o citado) es un escaneado con OCR < 0,85.
+
+En los 75 PDF limpios no cambian ni una fila del CSV. Con los escaneados degradados del puesto 1, los falsos positivos
+bajan de 79 a 1 (nivel 1), de 83 a 3 (nivel 2), de 65 a 61 (nivel 3) y de 26 a 5 (nivel 4), a cambio de 1–5 aciertos
+por nivel (`docs/decisiones.md`, issue-63).
+
+**Revisión humana.** La ejecución desatendida va en modo lote: exporta como «pendiente» y no aprueba en nombre de
+nadie. La revisión se hace después en el panel (aprobar, rechazar o corregir, con quién y cuándo) y queda en
+`salidas/revision.json`, de donde se puede regenerar el CSV con solo lo aprobado (ver §9).
 
 ## 3. Decisiones de diseño y su justificación
 
@@ -108,7 +130,11 @@ de forma lineal son los cruces entre documentos y LISTA-DOC, que crecen con el c
 **3.9. Medir antes de decidir.** Cada cambio en agentes, prompts o reglas se mide con el puntuador oficial
 en `--sin-nucleo`; si baja el F1, no entra (ver §6).
 
-[PENDIENTE: umbral de confianza y número de rondas de reflexión del crítico, con el dato que los justifica.]
+**3.10. Reflexión acotada.** Un hallazgo del auditor con confianza < 0,6 vuelve a evaluarse, como mucho 2 rondas
+(`UMBRAL_CONFIANZA` y `MAX_RONDAS` en `src/agentes/critico.py`); si sigue dudoso, queda en «Requiere revisión». Para
+Trazabilidad incorrecta el umbral sube a 0,8, porque corregir la cláusula que declara el propio documento exige más
+seguridad. En los 56 documentos sin clave, los casos dudosos salían con 0,65 y los claros con 0,95
+(`docs/decisiones.md`, 26/11). El tope de 2 rondas es para acotar coste y tiempo: no lo hemos medido frente a 1 o 3.
 
 ## 4. Plan de trabajo
 
@@ -116,8 +142,8 @@ en `--sin-nucleo`; si baja el F1, no entra (ver §6).
 | --- | --- | --- | --- |
 | A · Esqueleto | Mié 25/11 18:30–23:00 | Los 75 PDF de texto → CSV válido medido con el puntuador oficial | Cumplido: 23:21, `0da0181`, solo reglas, F1 0,386 sin núcleo, 231 s en frío |
 | B · Alcance completo | Jue 26/11 09:00–13:30 | Escaneados, figuras, cruces, versiones, crítico, revisión humana, panel, informe | Cumplido: 12:57, `d586646`, F1 0,925 (P 1,000), 430 s en frío; CSV de prueba a las 13:00 |
-| Diferenciales | Jue 14:15–18:15 | Solo los que suben el F1 sin núcleo, medidos uno a uno | [PENDIENTE] |
-| Corpus oculto | Jue 18:30–19:15 | Ejecución desatendida (límite 45 min) y entrega | [PENDIENTE] |
+| Diferenciales | Jue 14:15–18:15 | Solo los que suben el F1 sin núcleo, medidos uno a uno | 15:28, `143c662`, F1 0,988 (con advertencia de sobreajuste), 347 s en frío; después, salvaguardas del crítico (issue-63) y columnas fundidas por el OCR (issue-64). Código cerrado salvo el ensayo y congelado a las 18:15. Ensayo de entrega a las 17:39 sobre `11376f2`: F1 0,994 sin núcleo, 400 s en frío (6,7 min de los 45) |
+| Corpus oculto | Jue 18:30–19:15 | Ejecución desatendida (límite 45 min) y entrega | [PENDIENTE: tiempo de la ejecución y entrega] |
 | Pitch | Vie 27/11 | Vídeo de la demo | [PENDIENTE] |
 
 ## 5. Equipo
@@ -167,7 +193,26 @@ Puntuador oficial sobre los 75 PDF. Detalle de cada medida (aciertos, tiempo por
 | + Declaraciones de proveedores (CSV de prueba de las 13:00) | 26/11 11:25 · `0861b20` | 0,884 | 0,986 | 0,801 | 98 % | 0,832 | 622 s en frío |
 | + Cruces tabla ↔ requisito y verificación ↔ especificación | 26/11 12:01 · `0941670` | 0,925 | 1,000 | 0,860 | 98 % | 0,874 | 658 s en frío |
 | + Robustez del OCR y auditor en paralelo (8 llamadas a la vez) | 26/11 12:57 · `d586646` | 0,925 | 1,000 | 0,860 | 98 % | 0,871 | 430 s en frío |
-| Entrega final | [PENDIENTE: tras la tanda de las 14:00] | | | | | | |
+| + Cruces 2, cobertura de políticas, salud de la extracción, UTF-8 ⚠ | 26/11 15:28 · `143c662` | 0,988 | 0,994 | 0,982 | 99 % | 0,935 | 347 s en frío |
+| **Ensayo de entrega** (código congelado, como en la entrega) ⚠ | 26/11 17:39 · `11376f2` | **0,994** | 0,994 | 0,994 | 99 % | 0,935 | **400 s en frío** (extractor 118 · auditor 150 · figuras 117 · reglas 12) |
+
+**El ensayo de entrega** (`11376f2`, copia limpia de main sin caché, semilla 0, línea de comandos con
+`--tiempo-max 38`, puntuado con el `puntuar.py` oficial):
+- **Sin núcleo:** 170/171. Por canal: tabla 82/82 · cruzado 47/47 · prosa 34/35 · figura 7/7. Por familia, todas al
+  100 % salvo especificaciones (57/58); interfaces ya está en 5/5. **Con núcleo:** F1 0,935 (P 0,995 · R 0,883 ·
+  cláusula 98 %).
+- **Fallos que quedan:** 1 falso positivo (AUD-2026-01 §4, el de siempre), 1 defecto sin detectar (la
+  inconsistencia MDR-SEC-018 ↔ MDR-SEC-091 de SRS-SEC-MDR) y 2 cláusulas incorrectas del auditor (las dos del
+  «Capítulo 6», con IS.I.OR.260).
+- **Tiempo:** 6,7 min de los 45. Las figuras tardaron más que otras veces (117 s frente a 66–73 s), sin riesgo para el
+  límite.
+- **Fuera de la clave:** 345 hallazgos en 50 documentos, 6,9 por documento frente a 10,5 en los que tienen clave
+  (0,66, la misma proporción que en las medidas anteriores).
+- **Cómo leerlo:** frente a la medida de las 15:59 (F1 0,991) es un solo acierto más (§14 de ICD-C2L-OPC), dentro de
+  lo que varían el auditor y la visión entre ejecuciones; no es una mejora. El reparto por regla no se pudo sacar en
+  la copia limpia (no guarda el `hallazgos.json` donde lo busca `evaluar`), pero como la densidad fuera de la clave no
+  cambia, la advertencia de sobreajuste de las 15:28 sigue en pie: **el 0,994 va siempre junto a la estimación de
+  ~0,70–0,90 para el corpus oculto** (ver «Generalización»).
 
 Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido»; lo superamos desde la
 fase B. Desde el jueves a las 09:30 medimos con `PYTHONHASHSEED=0`: sin fijarla, el orden de un `set` movía el F1
@@ -181,7 +226,10 @@ visión 0,593 · todo 0,682. El auditor suma 16 aciertos y la visión 7 (las 7 f
 declaraciones de proveedores y los cruces tabla ↔ requisito lo cerraron: en `0941670` (con caché, 148 aciertos),
 registros 61/61 · proveedores 18/18 · especificaciones 53/58 · riesgos 9/15 · verificación 4/7 · interfaces 2/5 ·
 auditorías 1/7. Quedan 23 defectos sin detectar, casi todos en riesgos, auditorías escaneadas, verificación e
-interfaces.
+interfaces. A las 15:28 (`143c662`) quedan 3 (168/171), pero 51 de esos aciertos vienen de reglas que solo disparan
+con clave: `cruce_acc_for` 15, `cruce_per_acc` 10, `prueba_restauracion` 6, `cuenta_privilegiada` 5, `cruce_vul_cam` 4,
+`plazo_evento_recurrente` 4, `cruce_vul_exc` 3, `revision_accesos` 2 y `vulnerabilidad_sin_verificar` 2
+(`evaluacion/NOTAS.md`). El salto 0,925 → 0,988 mide sobre todo el corpus que conocemos.
 
 **Generalización.** La nota se calcula sobre otro corpus, así que no basta con acertar en el nuestro. Cada fila
 indica de dónde sale su cifra:
@@ -222,8 +270,21 @@ documento**. Ese día, en frío, la ejecución tardó 17 min, 14 de ellos del au
 
 ## 9. Visualización y revisión humana
 
-[PENDIENTE: capturas del panel — hallazgos por documento con su evidencia, aprobar/rechazar/editar con quién
-y cuándo, resumen por familia y tipo, cláusulas más incumplidas, métricas, exportación.]
+Dos interfaces sobre la misma salida (`salidas/informe.json`) y el mismo archivo de decisiones
+(`salidas/revision.json`, con la misma clave estable: documento | ubicación | tipo, porque los `H-xxx` cambian en cada
+ejecución). Ninguna llama a los agentes ni a Azure.
+
+- **Panel de Streamlit** (`streamlit run app.py`, puesto 5): cada hallazgo con su evidencia; aprobar, rechazar o
+  corregir campos con quién y cuándo; filtros por familia, tipo y veredicto; semáforo de salud por documento;
+  regenera el CSV con todo el lote o solo con lo aprobado.
+- **Veld** (`python -m web.servidor`, rama `interfaz-grafica`, pendiente de integrar): interfaz web para revisar
+  rápido. Resumen («quedan N avisos por revisar», qué se ha encontrado por tipo), lista con el detalle de cada aviso
+  (lo que dice el documento con el fragmento resaltado y la cita de la norma comprobada en el original), aprobar o
+  rechazar con el teclado (A, R, U para deshacer), matriz de cobertura de Part-IS (documentos × IS.I.OR.200–260, con
+  las cláusulas que ningún documento cubre) y exportación. Funciona sin internet; no regenera el CSV.
+
+Probado con la ejecución real (75 documentos, 480 avisos).
+[PENDIENTE: capturas de las dos interfaces y tiempo medio de revisión por aviso.]
 
 ## 10. Uso responsable de la IA
 
@@ -240,11 +301,29 @@ y cuándo, resumen por familia y tipo, cláusulas más incumplidas, métricas, e
     de la clave; unir dos pasadas tampoco compensa. Nos quedamos con el prompt actual.
   - Tres figuras del núcleo no se detectan porque la prosa de su apartado no enumera lo que falta (p. ej. un ciclo
     PDCA sin «Actuar»): señalarlas exigiría que el modelo opinara sin texto que lo respalde.
-  - Declaraciones de proveedores (0 de 18 en la clave) y buena parte de los defectos de tablas (41 de 82): la
-    extracción los tiene, pero falta la regla o el cruce que los detecte.
+  - Registros de tipos que solo aparecen fuera de la clave (REG-PER, REG-CAM, REG-NOT salen a cero) y auditorías
+    escaneadas: si el corpus oculto pone ahí sus defectos, el recall bajará (§7, «Generalización»). Las declaraciones de
+    proveedores (0 de 18 por la mañana) ya salen 18/18 con reglas generales.
   - La precisión medida (1,000) solo vale para los 14 documentos con clave; fuera salen 5,4 hallazgos por
     documento frente a 9,1 dentro. [PENDIENTE: precisión estimada con la revisión de 30 filas sin clave.]
 
 ## 11. Siguientes pasos
 
-[PENDIENTE: diferenciales que no dio tiempo a hacer y cómo se llevaría a producción.]
+**Lo que no dio tiempo a hacer**
+- Reglas generales para los tipos de registro sin clave (REG-PER, REG-CAM, REG-NOT), en vez de reglas que solo
+  disparan en los que conocemos. Es el mayor riesgo para el corpus oculto.
+- Más detección en auditorías escaneadas, riesgos, verificación e interfaces, que son los defectos que faltaban por
+  la mañana.
+- Visión estable entre pasadas sin falsos positivos nuevos (§10).
+- Estimar la precisión fuera de la clave revisando 30 filas a mano.
+- Ayuda con IA en Veld («Explícamelo en sencillo», «Redacta la corrección»). La interfaz ya está preparada; falta el
+  servicio, que debe pasar al LLM solo la evidencia del aviso y validar la respuesta con un esquema.
+
+**Cómo se llevaría a producción**
+- **Ejecución:** cada documento en paralelo y con caché por hash (§3.8). Un documento nuevo o cambiado solo paga lo
+  suyo, y los cruces se recalculan sobre lo ya extraído.
+- **Interfaz:** Veld alojada dentro de la plataforma de datos de la organización (p. ej. Databricks Apps), con inicio
+  de sesión y sin sacar los documentos a una nube pública. El servidor actual es solo para uso local.
+- **Revisión:** las decisiones de `revision.json` como registro de auditoría (quién, cuándo, qué cambió) y como
+  ejemplos para medir y mejorar reglas y prompts.
+- **Normativa:** IS.I.OR hoy; IS.D.OR u otras normas añadiendo su índice, sin tocar los agentes.
