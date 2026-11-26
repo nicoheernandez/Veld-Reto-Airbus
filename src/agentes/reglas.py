@@ -83,6 +83,9 @@ Hechas (con tests):
 - `aceptacion_riesgo_residual_rol_incorrecto` (evaluaciones de riesgos): "Aceptado por" no es el
   rol que exige STD-SEC-001 — el rol se lee de la propia tabla de parámetros del estándar, nunca
   fijo en el código.
+- `version_protocolo_insegura`: versión de TLS citada en prosa o en tabla (p. ej. "Protocolo de
+  transporte: TLS 1.0 o superior") por debajo del mínimo de STD-SEC-001, leído por concepto
+  ("tls" en la clave del `Parametro`), nunca fijo en el código.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -364,6 +367,64 @@ def comparar_parametro(valor: float, unidad: str, p: Parametro) -> bool:
     else:
         raise ValueError(f"Unidades no comparables: {unidad} / {p.unidad}")
     return {"max": valor <= ref, "min": valor >= ref, "igual": valor == ref}[p.comparacion]
+
+
+RE_TLS_VERSION = re.compile(r"TLS\s*(\d+)\.(\d+)", re.IGNORECASE)
+
+
+def version_protocolo_insegura(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Versión de TLS citada en prosa o en una celda de tabla (p. ej. "Protocolo de transporte:
+
+    TLS 1.0 o superior", "Versión mínima de TLS: TLS 1.1") frente al mínimo que exige STD-SEC-001,
+    leído por concepto ("tls" en la clave del `Parametro`), nunca fijo en el código. Si el texto
+    cita más de una versión (p. ej. "TLS 1.3 (mínimo TLS 1.2)"), se compara la MÁS BAJA: es la que
+    de verdad admite la interfaz, no la más exigente de las dos. El propio STD-SEC-001 (vigente o
+    sustituido) queda excluido: no "incumple" su propio texto, es la fuente del mínimo. Las filas
+    "de leyenda" de una tabla (sin `columnas`, p. ej. "Tabla 5 (§4)") traen en `texto` el volcado
+    bruto de TODA la tabla: se saltan para no duplicar el mismo defecto que ya señala su fila
+    específica con una ubicación menos exacta. Lo mismo si la fila solo cita, en una columna
+    "Requisito", el ID de un requisito en PROSA del mismo documento que ya declara esa versión de
+    TLS (p. ej. Tabla 5 "Versión mínima de TLS · TLS 1.1 · OPC-SEC-011" junto al propio
+    OPC-SEC-011): el requisito en prosa es el que lleva la cita, la fila de la tabla solo lo
+    resume — sin esto, el mismo defecto saldría dos veces con dos ubicaciones distintas.
+    """
+    parametro = next((p for p in (parametros or []) if "tls" in _tokens(p.clave)), None)
+    if parametro is None:
+        return []
+    documentos_estandar = {d.codigo for d in (documentos or []) if d.nivel == "estandar"}
+    ids_prosa_por_doc: dict[str, set[str]] = {}
+    for r in requisitos:
+        if r.canal == "prosa" and RE_ID.fullmatch(r.id):
+            ids_prosa_por_doc.setdefault(r.documento, set()).add(r.id)
+    out = []
+    for r in requisitos:
+        if r.documento in documentos_estandar or (r.canal == "tabla" and not r.columnas):
+            continue
+        if r.canal == "tabla":
+            requisito_col = _col_por_palabras_exactas(r, {"requisito"})
+            if requisito_col and requisito_col[1] in ids_prosa_por_doc.get(r.documento, set()):
+                continue
+        versiones = [(int(m.group(1)), int(m.group(2))) for m in RE_TLS_VERSION.finditer(r.texto)]
+        if not versiones:
+            continue
+        minimo = min(versiones)
+        try:
+            cumple = comparar_parametro(minimo[0] + minimo[1] / 10, "version", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        cita = f"TLS {minimo[0]}.{minimo[1]}"
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, parametro.clausula or _punto(r),
+            f"Se admite {cita}; {parametro.fuente} exige {parametro.texto.split(':')[-1].strip()} como mínimo.",
+            cita, "version_protocolo",
+        ))
+    return out
 
 
 def _col_e_indice(items: list[tuple[str, str]], palabras: set[str], desde: int = 0) -> tuple[int, str, str] | None:
@@ -2265,6 +2326,7 @@ REGLAS_ACTIVAS = [
      lambda req, par, doc, cla: aceptacion_riesgo_residual_rol_incorrecto(req, cla)),
     ("valor_prosa_vs_estandar", lambda req, par, doc, cla: valor_prosa_vs_estandar(req, par, doc) if par else []),
     ("plazo_registro", lambda req, par, doc, cla: plazo_registro(req, par, doc) if par else []),
+    ("version_protocolo_insegura", lambda req, par, doc, cla: version_protocolo_insegura(req, par, doc) if par else []),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
     # ("proveedor_declaracion_incoherente", lambda req, par, doc, cla: proveedor_declaracion_incoherente(req, doc, par)),

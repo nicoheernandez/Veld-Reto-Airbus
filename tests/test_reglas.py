@@ -528,6 +528,126 @@ def test_valor_prosa_vs_estandar_no_confunde_bloqueo_de_sesion_con_revocacion_po
     assert "15" in hs[0].justificacion and "bloqueo" in hs[0].justificacion.lower()
 
 
+# ICD-C2L-OPC (issue-36, caso real): versión mínima de TLS frente a STD-SEC-001.
+PARAM_TLS_MINIMO = Parametro(
+    clave="cifrado_en_transito_tls", valor=1.2, unidad="version",
+    texto="Cifrado en tránsito: TLS 1.2 o superior", fuente="STD-SEC-001 v3.0 §3", clausula="IS.I.OR.210",
+    comparacion="min",
+)
+DOC_ICD_DEMO = Documento(codigo="ICD-DEMO", familia="07_interfaces", nivel="especificacion")
+DOC_STD_DEMO = Documento(codigo="STD-SEC-001", familia="02_politicas_y_estandares", nivel="estandar")
+FILA_TLS_INSEGURO = Requisito(
+    id="Protocolo de transporte", texto="Parámetro: Protocolo de transporte · Valor: TLS 1.0 o superior",
+    canal="tabla", documento="ICD-DEMO", ubicacion="Tabla 1 (§3), «Protocolo de transporte»", tabla="Tabla 1",
+    columnas={"Parámetro": "Protocolo de transporte", "Valor": "TLS 1.0 o superior"},
+)
+FILA_TLS_SEGURO = Requisito(
+    id="Protocolo de transporte", texto="Parámetro: Protocolo de transporte · Valor: TLS 1.2 o superior",
+    canal="tabla", documento="ICD-DEMO", ubicacion="Tabla 1 (§3), «Protocolo de transporte»", tabla="Tabla 1",
+    columnas={"Parámetro": "Protocolo de transporte", "Valor": "TLS 1.2 o superior"},
+)
+FILA_TLS_DOS_VERSIONES_CUMPLE = Requisito(
+    id="Protocolo de transporte", texto="Parámetro: Protocolo de transporte · Valor: TLS 1.3 (mínimo TLS 1.2)",
+    canal="tabla", documento="ICD-DEMO", ubicacion="Tabla 1 (§3), «Protocolo de transporte»", tabla="Tabla 1",
+    columnas={"Parámetro": "Protocolo de transporte", "Valor": "TLS 1.3 (mínimo TLS 1.2)"},
+)
+REQ_PROSA_TLS_INSEGURO = Requisito(
+    id="OPC-SEC-011", canal="prosa", documento="SRS-SEC-DEMO",
+    texto="OPC-SEC-011 — Las comunicaciones del subsistema OPC tendrán que cifrarse en tránsito "
+          "mediante TLS 1.1 o superior. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Prueba técnica.",
+)
+FILA_TLS_EN_STD_NO_ES_DEFECTO = Requisito(
+    id="Cifrado en tránsito", texto="Parámetro: Cifrado en tránsito · Valor: TLS 1.0 o superior",
+    canal="tabla", documento="STD-SEC-001", ubicacion="Tabla 2, «Cifrado en tránsito»", tabla="Tabla 2",
+    columnas={"Parámetro": "Cifrado en tránsito", "Valor": "TLS 1.0 o superior"},
+)
+
+
+def test_version_protocolo_insegura_detecta_tls_por_debajo_del_minimo():
+    hs = reglas.version_protocolo_insegura([FILA_TLS_INSEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.210"
+
+
+def test_version_protocolo_tls_minimo_cumplido_no_es_defecto():
+    assert reglas.version_protocolo_insegura([FILA_TLS_SEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO]) == []
+
+
+def test_version_protocolo_dos_versiones_compara_la_mas_baja():
+    """"TLS 1.3 (mínimo TLS 1.2)" cita dos números: se compara el más bajo (1.2), que cumple."""
+    assert reglas.version_protocolo_insegura([FILA_TLS_DOS_VERSIONES_CUMPLE], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO]) == []
+
+
+def test_version_protocolo_insegura_en_prosa():
+    hs = reglas.version_protocolo_insegura([REQ_PROSA_TLS_INSEGURO], [PARAM_TLS_MINIMO])
+    assert len(hs) == 1
+    assert "1.1" in hs[0].citas[0].texto_literal
+
+
+def test_version_protocolo_no_evalua_el_propio_estandar():
+    """El propio STD-SEC-001 no "incumple" su propio texto: es la fuente del mínimo."""
+    assert reglas.version_protocolo_insegura([FILA_TLS_EN_STD_NO_ES_DEFECTO], [PARAM_TLS_MINIMO], [DOC_STD_DEMO]) == []
+
+
+def test_version_protocolo_sin_parametros_no_hace_nada():
+    assert reglas.version_protocolo_insegura([FILA_TLS_INSEGURO]) == []
+
+
+def test_version_protocolo_no_duplica_con_la_fila_de_leyenda_de_la_tabla():
+    """Falso positivo evitado: la fila "de leyenda" de una tabla (sin `columnas`) trae en `texto`
+
+    el volcado bruto de toda la tabla (incluida la fila con el TLS inseguro): sin excluirla,
+    produce un segundo hallazgo duplicado con una ubicación menos exacta (bug real, issue-36).
+    """
+    fila_leyenda = Requisito(
+        id="Tabla 1", texto="Tabla 1. Parámetros de seguridad del canal.\nParámetro · Valor\n"
+                            "Protocolo de transporte · TLS 1.0 o superior\nAutenticación · Certificado de servidor",
+        canal="tabla", documento="ICD-DEMO", ubicacion="Tabla 1 (§3)", tabla="Tabla 1", columnas={},
+    )
+    hs = reglas.version_protocolo_insegura([fila_leyenda, FILA_TLS_INSEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].ubicacion == "Tabla 1 (§3), «Protocolo de transporte»"
+
+
+def test_version_protocolo_insegura_cita_texto_real():
+    for h in reglas.version_protocolo_insegura([FILA_TLS_INSEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO]):
+        assert h.citas[0].texto_literal in FILA_TLS_INSEGURO.texto
+
+
+def test_version_protocolo_no_duplica_la_fila_que_solo_cita_un_requisito_en_prosa():
+    """Falso positivo evitado: Tabla 5 "Versión mínima de TLS · TLS 1.1 · OPC-SEC-011" junto al
+
+    propio requisito en prosa OPC-SEC-011 (ambos con el mismo TLS 1.1) salía como DOS defectos
+    distintos con dos ubicaciones (bug real, issue-36): la fila de tabla que solo resume un
+    requisito en prosa del mismo documento se salta, lo lleva el requisito en prosa.
+    """
+    req_prosa = Requisito(
+        id="OPC-SEC-011", canal="prosa", documento="SRS-SEC-DEMO",
+        texto="OPC-SEC-011 — Las comunicaciones del subsistema OPC tendrán que cifrarse en tránsito "
+              "mediante TLS 1.1 o superior. Tipo: Tratamiento · IS.I.OR.210 · Verif.: Prueba técnica.",
+        ubicacion="OPC-SEC-011 (§6.3)",
+    )
+    fila_tabla = Requisito(
+        id="Versión mínima de TLS",
+        texto="Parámetro: Versión mínima de TLS · Valor: TLS 1.1 · Requisito: OPC-SEC-011",
+        canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 5 (§4), «Versión mínima de TLS»",
+        tabla="Tabla 5",
+        columnas={"Parámetro": "Versión mínima de TLS", "Valor": "TLS 1.1", "Requisito": "OPC-SEC-011"},
+    )
+    hs = reglas.version_protocolo_insegura([req_prosa, fila_tabla], [PARAM_TLS_MINIMO])
+    assert len(hs) == 1
+    assert hs[0].ubicacion == "OPC-SEC-011 (§6.3)"
+
+
+def test_version_protocolo_tabla_sin_requisito_prosa_correspondiente_se_mantiene():
+    """La fila de la tabla SÍ se evalúa si el "Requisito" que cita no existe como requisito en
+
+    prosa del documento (p. ej. una tabla de interfaz, ICD, sin requisitos en prosa propios).
+    """
+    assert reglas.version_protocolo_insegura([FILA_TLS_INSEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO]) != []
+
+
 def test_parametro_mas_cercano_empate_no_decide():
     """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
 
