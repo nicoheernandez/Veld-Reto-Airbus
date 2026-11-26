@@ -67,6 +67,8 @@
   cláusula 90 → 93 %); auditor solo 0,513 → 0,568 con P 1,00. Mismas 37 llamadas; en frío, +15 s de reloj
   (86 → 100 s) y +5 % de entrada. En OPC/TLM (fuera de la clave) salen OPC-SEC-039 (recuperación declarada 245 → 220)
   y TLM-SEC-057 (registro de cambios declarado 240 → 255).
+  Umbral propio de 0,8 para Trazabilidad (`UMBRAL_TRAZABILIDAD`): en los 56 documentos sin clave, 13 → 11 filas (los
+  dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:

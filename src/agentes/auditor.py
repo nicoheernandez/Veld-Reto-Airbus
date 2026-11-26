@@ -47,6 +47,7 @@ from src.esquemas import (Cita, Clausula, Documento, Hallazgo, Parametro, Requis
 log = logging.getLogger("auditor")
 
 UMBRAL_CONFIANZA = 0.6
+UMBRAL_TRAZABILIDAD = 0.8  # corregir la cláusula que declara el propio documento exige más seguridad
 BONO_CITAS = 0.05  # si las dos citas se verifican literalmente en código (las reglas salen con 0,9)
 TAM_LOTE = 10
 MAX_PARALELO = 4
@@ -471,9 +472,9 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
     if clausula is None:
         veredicto = Veredicto.REVISAR
         traza.append(f"auditor: cláusula «{d.clausula}» no es un punto IS.I.OR.200-260 → Requiere revisión")
-    elif confianza < UMBRAL_CONFIANZA:
+    elif confianza < (umbral := UMBRAL_TRAZABILIDAD if d.tipo == TipoHallazgo.TRAZABILIDAD.value else UMBRAL_CONFIANZA):
         veredicto = Veredicto.REVISAR
-        traza.append("auditor: confianza baja → Requiere revisión")
+        traza.append(f"auditor: confianza {confianza:.2f} < {umbral} → Requiere revisión")
     return Hallazgo(
         id="A-000", tipo=d.tipo, requisito_ids=[r.id for r in citados], veredicto=veredicto,
         justificacion=d.justificacion, citas=citas, confianza=confianza, documento=documento,

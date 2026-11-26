@@ -397,3 +397,14 @@ def test_trazabilidad_hacia_otro_punto_del_apartado_se_mantiene(llm):
     llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205")})
     [h] = _auditar([_cab(declara="IS.I.OR.205 / IS.I.OR.210"), _req(1), _req(2)])
     assert h.clausula == "IS.I.OR.205"
+
+
+def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
+    # 0,7 basta para otros tipos (umbral 0,6) pero no para Trazabilidad incorrecta (0,8)
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="Trazabilidad incorrecta", clausula="IS.I.OR.205",
+                                              confianza=0.7),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.7)})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
+    assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
+    assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
