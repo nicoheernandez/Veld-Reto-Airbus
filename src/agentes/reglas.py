@@ -274,15 +274,81 @@ def _punto(r: Requisito, defecto: str = "IS.I.OR.210") -> str:
     return m.group(0) if m else defecto
 
 
-def recomendacion(requisitos: list[Requisito]) -> list[Hallazgo]:
+# Vocabulario de «optativo» de `recomendacion` (issue-17): un control que el documento deja a voluntad. Cada
+# patrón se midió por separado en los 75 PDF de desarrollo (ver src/agentes/NOTAS.md).
+PATRONES_OPCIONAL = (
+    re.compile(r"\b(?:opcional(?:es|mente)?|optativ[oa]s?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:cuando|si)\b[^.;:]{0,60}?\blo permit(?:e|en|a|an)\b", re.IGNORECASE),
+    re.compile(r"\ben la medida de lo posible\b", re.IGNORECASE),
+    re.compile(r"\b(?:si|cuando) (?:es|sea|resulte) posible\b", re.IGNORECASE),
+)
+# «no es opcional», «en ningún caso será opcional»: la negación justo antes, dentro de la misma frase.
+RE_NEGACION_ANTES = re.compile(r"\b(?:no|nunca|jam[aá]s|ning[uú]n[oa]?|tampoco)\b[^.;:]{0,25}$", re.IGNORECASE)
+RE_NOTA_EJEMPLO = re.compile(r"\s*(?:nota|ejemplo|p\.\s?ej)\b", re.IGNORECASE)
+# Apartados donde «opcional» describe, no exige.
+_APARTADOS_SIN_EXIGENCIA = {"definicion", "glosario", "terminologia", "abreviatura", "acronimo", "objeto",
+                            "alcance", "ambito", "nota", "ejemplo"}
+_ESTANDAR_PERMITE = re.compile(r"opcional|optativ|recomend|potestativ|voluntari", re.IGNORECASE)
+
+
+def _titulos_apartado(requisitos: list[Requisito]) -> dict[tuple[str | None, str], str]:
+    """(documento, sección) → título, de los apartados de prosa que solo traen su título («§4 | Definiciones»)."""
+    out = {}
+    for r in requisitos:
+        texto = r.texto.strip()
+        if r.canal == "prosa" and r.seccion and len(texto.split()) <= 8 and "." not in texto.rstrip("."):
+            out.setdefault((r.documento, r.seccion), texto)
+    return out
+
+
+def _apartado_sin_exigencia(r: Requisito, titulos: dict[tuple[str | None, str], str]) -> bool:
+    partes = (r.seccion or "").split(".")
+    return any(_tokens(titulos.get((r.documento, ".".join(partes[:k])), "")) & _APARTADOS_SIN_EXIGENCIA
+               for k in range(len(partes), 0, -1))
+
+
+def _opcional_en(texto: str) -> re.Match | None:
+    """Primer patrón de «optativo» de `texto` que no esté negado dentro de su frase."""
+    for patron in PATRONES_OPCIONAL:
+        for m in patron.finditer(texto):
+            inicio = max(texto.rfind(".", 0, m.start()), texto.rfind(";", 0, m.start())) + 1
+            if not RE_NEGACION_ANTES.search(texto[inicio:m.start()]):
+                return m
+    return None
+
+
+def _estandar_lo_permite(frase: str, parametros: list[Parametro] | None) -> bool:
+    """El `Parametro` de STD-SEC-001 del mismo tema deja ese punto como opcional o recomendado: no incumple."""
+    p = _mejor_parametro(frase, parametros or [])
+    return bool(p and _ESTANDAR_PERMITE.search(p.texto))
+
+
+def recomendacion(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+    """Control obligatorio formulado como recomendación («se recomienda», «debería») o como optativo («opcional»,
+    «cuando la disponibilidad de recursos lo permita», «en la medida de lo posible»). Una sola fila por requisito.
+
+    Lo optativo se mira también en los apartados de prosa sin ID (§7.n de un procedimiento), salvo en definiciones,
+    glosario, objeto, alcance, notas o ejemplos, con la frase negada («no es opcional») o cuando STD-SEC-001 deja
+    ese mismo punto como opcional o recomendado. Lo de «se recomienda» no cambia.
+    """
+    titulos = _titulos_apartado(requisitos)
     out = []
     for r in requisitos:
-        if r.canal != "prosa" or not RE_ID.fullmatch(r.id):
+        if r.canal != "prosa":
             continue
-        if m := RE_RECOMENDACION.search(r.texto):
+        if RE_ID.fullmatch(r.id) and (m := RE_RECOMENDACION.search(r.texto)):
             out.append(_hallazgo(len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
                                  f"Control obligatorio formulado como recomendación («{m.group(0)}»): no es exigible ni verificable.",
                                  m.group(0), "recomendacion"))
+            continue
+        if RE_NOTA_EJEMPLO.match(r.texto) or _apartado_sin_exigencia(r, titulos) or not (m := _opcional_en(r.texto)):
+            continue
+        frase = _clausula_local(r.texto, m.start()).strip()
+        if _estandar_lo_permite(frase, parametros):
+            continue
+        out.append(_hallazgo(len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                             f"Control obligatorio formulado como optativo («{frase}»): no es exigible ni verificable.",
+                             frase, "recomendacion"))
     return out
 
 
@@ -2520,7 +2586,7 @@ def recuento_resumen_vs_detalle(
 # corpus oculto) es comentar o borrar UNA línea de esta lista, siempre en el mismo sitio, sin
 # tener que distinguir entre reglas con distinta firma o gateadas por un `if parametros:` suelto.
 REGLAS_ACTIVAS = [
-    ("recomendacion", lambda req, par, doc, cla: recomendacion(req)),
+    ("recomendacion", lambda req, par, doc, cla: recomendacion(req, par)),
     ("referencia_rota", lambda req, par, doc, cla: referencia_rota(req)),
     ("id_duplicado", lambda req, par, doc, cla: id_duplicado(req)),
     ("riesgo_mal_calculado", lambda req, par, doc, cla: riesgo_mal_calculado(req)),
