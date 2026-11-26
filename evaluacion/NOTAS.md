@@ -1,15 +1,91 @@
 # Notas · evaluacion
 
 ## Referencia en main
-(La anota el puesto 4 tras cada integración. Formato: fecha · versión · F1 · precisión · recall · enlazado)
-- (sin medición real todavía)
+(La anota el puesto 4 tras cada integración con `python -m evaluacion.medir datos/corpus --version main-HHMM --anotar`.
+Formato: fecha · versión (commit) · sin núcleo: F1 · P · R · cláusula · aciertos/defectos · con núcleo: ídem · fuera de clave · tiempo del grafo.
+La que cuenta para la nota es la de **sin núcleo**; objetivo de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas.)
+- 2026-11-25 23:21 · solo-reglas (auditor sin implementar) (1638833 = main 0da0181 + evaluación) · sin núcleo: F1 0.386 · P 0.827 · R 0.251 · cláusula 93% · 43/171 · con núcleo: F1 0.356 · P 0.842 · R 0.225 · cláusula 90% · 48/213 · fuera de clave 132 hallazgos en 29 docs · grafo 8 s · ⚠ cayeron: auditor
+  - Referencia oficial «solo reglas», acordada con el puesto 5: el auditor lanza NotImplementedError en main (cuando entre `--sin-auditor` se repetirá sin el error). Reproduce exactamente la del puesto 5. Tiempo: 231 s en frío (puesto 5, caché borrada); los 8 s de aquí son con la caché del extractor caliente.
+  - Por origen: los 9 FP y las 3 cláusulas incorrectas son de `regla:valor_prosa` (11 aciertos); el resto de reglas, 0 FP (plazo 9, cruce_per_acc 10, recomendacion 6, pxi 4, referencia 2, duplicado 1).
+  - Recall por canal: cruzado 17/47 · tabla 15/82 · prosa 11/35 · figura 0/7. Familias a 0: 04_proveedores, 09_auditorías (sin OCR), 06_verificacion, 07_interfaces.
+  - Sobreajuste: 4,55 hallazgos por documento sin clave frente a 7,12 en los de la clave; no hay señal de que las reglas solo funcionen en los documentos con clave.
+- 2026-11-26 08:59 · main-88a9ced completo en frío (ensayo) (88a9ced) · sin núcleo: F1 0.682 · P 0.948 · R 0.532 · cláusula 97% · 91/171 · con núcleo: F1 0.642 · P 0.954 · R 0.484 · cláusula 96% · 103/213 · fuera de clave 222 hallazgos en 45 docs · grafo 404 s
+
+## Cuota y latencia de Azure OpenAI
+(Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)
+Medido el 25/11 a las 20:40 con `evaluacion/latencia.py` (3 llamadas mínimas con salida estructurada) y las
+cabeceras `x-ratelimit-*` de la respuesta. El recurso es Azure OpenAI (`*.cognitiveservices.azure.com`).
+| Despliegue | TPM | RPM | Latencia media (s) | Tokens entrada/salida | Imagen + salida estructurada |
+| --- | --- | --- | --- | --- | --- |
+| `gpt-6.1-sol` | 4.875.000 | 4.875 | 2,56 | 47 / 23–40 | Sí · 2,4 s · 765 / 50 |
+| `gpt-6-luna` | 4.875.000 | 4.875 | 1,15 | 47 / 11–48 | Sí · 1,9 s · 765 / 50 |
+
+- **Ninguno admite `temperature=0`** (error 400: solo el valor por defecto, 1). Afecta a la regla «temperatura 0» de `.claude/rules/agentes.md` y a todo el que llame al LLM: hay que quitar el parámetro.
+- Otros despliegues del recurso: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `text-embedding-3-large`, `text-embedding-3-small`, `Cohere-rerank-v4.0-fast`, `Cohere-rerank-v4.0-pro`, `Decision-1`.
+- La cuota es por despliegue y sobra: 4,9 M tokens/min frente a unos pocos millones en toda la ejecución.
+
+**Estimación para los 75 PDF** (supuestos, a confirmar con el auditor real): ~400 llamadas de chat de ~6.000 tokens
+y ~10 s cada una (el prompt real es mucho más largo que el de la medida), más 59 de visión de ~2,5 s.
+| Llamadas en paralelo | Chat (400 × 10 s) | Visión (59 × 2,5 s) | ¿Cabe en 30 min? |
+| --- | --- | --- | --- |
+| 4 | ~17 min | ~0,6 min | Sí, justo |
+| 8 | ~8 min | ~0,3 min | Sí |
+| 16 | ~4 min | ~0,2 min | Sí; la cuota (RPM/TPM) no limita |
+
+La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto 5: 8 llamadas a la vez.
+
+## Inventario de figuras (25/11 20:22, `python -m evaluacion.inventario_figuras`)
+| Familia | PDF | Páginas | Con imagen | Con dibujo vectorial | Con pie de figura | Figuras | Escaneadas |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 00_nucleo | 5 | 22 | 16 | 19 | 4 | 5 | 0 |
+| 01_especificaciones | 10 | 161 | 20 | 93 | 20 | 30 | 0 |
+| 02_politicas_y_estandares | 9 | 49 | 8 | 47 | 8 | 8 | 0 |
+| 03_procedimientos | 12 | 97 | 12 | 97 | 12 | 12 | 0 |
+| 04_proveedores | 9 | 36 | 32 | 4 | 0 | 0 | 32 |
+| 05_registros_operativos | 11 | 107 | 0 | 107 | 0 | 0 | 0 |
+| 06_verificacion | 4 | 24 | 0 | 24 | 0 | 0 | 0 |
+| 07_interfaces | 4 | 28 | 4 | 28 | 4 | 4 | 0 |
+| 08_evaluaciones_de_riesgos | 5 | 25 | 0 | 25 | 0 | 0 | 0 |
+| 09_auditorias_y_revision | 5 | 18 | 18 | 0 | 0 | 0 | 18 |
+| 10_cumplimiento_normativo | 1 | 4 | 0 | 4 | 0 | 0 | 0 |
+| **Total** | **75** | **571** | **110** | **448** | **48** | **59** | **50** |
+
+- **Visión:** 59 figuras con pie en 48 páginas → 59 llamadas. Con 8 s por llamada (supuesto, falta medirlo): ~8 min en serie, **~2 min con 4 a la vez**, ~1 min con 8. Cabe de sobra en los 45 min; con la caché por sha256, la segunda pasada es gratis.
+- **Escaneados:** 50 páginas casi sin texto y con imagen, todas en 04_proveedores (32) y 09_auditorias_y_revision (18). Van a OCR (puesto 1). Ojo: si un escaneado tiene figuras, su pie no se ve hasta después del OCR, así que no están en las 59.
+- «Con dibujo vectorial» es una cota superior: los bordes de las tablas también cuentan (los registros salen al 100 % y no tienen figuras).
+- En la clave hay 12 defectos de canal «figura» (7 sin núcleo): recall máximo que aporta la visión, ~4 % sin núcleo.
+
+## Herramientas
+- `python -m evaluacion.evaluar --sin-nucleo`: P, R, F1 y cláusulas del `puntuar.py` oficial, recall por canal/dificultad/familia, lista de fallos, reparto por origen (qué regla o agente produjo cada acierto y falso positivo) y hallazgos fuera de la clave (sobreajuste).
+- `python -m evaluacion.cobertura_extraccion --sin-nucleo`: % de ubicaciones de la clave que aparecen en `salidas/extraccion/requisitos.json` (medida del puesto 1; techo del recall). Objetivo: > 60 % el miércoles, > 85 % el jueves.
+- `python -m evaluacion.medir datos/corpus --version <etiqueta> [--anotar]`: grafo + evaluación con y sin núcleo en un comando; nunca mide un CSV viejo (si `respuestas.csv` estaba abierto en Excel, mide el `respuestas_HHMMSS.csv`). Lee `salidas/ejecucion.log`: tiempo por etapa y etapas caídas; con una etapa caída no anota (sería una referencia falsa) salvo con `--aunque-falle`, que lo marca en la línea.
 
 ## Hecho
 - 25/11 tarde · `evaluar.py` envuelve el `puntuar.py` oficial (datos/kit/) y lista falsos positivos, no detectados y cláusulas incorrectas con el mismo emparejamiento. Registro en `registro.jsonl`.
 - Se quitan el gold de práctica y el gold de ejemplo: la referencia es `clave_desarrollo.csv` (213 defectos en 19 documentos). `fixtures/clave_ejemplo.json` es solo para los tests.
+- 25/11 19:15 · Kit comprobado con un CSV de 3 filas (acierto, acierto con cláusula mal, falso positivo): `evaluar` y `puntuar.py` dan lo mismo, con y sin núcleo.
+- 25/11 · `cobertura_extraccion.py`, `medir.py`, reparto por origen y vigilancia de sobreajuste en `evaluar.py`.
+- 25/11 · `latencia.py`: cuota y latencia medidas a las 20:40 (tabla arriba). Los dos gpt-6.x aceptan imagen y salida estructurada.
+- 25/11 · `src/agentes/figuras.py` con visión sustituible y caché; `inventario_figuras.py` y su tabla arriba.
+- 25/11 noche · Adaptado al `main` con red de seguridad por etapa: `medir` detecta etapas caídas en el log (el grafo sale con 0 aunque caiga una) y `evaluar` atribuye el origen solo con los hallazgos que salen en el CSV y el de más confianza, como el informe.
+- 25/11 noche · `figuras.py` adaptado al extractor de `issue-11` sin tocarlo: completa el requisito de figura del extractor (por documento y ubicación) en vez de duplicarlo, genera `figuras.json` en `<salida>/figuras/` con `extractor.exportar_figuras()` en cada ejecución y llama a la visión con 8 a la vez. Probado con el código real de `issue-11` en 3 PDF: 7 de 7 figuras completadas, 0 requisitos de más. Falta que el puesto 5 añada la etapa `figuras` al grafo, después del extractor.
+- 25/11 noche · **Cobertura real de la extracción** (main 0da0181, OCR apagado, 75 PDF en 97 s, 8086 requisitos, 59 figuras): **146/171 = 85,4 % sin núcleo** (techo del recall). prosa 35/35 · cruzado 47/47 · figura 7/7 · tabla 57/82. Las 25 que faltan son todas de 3 escaneados sin OCR (SUP-SEC-HAL 10, SUP-SEC-AER 8, AUD-2026-01 7); el resto de familias, 100 %. `cobertura_extraccion` y `diagnostico_extraccion` (puesto 1) dan exactamente lo mismo: se mantienen los dos de momento. Con recall 0,251 y techo 0,854, lo que falta es detección (auditor y reglas), no extracción, salvo el OCR.
+- 25/11 noche · 301 pares (documento, id) repetidos en la extracción (224 prosa + fila de matriz de la misma ID). En la clave no hay dos defectos con el mismo ID específico en un documento, así que no cuesta aciertos; solo afecta a qué texto sale como evidencia en el informe.
+- 26/11 madrugada · **Figuras con visión (issue-41)**: una llamada por figura (imagen + pie + prosa del documento) que describe y compara; el código exige cita literal en la prosa y punto IS.I.OR.2xx. Medido sobre main 0da0181 (solo reglas) + hallazgos de figura, con el CSV generado como el informe:
+  | Versión del prompt | Sin núcleo F1 · P · R | Figuras en docs con clave | Fuera de clave |
+  | --- | --- | --- | --- |
+  | (solo reglas) | 0.386 · 0.827 · 0.251 | — | — |
+  | v2 | 0.429 · 0.806 · 0.292 | 9/12 aciertos · 3 FP (Figura 2 de C2L, MPS, MDR) | 39 |
+  | v3 (+ flechas sin etiqueta, detalles de otros requisitos, opcional) | 0.435 · 0.847 · 0.292 | 9/12 · 0 FP | 30 (1 FP visto a mano: ICD-RMG-PRV) |
+  | v4 (+ manda el párrafo que presenta la figura) | 0.433 · 0.833 · 0.292 | 9/12 · 1 FP (C2L Fig. 2: TLS 1.2 frente a «TLS 1.3 o equivalente») | 29 |
+  | **v5** (+ alternativa equivalente no es defecto) | **0.435 · 0.847 · 0.292** | **9/12 · 0 FP · cláusula 100 %** | 29 |
+  v5 en dos pasadas independientes (sin caché): resultado idéntico. 59 figuras en ~1 min 40 s con 8 llamadas a la vez. Sin núcleo: +7 aciertos (7/7 figuras), 0 FP.
+  No detecta 3 del núcleo (GCS Fig. 1 y 2, ISMS-POL Fig. 2): la prosa de su apartado no enumera lo que falta (p. ej. el PDCA sin «Actuar» solo se ve sabiendo la norma). Límite aceptado: pedirlo sin texto que lo respalde dispara los FP.
+- 26/11 · Ojo: `python -m pytest` ejecuta el grafo en demo y **sobrescribe `salidas/`** (respuestas.csv, hallazgos.json). Tras pasar los tests, volver a ejecutar el grafo antes de medir con `--solo-evaluar` o con hallazgos.json.
 
 ## Pendiente
-- Ver docstrings de cada archivo: plan de la versión real.
+- Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
+- Pedir al puesto 5 una columna `origen` en el CSV (columna extra, el puntuador la ignora) para no depender de `hallazgos.json`.
 
 ## Decisiones
--
+- La cobertura de la extracción usa `claves()` del `puntuar.py` oficial: una sola definición de «casar».

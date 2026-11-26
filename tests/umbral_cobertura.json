@@ -1,0 +1,5 @@
+{
+  "_nota": "Cobertura mínima de la extracción contra datos/kit/clave_desarrollo.csv (mismo emparejamiento que puntuar.py). La comprueba tests/test_extractor.py::test_cobertura_no_baja; si mejora, súbela aquí.",
+  "sin_nucleo": {"exactas": 171, "extraibles": 171},
+  "con_nucleo": {"exactas": 211, "extraibles": 211}
+}

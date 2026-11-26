@@ -1,10 +1,12 @@
 """CSV de entrega (documento, ubicacion, tipo, clausula, justificacion) · puesto 5."""
 
 import csv
+import os
 
 import pytest
 
-from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+import src.informe as informe
+from src.esquemas import Cita, FilaSalida, Hallazgo, InformeAuditoria, Requisito
 from src.informe import a_filas, a_html, entregar, escribir_csv, validar_csv
 
 
@@ -127,18 +129,61 @@ def test_csv_con_cabecera_oficial(tmp_path):
     assert validar_csv(ruta) == []
 
 
-def test_csv_abierto_en_otro_programa_va_a_otro_nombre(tmp_path, monkeypatch):
-    original = open
+@pytest.fixture
+def excel(monkeypatch):
+    """respuestas.csv abierto en Excel: Windows no deja sustituirlo (el CSV se escribe en un temporal y se cambia)."""
+    original, intentos = os.replace, []
 
-    def bloqueado(ruta, *args, **kw):
-        if str(ruta).endswith("respuestas.csv"):
+    def bloqueado(origen, destino):
+        if str(destino).endswith("respuestas.csv"):
+            intentos.append(destino)
             raise PermissionError(13, "abierto en Excel")
-        return original(ruta, *args, **kw)
+        return original(origen, destino)
 
-    monkeypatch.setattr("builtins.open", bloqueado)
+    monkeypatch.setattr(informe.os, "replace", bloqueado)
+    monkeypatch.setattr(informe, "ESPERAS_BLOQUEO", (0, 0))
+    return intentos
+
+
+def test_csv_abierto_en_otro_programa_va_a_otro_nombre(tmp_path, excel):
     res = entregar({"salida": str(tmp_path), "hallazgos": [_h()], "requisitos": REQ})
     assert "respuestas_" in res["entrega"] and res["filas"] == 1 and "abierto en otro programa" in res["errores"][0]
-    assert validar_csv(res["entrega"]) == []
+    assert validar_csv(res["entrega"]) == [] and len(excel) == 3  # antes de cambiar de nombre, se reintenta
+    assert [p.name for p in tmp_path.iterdir()] == [os.path.basename(res["entrega"])]  # sin temporales
+
+
+def test_el_csv_parcial_abierto_no_va_a_otro_nombre(tmp_path, excel):
+    with pytest.raises(PermissionError):
+        entregar({"salida": str(tmp_path), "hallazgos": [_h()], "requisitos": REQ}, parcial=True)
+    assert list(tmp_path.iterdir()) == []  # ni uno por etapa ni temporales
+
+
+def test_si_se_corta_a_mitad_queda_el_csv_anterior_entero(tmp_path, monkeypatch):
+    ruta = escribir_csv(a_filas([_h()], REQ), tmp_path / "respuestas.csv")
+    antes = ruta.read_bytes()
+    filas = [FilaSalida(documento="D", ubicacion=f"R-{n}", tipo="No cumple", clausula="IS.I.OR.210", justificacion="j")
+             for n in range(3)]
+    original = FilaSalida.model_dump
+
+    def corta(self, *args, **kw):
+        if self.ubicacion == "R-2":
+            raise KeyboardInterrupt  # p. ej. Ctrl+C o el límite de tiempo a mitad de escribir
+        return original(self, *args, **kw)
+
+    monkeypatch.setattr(FilaSalida, "model_dump", corta)
+    with pytest.raises(KeyboardInterrupt):
+        escribir_csv(filas, ruta)
+    assert ruta.read_bytes() == antes and [p.name for p in tmp_path.iterdir()] == ["respuestas.csv"]
+
+
+def test_un_csv_parcial_invalido_no_sustituye_al_anterior(tmp_path):
+    ruta = escribir_csv(a_filas([_h()], REQ), tmp_path / "respuestas.csv")
+    antes = ruta.read_bytes()
+    malas = [FilaSalida(documento="D", ubicacion="R-1", tipo="No cumple", clausula="IS.I.OR.210", justificacion="j")] * 2
+    with pytest.raises(ValueError, match="fila repetida"):
+        escribir_csv(malas, ruta, parcial=True)
+    assert ruta.read_bytes() == antes and [p.name for p in tmp_path.iterdir()] == ["respuestas.csv"]
+    assert validar_csv(escribir_csv(malas, ruta)) != []  # el final se escribe igual: lo dice validar_csv y la CLI sale con 1
 
 
 def test_un_caracter_que_no_existe_en_utf8_no_rompe_el_csv(tmp_path):

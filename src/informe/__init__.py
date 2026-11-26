@@ -5,7 +5,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
+import threading
+import time
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
@@ -154,20 +157,41 @@ def elegir(hallazgos: list[Hallazgo], requisitos: list[Requisito], errores: list
     return dict(sorted(elegidas.items()))
 
 
-def escribir_csv(filas: list[FilaSalida], ruta) -> Path:
-    """Escribe el CSV y devuelve dónde: si está abierto en Excel, Windows no deja sobrescribirlo y va a otro nombre."""
+ESPERAS_BLOQUEO = (0.1, 0.3)  # segundos: otro programa puede tener el CSV abierto un instante (antivirus, el panel)
+
+
+def escribir_csv(filas: list[FilaSalida], ruta, parcial: bool = False) -> Path:
+    """Escribe el CSV y devuelve dónde.
+
+    Se escribe entero en un temporal que después sustituye al anterior (`os.replace`): si la ejecución muere a mitad,
+    queda el anterior completo, nunca uno a medias. Si está abierto en Excel, Windows no deja sustituirlo y va a otro
+    nombre. Con `parcial` (el CSV de progreso tras cada etapa) solo sustituye al anterior si pasa `validar_csv`, y si
+    está abierto no va a otro nombre (sería uno por etapa): lanza la excepción y se queda el que había.
+    """
     ruta = Path(ruta)
+    tmp = ruta.with_name(f".{ruta.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        f = open(ruta, "w", encoding="utf-8", errors="replace", newline="")
-    except PermissionError:
+        with open(tmp, "w", encoding="utf-8", errors="replace", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNAS + EXTRA)
+            w.writeheader()
+            for fila in filas:
+                w.writerow(fila.model_dump(mode="json"))
+        if parcial and (problemas := validar_csv(tmp)):
+            raise ValueError(f"no es válido ({problemas[0]})")
+        for espera in (*ESPERAS_BLOQUEO, None):
+            try:
+                os.replace(tmp, ruta)
+                return ruta
+            except PermissionError:
+                if espera is not None:
+                    time.sleep(espera)
+                elif parcial:
+                    raise
         ruta = ruta.with_name(f"{ruta.stem}_{datetime.now():%H%M%S}{ruta.suffix}")
-        f = open(ruta, "w", encoding="utf-8", errors="replace", newline="")
-    with f:
-        w = csv.DictWriter(f, fieldnames=COLUMNAS + EXTRA)
-        w.writeheader()
-        for fila in filas:
-            w.writerow(fila.model_dump(mode="json"))
-    return ruta
+        os.replace(tmp, ruta)
+        return ruta
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def validar_csv(ruta) -> list[str]:
@@ -176,8 +200,10 @@ def validar_csv(ruta) -> list[str]:
 
     problemas, vistos = [], set()
     try:
-        filas = list(csv.DictReader(open(ruta, encoding="utf-8-sig")))
-        cabecera = next(csv.reader(open(ruta, encoding="utf-8-sig")))
+        with open(ruta, encoding="utf-8-sig", newline="") as f:  # cerrado al salir: en Windows, abierto no se sustituye
+            filas = list(csv.DictReader(f))
+            f.seek(0)
+            cabecera = next(csv.reader(f))
     except Exception as e:  # noqa: BLE001 - cualquier fallo de lectura = CSV inválido
         return [f"No se puede leer: {e}"]
     if cabecera[:5] != COLUMNAS:
@@ -202,13 +228,16 @@ def carpeta_salida(estado: dict) -> Path:
     return Path(estado.get("salida") or SALIDAS)
 
 
-def entregar(estado: dict) -> dict:
-    """El CSV de entrega con lo que haya en el estado. No depende del resto del informe."""
+def entregar(estado: dict, parcial: bool = False) -> dict:
+    """El CSV de entrega con lo que haya en el estado. No depende del resto del informe.
+
+    `parcial`: el CSV de progreso tras una etapa (ver `escribir_csv`).
+    """
     carpeta = carpeta_salida(estado)
     carpeta.mkdir(parents=True, exist_ok=True)
     hallazgos, errores = estado.get("hallazgos", []), []
     filas = a_filas(hallazgos, estado.get("requisitos", []), errores)
-    ruta = escribir_csv(filas, carpeta / "respuestas.csv")
+    ruta = escribir_csv(filas, carpeta / "respuestas.csv", parcial=parcial)
     if ruta.name != "respuestas.csv":
         errores.append(f"respuestas.csv está abierto en otro programa: la entrega de esta ejecución es {ruta.name}")
     return {"entrega": str(ruta), "filas": len(filas), "errores": errores,

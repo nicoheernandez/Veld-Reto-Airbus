@@ -33,8 +33,10 @@ Notas de implementación
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -166,6 +168,26 @@ class Pdf:
     avisos: list[str] = field(default_factory=list)  # p. ej. páginas transcritas con el plan B de visión
 
 
+class PdfIlegible(Exception):
+    """Un PDF que no se puede leer (dañado, cifrado, sin páginas, no es un PDF): no se audita, el resto sigue."""
+
+
+def motivo_error(e: BaseException, ruta: str | Path | None = None) -> str:
+    """Motivo corto de un error, apto para avisos: sin rutas internas ni secretos."""
+    if isinstance(e, PdfIlegible):
+        return str(e)
+    t = str(e)
+    if ruta is not None:
+        r = Path(ruta)
+        for x in sorted({str(r), str(r.resolve()), str(r.parent), str(r.resolve().parent), r.name}, key=len, reverse=True):
+            if x and x != ".":
+                t = t.replace(x, "")
+    t = re.sub(r"(?:[A-Za-z]:[\\/]|(?<![\w.])/)[^\s'\"]*", "", t)  # cualquier otra ruta absoluta
+    t = re.sub(r"\s*(?:''|\"\"|\(\))", "", t)  # comillas o paréntesis que han quedado vacíos al quitar la ruta
+    t = _sin_secretos(t).strip(" :;,.'\"()")
+    return f"{type(e).__name__}: {t}" if t else type(e).__name__
+
+
 def limpiar(texto: str | None) -> str:
     """Une líneas y espacios: 'ISMS-POL-\\nNIMBUS' → 'ISMS-POL-NIMBUS'; 'a \\n b' → 'a b'."""
     if not texto:
@@ -251,6 +273,13 @@ def _con_bordes(page) -> bool:
         return bool(page.get_drawings())
 
 
+def _con_bordes_seguro(page) -> bool:
+    try:
+        return _con_bordes(page)
+    except Exception:  # noqa: BLE001 - sin dibujos legibles: se prueba como si no tuviera bordes
+        return False
+
+
 def _rejilla(t) -> tuple[list[float], list[float]]:
     """Límites de columna (x0 de cada una y x1 final) de una tabla de PyMuPDF."""
     fila = max(t.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -268,7 +297,7 @@ def _filas_con_bordes(t, idx: IndicePagina, ef: bool) -> list[list[str]]:
         cy = (fila.bbox[1] + fila.bbox[3]) / 2
         valores = []
         for x0, x1 in zip(xs0, xs1):
-            cx = (x0 + x1) / 2
+            cx = (x0 + min(x1, t.bbox[2])) / 2  # la última columna se alarga para el texto, no para buscar su celda
             cubre = next((c for c in celdas if c[0] - 1 <= cx <= c[2] + 1 and c[1] - 1 <= cy <= c[3] + 1), None)
             valores.append(textos[tuple(cubre)] if cubre is not None else "")
         filas.append(valores)
@@ -320,7 +349,18 @@ def _filas_sin_bordes(t, idx: IndicePagina, ef: bool) -> tuple[list[list[str]], 
     return filas, (x0t, ys[0][0], x1t, ys[-1][1])
 
 
-def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool) -> list[Tabla]:
+def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool,
+                   avisos: list[str] | None = None) -> list[Tabla]:
+    """Tablas de una página. Si `find_tables` falla en ella, se pierden las tablas de esa página (con aviso)."""
+    try:
+        return _tablas_pagina_(page, num, idx, ef, sin_bordes)
+    except Exception as e:  # noqa: BLE001
+        if avisos is not None:
+            avisos.append(f"página {num}: tablas no legibles ({motivo_error(e)}); se pierden las de esa página")
+        return []
+
+
+def _tablas_pagina_(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool) -> list[Tabla]:
     out = []
     for t in page.find_tables().tables:
         if sin_bordes:
@@ -333,7 +373,8 @@ def _tablas_pagina(page, num: int, idx: IndicePagina, ef: bool, sin_bordes: bool
     return out
 
 
-def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str], ef: bool) -> list[Tabla]:
+def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str], ef: bool,
+                      avisos: list[str] | None = None) -> list[Tabla]:
     """Tablas de todas las páginas con texto.
 
     Primero con la estrategia de líneas (rápida), solo en páginas con trazos dibujados. Si en todo el documento no
@@ -347,12 +388,12 @@ def _tablas_documento(doc, indices: list[IndicePagina | None], textos: list[str]
         pymupdf._layout_enabled = layout  # interruptor de pymupdf.layout (el público está en pymupdf4llm)
         try:
             return [t for i, page in enumerate(doc, start=1) if i in paginas and indices[i - 1] is not None
-                    for t in _tablas_pagina(page, i, indices[i - 1], ef, sin_bordes=layout)]
+                    for t in _tablas_pagina(page, i, indices[i - 1], ef, sin_bordes=layout, avisos=avisos)]
         finally:
             if anterior is not None:
                 pymupdf._layout_enabled = anterior
 
-    tablas = pasada(False, {i for i, page in enumerate(doc, start=1) if _con_bordes(page)})
+    tablas = pasada(False, {i for i, page in enumerate(doc, start=1) if _con_bordes_seguro(page)})
     con_pie = {i for i, t in enumerate(textos, start=1) if RE_PIE_TABLA.search(t)}
     if not tablas and con_pie:
         tablas = pasada(True, con_pie | {i + 1 for i in con_pie})
@@ -410,21 +451,278 @@ def unir_misma_linea(lineas: list[Linea], tolerancia: float = 1.5) -> list[Linea
     return out
 
 
-def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int) -> list[Linea]:
+def quitar_cabeceras_y_pies(lineas: list[Linea], alto: float, paginas: int, difuso: bool = False,
+                            conocidos: set[str] | None = None) -> list[Linea]:
     """Quita las líneas de margen que se repiten en varias páginas (con los números normalizados) y «Página N de M».
 
     Margen = 8 % superior o inferior de la página. Repetida = en al menos la mitad de las páginas (mínimo 2).
+    Con `difuso` (texto de OCR, que lee la misma cabecera con pequeñas diferencias en cada página: 'IndesIAhack' /
+    'IndeslAhack'), dos líneas de margen son la misma si se parecen en un 80 % o más.
     """
+    from difflib import SequenceMatcher
+
     def margen(l: Linea) -> bool:
         return l.y1 < alto * 0.08 or l.y0 > alto * 0.92
 
-    clave = lambda l: re.sub(r"\d+", "#", l.texto)  # noqa: E731
+    representantes: list[str] = []
+    conocidas = [re.sub(r"[^a-z#]", "", _sin_tildes(re.sub(r"\d+", "#", c))) for c in conocidos or ()]
+
+    def conocida(l: Linea) -> bool:
+        letras = re.sub(r"[^a-z#]", "", _sin_tildes(re.sub(r"\d+", "#", l.texto)))
+        return any(SequenceMatcher(None, letras, c).ratio() >= 0.8 for c in conocidas if c)
+
+    def clave(l: Linea) -> str:
+        k = re.sub(r"\d+", "#", l.texto)
+        if not difuso:
+            return k
+        letras = re.sub(r"[^a-z#]", "", _sin_tildes(k))
+        for r in representantes:
+            if SequenceMatcher(None, letras, r).ratio() >= 0.8:
+                return r
+        representantes.append(letras)
+        return letras
+
     paginas_por_clave: dict[str, set[int]] = {}
     for l in lineas:
         if margen(l):
             paginas_por_clave.setdefault(clave(l), set()).add(l.pagina)
     umbral = max(2, paginas // 2)
-    return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral or RE_NUM_PAGINA.match(l.texto)))]
+    return [l for l in lineas if not (margen(l) and (len(paginas_por_clave[clave(l)]) >= umbral
+                                                      or RE_NUM_PAGINA.match(l.texto) or (difuso and conocida(l))))]
+
+
+# ---- Correcciones del texto que viene del OCR (genéricas: no dependen de ningún documento)
+# En los PDF de texto del corpus el guion nunca va entre espacios (la raya sí, 1882 veces): con OCR, « - » es « — ».
+# El OCR también mete un espacio tras el guion de un identificador o una fecha ('AMN- 01', '2026- 07-08').
+RE_GUION_ESPACIO = re.compile(r"(?<=[A-Za-z0-9])- (?=[A-Z0-9])")
+RE_GUION_SUELTO = re.compile(r"(?<=\S) - (?=\S)")
+# Confusiones letra ↔ cifra del OCR que se pueden deshacer cuando la columna dice qué forma tiene el valor.
+A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8", "Z": "2"}
+
+
+# Cláusula de Part-IS que el OCR deforma ('IS.I.OR 210', 'IS.I.OR:240', 'IS.LOR.220', '15.1.OR.245', 'ISJ.OR.245'):
+# I/1/l/J/L por la I, 5 por la S y cualquier separador. IS.D.OR (con D) no casa y no se toca.
+RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\s?OR\s?[.,:]?\s?(\d{3})(?!\d)")
+# El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
+SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
+                                  "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
+
+
+def normalizar_ocr(texto: str) -> str:
+    t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
+    t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
+    t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
+    t = RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE))
+    return "—" if t.strip() in ("-", "--") else t
+
+
+RE_NOMBRE_OCR = re.compile(r"([A-ZÁÉÍÓÚÑ])\s?[:.,]?\s((?:[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)(?:[ -][A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?)")
+RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,]|\s*$)")
+
+
+def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
+    """Una celda de tabla leída por OCR, sin la puntuación que el OCR pega o cambia y que en los PDF de texto no
+    aparece nunca: nombre con dos puntos, coma o sin punto tras la inicial ('R: Ferrer', 'L, Garrido', 'K Vidal' →
+    'R. Ferrer', 'L. Garrido', 'K. Vidal'), puntuación suelta al principio o al final ('No:', 'Observación,', 'G. Rivas.', 'EV-AUD-478.') y el
+    'Sí' de una respuesta sin tilde ('Si;', 'SI;', 'Si.'; el 'Si' condicional, 'Si puede…', no se toca). En la
+    cabecera el punto final se queda: es de una abreviatura ('Ref.', 'P res.')."""
+    c = celda.strip()
+    if not c or c == "—":
+        return celda
+    c = re.sub(r"^[.,:;]+\s*(?=\w)", "", c)
+    c = re.sub(r"\s*[,:;]+$", "", c)
+    if not cabecera and len(c.split()) <= 3 and c.endswith(".") and len(re.sub(r"\W", "", c.split()[-1])) >= 4:
+        c = c[:-1]  # 'G. Rivas.', 'EV-AUD-478.'; una frase de varias palabras conserva su punto
+    if m := RE_NOMBRE_OCR.fullmatch(c):
+        c = f"{m.group(1)}. {m.group(2)}"
+    return RE_SI_OCR.sub("Sí", c)
+
+
+def _forma(v: str) -> str:
+    return re.sub(r"[A-Za-z]", "a", re.sub(r"\d", "9", v))
+
+
+def corregir_columna(valores: list[str]) -> list[str]:
+    """En una columna de identificadores ('u1005', 'adm1122', 'E-1000'), un valor con una letra donde casi todos
+    llevan cifra ('ul111') se corrige si así toma la forma de la mayoría. Las demás columnas no se tocan."""
+    con = [v for v in valores if v and " " not in v.strip() and re.search(r"\d", v)]
+    if len(con) < 5:
+        return valores
+    formas = Counter(_forma(v) for v in con)
+    dominantes = {f for f, n in formas.items() if n * 5 >= len(con)}
+    if not dominantes or sum(formas[f] for f in dominantes) * 10 < len(con) * 7:
+        return valores  # la columna no tiene una forma clara: no se arriesga
+    out = []
+    for v in valores:
+        nuevo = v
+        if v and _forma(v) not in dominantes and " " not in v.strip():
+            for f in dominantes:
+                if len(f) == len(v):
+                    cand = "".join(A_CIFRA.get(c, c) if fc == "9" and not c.isdigit() else c for c, fc in zip(v, f))
+                    if _forma(cand) == f:
+                        nuevo = cand
+                        break
+        out.append(nuevo)
+    return out
+
+
+def _unir_filas_partidas(filas: list[list[str]]) -> list[list[str]]:
+    """Document Intelligence a veces parte una celda larga en varias filas ('IF-' / 'MPS-' / '01'): si la clave de
+    una fila termina en guion, la fila siguiente es su continuación (celda a celda; lo repetido no se duplica)."""
+    out: list[list[str]] = []
+    for f in filas:
+        prev = out[-1] if len(out) > 1 else None
+        # Fragmento suelto: su clave es el final de la de arriba y no trae nada que no esté ya en ella.
+        if prev and f and f[0].strip() and f[0].strip() != prev[0].strip() and prev[0].strip().endswith(f[0].strip()) \
+                and all(not c.strip() or c.strip() in a for c, a in zip(f, prev)):
+            continue
+        # Continuación: la clave de arriba quedó cortada en un guion, o es la misma clave (celda unida que DI repite)
+        # y esta fila completa una celda que arriba terminaba en guion ('AES-' + '256').
+        cortada = prev is not None and (prev[0].rstrip().endswith("-") or (  # 'IF-' / 'MPS-01'
+            re.fullmatch(r"[A-Za-z]{1,6}\s*[.:-]?", prev[0].strip() or "-") is not None and f[0].strip()[:1].isdigit()))  # 'P.' / '21'
+
+        # o una celda de dos renglones que DI parte en dos filas con la misma clave: cada celda nueva está vacía, es
+        # igual a la de arriba o la continúa (arriba no termina en signo de cierre y aquí empieza en minúscula).
+        def sigue(a: str, b: str) -> bool:
+            return not b.strip() or b.strip() == a.strip() or (
+                a.strip() and not re.search(r"[.?!;:)»]$", a.strip()) and b.strip()[:1].islower())
+
+        misma = prev is not None and f and f[0].strip() == prev[0].strip() and (any(
+            a.rstrip().endswith("-") and b.strip() and b.strip() != a.strip() for a, b in zip(prev, f))
+            or (all(sigue(a, b) for a, b in zip(prev[1:], f[1:])) and any(
+                b.strip() and b.strip() != a.strip() for a, b in zip(prev[1:], f[1:]))))
+        if prev is not None and f and f[0].strip() and (cortada or misma):
+            prev = out[-1]
+            out[-1] = [a if (b.strip() and a.rstrip().endswith(b.strip())) else _unir_celdas(a, b)
+                       for a, b in zip(prev, f + [""] * (len(prev) - len(f)))]
+            continue
+        out.append(f)
+    return out
+
+
+RE_ID_CANONICO = re.compile(r"([A-Z]{1,6})-(\d{1,5})")
+RE_ID_DEFORMADO = re.compile(r"([A-Za-z]{1,6})\s*[.\-:+_,]{0,2}\s*(\d{1,5})\.?")
+
+
+def normalizar_ids_columna(valores: list[str]) -> list[str]:
+    """Columna de IDs casi uniforme ('P-02', 'P-03'…) en la que el OCR leyó algunos con otro separador o con la letra
+    cambiada ('P. 01', 'P+ 16', 'R 07', 'p. 28', 'P. 32.'): se escriben como la mayoría. Solo si al menos 3 valores
+    tienen ya la forma canónica, el 80 % de ellos comparte prefijo y número de cifras, y el 80 % de toda la columna tiene
+    ese aspecto (prefijo igual o con una letra cambiada, cualquier separador, mismas cifras): es una columna de IDs."""
+    llenos = [v.strip() for v in valores if v.strip()]
+    canon = [m for v in llenos if (m := RE_ID_CANONICO.fullmatch(v))]
+    if len(canon) < 3:
+        return valores
+    (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
+    (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
+    if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
+        return valores
+
+    def parecido(v: str) -> bool:
+        m = RE_ID_DEFORMADO.fullmatch(v)
+        letras = m.group(1).upper() if m else ""
+        return bool(m) and len(m.group(2)) == cifras and len(letras) == len(pref) and sum(
+            a != b for a, b in zip(letras, pref)) <= 1
+
+    if sum(parecido(v) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    out = []
+    for v in valores:
+        m = RE_ID_DEFORMADO.fullmatch(v.strip())
+        if m and not RE_ID_CANONICO.fullmatch(v.strip()) and len(m.group(2)) == cifras:
+            letras = m.group(1).upper()
+            if letras == pref or (len(letras) == len(pref) and sum(a != b for a, b in zip(letras, pref)) == 1):
+                v = f"{pref}-{m.group(2)}"
+        out.append(v)
+    return out
+
+
+VACIAS = {"", "—", "-", "–", "n/a", "N/A"}
+RE_ID_PARTES = re.compile(r"[A-Z]+(?:-[A-Z]+)*(?:-\d+)+")
+
+
+def normalizar_forma_columna(valores: list[str]) -> list[str]:
+    """Columna de IDs de una o varias partes ('H-01-01', 'ARD-2025-01', 'EV-AUD-654') en la que el OCR cambió un
+    separador, metió un carácter de más o pegó puntuación ('Ho01-11', 'H4-03-12', 'ARD-2024:05', 'H-03-01:',
+    'EVIAUD-836', 'p.2 15'): se escriben con la forma de la mayoría (mismas letras y mismo número de cifras en cada
+    grupo). Solo si al menos 3 valores ya tienen esa forma, son el 70 % de los que tienen forma de ID y el 80 % de los
+    valores llenos casa con ella: es una columna de IDs."""
+    llenos = [v.strip() for v in valores if v.strip() not in VACIAS]
+    canon = [v for v in llenos if RE_ID_PARTES.fullmatch(v)]
+    if len(canon) < 3:
+        return valores
+    def forma(v: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        return tuple(re.findall(r"[A-Z]+", v)), tuple(len(d) for d in re.findall(r"\d+", v))
+
+    formas = Counter(forma(v) for v in canon)
+    ((letras, cifras), n), = formas.most_common(1)
+    if n < 3 or n * 10 < len(canon) * 7:
+        return valores
+    hueco = r"[^A-Za-z0-9]{0,2}.?[^A-Za-z0-9]{0,2}"  # un separador cambiado o un carácter de más
+    patron = re.compile(r"[^A-Za-z0-9]*" + hueco.join(re.escape(l) for l in letras) + hueco
+                        + r"[^0-9]{1,2}".join(rf"(\d{{{c}}})" for c in cifras) + r"[^A-Za-z0-9]*", re.IGNORECASE)
+    if sum(bool(patron.fullmatch(v)) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    out = []
+    for v in valores:
+        m = patron.fullmatch(v.strip()) if v.strip() not in VACIAS else None
+        buena = RE_ID_PARTES.fullmatch(v.strip()) and forma(v.strip()) == (letras, cifras)
+        out.append("-".join([*letras, *m.groups()]) if m and not buena else v)
+    return out
+
+
+RE_FECHA_SUELTA = re.compile(r"(\d{4})[-./](\d{2})[-./](\d{2})(\s.*)?")
+
+
+def normalizar_fechas_columna(valores: list[str]) -> list[str]:
+    """Columna de fechas ISO en la que el OCR cambió algún guion por un punto o una barra ('2026.03-12',
+    '2026/04-13'): se escriben en ISO. Solo si al menos 3 ya son ISO y el 80 % de los valores llenos son fechas."""
+    llenos = [v.strip() for v in valores if v.strip() not in VACIAS]
+    iso = [v for v in llenos if re.fullmatch(r"\d{4}-\d{2}-\d{2}(\s.*)?", v)]
+    if len(iso) < 3 or sum(bool(RE_FECHA_SUELTA.fullmatch(v)) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    return [f"{m.group(1)}-{m.group(2)}-{m.group(3)}{m.group(4) or ''}" if (m := RE_FECHA_SUELTA.fullmatch(v.strip()))
+            else v for v in valores]
+
+
+def normalizar_categorias_columna(valores: list[str]) -> list[str]:
+    """Columna de pocas categorías ('NC menor', 'Observación', 'Sí') en la que un valor suelto solo se distingue de
+    una categoría repetida por la puntuación o los espacios que metió el OCR ('NC'menor', 'Observación,'): se escribe
+    como la categoría. Un valor con otras letras ('NC mayor', 'NC merior') no se toca: podría ser otro de verdad."""
+    llenos = [v.strip() for v in valores if v.strip()]
+    cuenta = Counter(llenos)
+    if len(llenos) < 5:
+        return valores
+    clave = lambda v: re.sub(r"[\W_]", "", v.lower())  # noqa: E731
+    por_clave: dict[str, list[str]] = {}
+    for v, n in cuenta.items():
+        if n >= 2:
+            por_clave.setdefault(clave(v), []).append(v)
+    out = []
+    for v in valores:
+        cands = por_clave.get(clave(v.strip()), []) if v.strip() and cuenta[v.strip()] == 1 else []
+        out.append(cands[0] if len(cands) == 1 else v)
+    return out
+
+
+def corregir_columnas_ocr(filas: list[list[str]]) -> list[list[str]]:
+    """IDs, fechas y categorías de cada columna de una tabla de OCR ya unida entre páginas (sin la cabecera)."""
+    if len(filas) < 3:
+        return filas
+    n = max(len(f) for f in filas)
+    cols = [[f[j] if j < len(f) else "" for f in filas] for j in range(n)]
+    cols = [normalizar_categorias_columna(normalizar_fechas_columna(normalizar_forma_columna(c))) for c in cols]
+    return [[cols[j][i] for j in range(len(f))] for i, f in enumerate(filas)]
+
+
+def _corregir_tabla_ocr(filas: list[list[str]]) -> list[list[str]]:
+    filas = _unir_filas_partidas([[normalizar_ocr(c) for c in f] for f in filas])
+    filas = [[limpiar_celda_ocr(c, cabecera=i == 0) for c in f] for i, f in enumerate(filas)]
+    if len(filas) < 3:
+        return filas
+    n = max(len(f) for f in filas)
+    cols = [corregir_columna([f[j] if j < len(f) else "" for f in filas[1:]]) for j in range(n)]
+    return [filas[0]] + [[cols[j][i] for j in range(len(f))] for i, f in enumerate(filas[1:])]
 
 
 def espacio_al_final(textos: list[str]) -> bool:
@@ -441,29 +739,67 @@ def _leer_cache(ruta: str, mtime: float, con_ocr: bool = True) -> Pdf:
 
     if con_ocr and es_escaneado(ruta) and (resultado := ocr(ruta)) is not None:
         return pdf_desde_ocr(resultado, Path(ruta))
-    doc = pymupdf.open(ruta)
-    indices: list[IndicePagina | None] = [IndicePagina(page) for page in doc]
-    textos = [i.texto() for i in indices]
-    con_texto = [len(t.strip()) >= MIN_CARACTERES_TEXTO or not page.get_images() for t, page in zip(textos, doc)]
+    doc = abrir_pdf(ruta)
+    avisos: list[str] = []
+    indices: list[IndicePagina | None] = [_indice_pagina(page, i, avisos) for i, page in enumerate(doc, start=1)]
+    textos = [i.texto() if i else "" for i in indices]
+    con_texto = [i is not None and (len(t.strip()) >= MIN_CARACTERES_TEXTO or not _imagenes(page))
+                 for i, t, page in zip(indices, textos, doc)]
     indices = [i if c else None for i, c in zip(indices, con_texto)]
-    escaneado = doc.page_count > 0 and con_texto.count(False) * 2 >= doc.page_count
+    escaneado = con_texto.count(False) * 2 >= doc.page_count and any(_imagenes(page) for page in doc)
     ef = espacio_al_final(textos)
-    tablas = [] if escaneado else _tablas_documento(doc, indices, textos, ef)
+    tablas = [] if escaneado else _tablas_documento(doc, indices, textos, ef, avisos)
     lineas: list[Linea] = []
     alto = doc[0].rect.height if doc.page_count else 842.0
     if not escaneado:
         for i, idx in enumerate(indices, start=1):
             if idx is not None:
-                lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
+                try:
+                    lineas.extend(_lineas_pagina(idx, i, [t.bbox for t in tablas if t.pagina == i]))
+                except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
+                    avisos.append(f"página {i}: texto no legible ({motivo_error(e)}); se pierde esa página")
         cuerpo = quitar_cabeceras_y_pies(lineas, alto, doc.page_count)
         margenes = {l.texto for l in lineas} - {l.texto for l in cuerpo}
         lineas = cuerpo
     else:
         margenes = set()
     pdf = Pdf(ruta=Path(ruta), paginas=doc.page_count, textos=textos, tablas=tablas, escaneado=escaneado,
-              lineas=lineas, alto=alto, margenes=margenes)
+              lineas=lineas, alto=alto, margenes=margenes, avisos=avisos)
     doc.close()
     return pdf
+
+
+def abrir_pdf(ruta: str | Path):
+    """Abre un PDF o lanza `PdfIlegible` con un motivo claro: no es un PDF o está dañado, cifrado, sin páginas."""
+    import pymupdf
+
+    try:
+        doc = pymupdf.open(ruta, filetype="pdf")
+    except Exception as e:  # noqa: BLE001
+        raise PdfIlegible(f"no es un PDF válido o está dañado: {motivo_error(e, ruta)}") from None
+    if doc.needs_pass and not doc.authenticate(""):
+        doc.close()
+        raise PdfIlegible("PDF cifrado con contraseña")
+    if doc.page_count == 0:
+        doc.close()
+        raise PdfIlegible("PDF sin páginas")
+    return doc
+
+
+def _imagenes(page) -> bool:
+    try:
+        return bool(page.get_images())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _indice_pagina(page, num: int, avisos: list[str]) -> IndicePagina | None:
+    """Índice de caracteres de una página; si la página está dañada se pierde ella sola (con aviso)."""
+    try:
+        return IndicePagina(page)
+    except Exception as e:  # noqa: BLE001
+        avisos.append(f"página {num}: texto no legible ({motivo_error(e)}); se pierde esa página")
+        return None
 
 
 def leer(ruta: str | Path) -> Pdf:
@@ -474,19 +810,27 @@ def leer(ruta: str | Path) -> Pdf:
 
 # ---------------------------------------------------------------- 5. OCR de escaneados (Document Intelligence)
 
-# OCR de escaneados (Document Intelligence + plan B de visión). APAGADO por defecto hasta el siguiente merge request:
-# con False no se llama a ningún servicio ni se lee la caché de OCR (los escaneados quedan sin texto).
-OCR_ACTIVO = False
+# OCR de escaneados (Document Intelligence + plan B de visión). Encendido por defecto; los tests lo apagan y con la
+# variable de entorno EXTRACTOR_OCR=0 también se apaga (no se llama a ningún servicio ni se lee la caché de OCR).
+# Si Azure no responde o faltan las claves, se sigue sin OCR con un aviso: la ejecución nunca se cae por el OCR.
+OCR_ACTIVO = __import__("os").getenv("EXTRACTOR_OCR", "1").strip().lower() not in ("0", "no", "false")
 MODELO_OCR = "prebuilt-layout"
 MAX_HILOS_AZURE = 4  # llamadas simultáneas a Document Intelligence / visión
 REINTENTOS_AZURE = 5  # ante 429 (límite de peticiones)
 ESPERA_AZURE = 2.0  # segundos de la primera espera; se duplica en cada reintento
 ZOOM_VISION = 2.0  # resolución de la página que se envía al modelo de visión (144 ppp)
+ESPERA_MAX_OCR = 240  # segundos como mucho por documento en Document Intelligence (el análisis es asíncrono)
+FALLOS_SEGUIDOS_MAX = 3  # tras tantos fallos seguidos de un servicio (sin red, caído…), se deja de llamarlo
 ROLES_MARGEN = {"pageHeader", "pageFooter", "pageNumber"}
 ROLES_TITULO = {"title", "sectionHeading"}
 _log = __import__("logging").getLogger(__name__)
 _ocr_fallidos: set[str] = set()  # PDF (sha256) cuyo OCR ya falló en este proceso: no se reintenta
-_ocr_estado = {"sin_credenciales": False, "vision_sin_credenciales": False}
+_ocr_estado = {"sin_credenciales": False, "vision_sin_credenciales": False}  # servicio desactivado en este proceso
+_ocr_motivo: dict[str, str] = {}  # servicio → por qué se desactivó (sin secretos), para los avisos
+_ocr_fallos: dict[str, int] = {}  # servicio → fallos seguidos
+# PyMuPDF no admite varios hilos a la vez: el hilo del OCR y el principal se turnan con este candado (el principal lo
+# toma por PDF; el del OCR, solo para contar páginas y rasterizar las del plan B).
+PYMUPDF = __import__("threading").RLock()
 
 
 class ErrorConfiguracionAzure(RuntimeError):
@@ -552,12 +896,36 @@ def sha256_archivo(ruta: str | Path) -> str:
 
 
 def es_escaneado(ruta: str | Path) -> bool:
-    """Sin capa de texto en al menos la mitad de las páginas (y con imágenes): necesita OCR."""
+    """Sin capa de texto en al menos la mitad de las páginas (y con imágenes): necesita OCR. Cacheado por ruta,
+    fecha y tamaño del archivo (se pregunta varias veces por PDF)."""
+    p = Path(ruta).resolve()
+    st = p.stat()
+    return _es_escaneado(str(p), st.st_mtime, st.st_size)
+
+
+@lru_cache(maxsize=1024)
+def _es_escaneado(ruta: str, mtime: float, tam: int) -> bool:
     import pymupdf
 
-    with pymupdf.open(ruta) as doc:
-        vacias = sum(1 for p in doc if len(p.get_text("text").strip()) < MIN_CARACTERES_TEXTO and p.get_images())
-        return doc.page_count > 0 and vacias * 2 >= doc.page_count
+    try:
+        with PYMUPDF, pymupdf.open(ruta, filetype="pdf") as doc:
+            return _contar_escaneado(doc)
+    except Exception:  # noqa: BLE001 - un PDF dañado no es «escaneado»: lo dirá `leer`
+        return False
+
+
+def _contar_escaneado(doc) -> bool:
+    if doc.needs_pass:
+        return False
+    n, vacias, llenas = doc.page_count, 0, 0
+    for page in doc:  # una página sin imágenes no es escaneada: no hace falta leer su texto
+        if page.get_images() and len(page.get_text("text").strip()) < MIN_CARACTERES_TEXTO:
+            vacias += 1
+        else:
+            llenas += 1
+        if vacias * 2 >= n or llenas * 2 > n:  # ya se sabe la respuesta
+            break
+    return n > 0 and vacias * 2 >= n
 
 
 def _analizar(datos: bytes) -> dict:
@@ -566,9 +934,13 @@ def _analizar(datos: bytes) -> dict:
 
     from src.config import cliente_ocr
 
+    _sin_red_en_tests("Document Intelligence")
     poller = cliente_ocr().begin_analyze_document(MODELO_OCR, AnalyzeDocumentRequest(bytes_source=datos),
                                                   output_content_format="markdown")
-    return poller.result().as_dict()
+    resultado = poller.result(timeout=ESPERA_MAX_OCR)
+    if resultado is None:  # el poller devuelve None si el análisis no acaba a tiempo
+        raise TimeoutError(f"Document Intelligence no terminó en {ESPERA_MAX_OCR} s")
+    return resultado.as_dict()
 
 
 def _cache_ocr(sha: str) -> Path:
@@ -577,25 +949,59 @@ def _cache_ocr(sha: str) -> Path:
     return RAIZ / "cache" / "ocr" / f"{sha}.json"
 
 
+def _desactivar(clave: str, servicio: str, motivo: str) -> None:
+    """Deja de llamar a un servicio en este proceso (una sola vez en el log)."""
+    if not _ocr_estado[clave]:
+        _log.warning("%s desactivado: %s", servicio, motivo)
+    _ocr_estado[clave] = True
+    _ocr_motivo.setdefault(clave, motivo)
+
+
+def _fallo(clave: str, servicio: str, e: Exception, donde: str) -> None:
+    """Registra un fallo de un servicio. Claves que faltan o 401/404 lo desactivan ya; otros fallos (sin red,
+    tiempo agotado, 5xx), tras FALLOS_SEGUIDOS_MAX seguidos."""
+    motivo = _sin_secretos(str(e)) or type(e).__name__
+    if isinstance(e, ErrorConfiguracionAzure) or "Falta la variable" in str(e):
+        _desactivar(clave, servicio, motivo)
+        return
+    _ocr_fallos[clave] = _ocr_fallos.get(clave, 0) + 1
+    _log.warning("%s falló en %s: %s", servicio, donde, motivo)
+    if _ocr_fallos[clave] >= FALLOS_SEGUIDOS_MAX:
+        _desactivar(clave, servicio, f"{_ocr_fallos[clave]} fallos seguidos (último: {type(e).__name__})")
+
+
+def motivo_sin_ocr() -> str:
+    """Por qué un escaneado se ha quedado sin texto, para su aviso."""
+    if not OCR_ACTIVO:
+        return "OCR apagado"
+    partes = [f"{s}: {_ocr_motivo[c]}" for c, s in (("sin_credenciales", "Document Intelligence"),
+                                                      ("vision_sin_credenciales", "visión")) if c in _ocr_motivo]
+    return "; ".join(["OCR no disponible", *partes])
+
+
+def _sin_red_en_tests(servicio: str) -> None:
+    """Red de seguridad: ningún test llama a Azure aunque se olvide apagar el OCR (los tests simulan `_analizar` y
+    `_vision_png`)."""
+    import os
+
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        raise RuntimeError(f"{servicio}: los tests no llaman a servicios externos")
+
+
 def _di(ruta: Path) -> dict | None:
-    """Document Intelligence con reintentos. None si no está disponible (sin credenciales, sin red, error del servicio:
-    entonces entra el plan B); 401/404 paran la ejecución."""
+    """Document Intelligence con reintentos ante 429. None si no está disponible (sin claves, 401/404, sin red, error
+    del servicio): entonces entra el plan B. Nunca lanza."""
     sha = sha256_archivo(ruta)
     if sha in _ocr_fallidos or _ocr_estado["sin_credenciales"]:
         return None
     try:
-        return con_reintentos(_analizar, ruta.read_bytes(), servicio="Document Intelligence")
-    except ErrorConfiguracionAzure:
-        raise
-    except Exception as e:
+        res = con_reintentos(_analizar, ruta.read_bytes(), servicio="Document Intelligence")
+    except Exception as e:  # noqa: BLE001 - el OCR nunca para la ejecución
         _ocr_fallidos.add(sha)
-        if "Falta la variable" in str(e):
-            if not _ocr_estado["sin_credenciales"]:
-                _log.warning("Document Intelligence desactivado: %s", _sin_secretos(str(e)))
-            _ocr_estado["sin_credenciales"] = True
-        else:
-            _log.warning("Document Intelligence falló en %s: %s", ruta.name, _sin_secretos(str(e)))
+        _fallo("sin_credenciales", "Document Intelligence", e, ruta.name)
         return None
+    _ocr_fallos["sin_credenciales"] = 0
+    return res
 
 
 def ocr(ruta: str | Path) -> dict | None:
@@ -605,14 +1011,26 @@ def ocr(ruta: str | Path) -> dict | None:
     2. Plan B: si Document Intelligence no está disponible o falla en el documento, todas las páginas con el
        despliegue de visión (AZURE_OPENAI_DEPLOYMENT_VISION). Lo que se haga con visión queda en `_avisos`.
     None si no hay ni una cosa ni otra (el documento sigue como escaneado sin texto y la ejecución no se para).
-    401/404 de Azure lanzan `ErrorConfiguracionAzure`."""
-    import json
+    Nunca lanza: 401/404, claves que faltan o un servicio caído desactivan ese servicio con un aviso."""
+    try:
+        return _ocr(Path(ruta))
+    except Exception as e:  # noqa: BLE001 - p. ej. un PDF que no se puede rasterizar
+        _log.warning("OCR de %s no disponible: %s", Path(ruta).name, _sin_secretos(str(e)))
+        return None
 
-    ruta = Path(ruta)
+
+def _ocr(ruta: Path) -> dict | None:
+    import json
+    import os
+    import threading
+
     sha = sha256_archivo(ruta)
     f = _cache_ocr(sha)
     if f.exists():
-        return json.loads(f.read_text(encoding="utf-8"))["resultado"]
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))["resultado"]
+        except (OSError, ValueError, KeyError):
+            pass  # caché corrupta: se vuelve a pedir
     if not OCR_ACTIVO:
         return None
     resultado = _di(ruta)
@@ -623,8 +1041,10 @@ def ocr(ruta: str | Path) -> dict | None:
     if resultado is None:
         return None
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": ruta.name, "resultado": resultado},
-                            ensure_ascii=False), encoding="utf-8")
+    tmp = f.with_suffix(f".{os.getpid()}-{threading.get_ident()}.tmp")  # atómico: varios hilos pueden coincidir
+    tmp.write_text(json.dumps({"modelo": MODELO_OCR, "sha256": sha, "archivo": ruta.name, "resultado": resultado},
+                              ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
     return resultado
 
 
@@ -633,11 +1053,14 @@ def precargar_ocr(rutas: list[Path], hilos: int | None = None) -> None:
     y asíncrono). El primero va solo: si faltan las credenciales, no se lanzan los demás."""
     if not OCR_ACTIVO:
         return
-    pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(sha256_archivo(r)).exists()]
-    if not pendientes:
-        return
-    ocr(pendientes[0])
-    en_paralelo(ocr, pendientes[1:], hilos)
+    try:
+        pendientes = [r for r in rutas if es_escaneado(r) and not _cache_ocr(_sha(Path(r))).exists()]
+        if not pendientes:
+            return
+        ocr(pendientes[0])
+        en_paralelo(ocr, pendientes[1:], hilos)
+    except Exception as e:  # noqa: BLE001 - lo que falte se pedirá (o no) al leer cada PDF
+        _log.warning("Precarga del OCR interrumpida: %s", _sin_secretos(str(e)))
 
 
 # ---------------------------------------------------------------- 5b. Plan B: transcripción con el modelo de visión
@@ -650,19 +1073,40 @@ def _vision_png(png: bytes) -> str:
 
     from src.config import cliente_llm, despliegue
 
+    _sin_red_en_tests("Visión")
     mensajes = [{"role": "system", "content": PROMPT_VISION},
                 {"role": "user", "content": [
                     {"type": "text", "text": "Transcribe esta página."},
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]
     for _ in range(2):
-        r = con_reintentos(lambda: cliente_llm().chat.completions.create(
-            model=despliegue("vision"), messages=mensajes, temperature=0, response_format={"type": "json_object"}),
-            servicio="Visión (Azure OpenAI)")
+        r = con_reintentos(lambda: _crear_vision(cliente_llm(), despliegue("vision"), mensajes),
+                           servicio="Visión (Azure OpenAI)")
         try:
             return TranscripcionPagina.model_validate_json(r.choices[0].message.content or "").markdown
         except ValidationError:
             continue
     raise ValueError("la salida del modelo de visión no es un JSON válido de TranscripcionPagina")
+
+
+# Parámetros que el despliegue de visión rechaza (algunos modelos solo admiten la temperatura por defecto): se
+# aprenden en la primera llamada y no se vuelven a mandar.
+_vision_sin: set[str] = set()
+
+
+def _crear_vision(cliente, modelo: str, mensajes: list):
+    """Llamada al modelo de visión con temperatura 0 y salida JSON; si el despliegue rechaza alguno de los dos
+    (400 que lo nombra), se repite sin él."""
+    opcionales = {"temperature": 0, "response_format": {"type": "json_object"}}
+    while True:
+        kw = {k: v for k, v in opcionales.items() if k not in _vision_sin}
+        try:
+            return cliente.chat.completions.create(model=modelo, messages=mensajes, **kw)
+        except Exception as e:
+            rechazado = next((k for k in kw if _estado_http(e) == 400 and k in str(e)), None)
+            if rechazado is None:
+                raise
+            _log.info("El despliegue de visión no admite '%s': se llama sin él", rechazado)
+            _vision_sin.add(rechazado)
 
 
 def _cache_vision(sha_png: str) -> Path:
@@ -683,13 +1127,10 @@ def _vision_pagina(png: bytes) -> str | None:
         return None
     try:
         md = _vision_png(png)
-    except ErrorConfiguracionAzure:
-        raise
-    except Exception as e:
-        if "Falta la variable" in str(e):
-            _ocr_estado["vision_sin_credenciales"] = True
-        _log.warning("Visión no disponible: %s", _sin_secretos(str(e)))
+    except Exception as e:  # noqa: BLE001 - el plan B tampoco para la ejecución
+        _fallo("vision_sin_credenciales", "Visión (Azure OpenAI)", e, "una página")
         return None
+    _ocr_fallos["vision_sin_credenciales"] = 0
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"markdown": md}, ensure_ascii=False), encoding="utf-8")
     return md
@@ -699,7 +1140,7 @@ def vision_paginas(ruta: Path, paginas: list[int]) -> dict[int, str]:
     """{página: markdown} de las páginas pedidas (1-based), con las llamadas en paralelo y en orden."""
     import pymupdf
 
-    with pymupdf.open(ruta) as doc:
+    with PYMUPDF, pymupdf.open(ruta) as doc:
         pngs = [doc[n - 1].get_pixmap(matrix=pymupdf.Matrix(ZOOM_VISION, ZOOM_VISION)).tobytes("png") for n in paginas]
     textos = en_paralelo(_vision_pagina, pngs)
     return {n: md for n, md in zip(paginas, textos) if md}
@@ -743,7 +1184,7 @@ def resultado_desde_markdown(paginas_md: dict[int, str], ancho: float = 8.5, alt
 def _num_paginas(ruta: Path) -> int:
     import pymupdf
 
-    with pymupdf.open(ruta) as d:
+    with PYMUPDF, pymupdf.open(ruta) as d:
         return d.page_count
 
 
@@ -861,9 +1302,9 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
       salen de `boundingRegions` (en pulgadas en los PDF → × 72).
     """
     contenido = res.get("content", "")
-    paginas = res.get("pages", [])
+    paginas = [p for p in res.get("pages", []) if isinstance(p, dict) and isinstance(p.get("pageNumber"), int)]
     factor = {p["pageNumber"]: (72.0 if p.get("unit", "inch") == "inch" else 1.0) for p in paginas}
-    alto = paginas[0]["height"] * factor[paginas[0]["pageNumber"]] if paginas else 842.0
+    alto = (paginas[0].get("height") or 11.0) * factor[paginas[0]["pageNumber"]] if paginas else 842.0
     roles = sorted((s["offset"], s["offset"] + s["length"], p.get("role"))
                    for p in res.get("paragraphs", []) if p.get("role") for s in p.get("spans", []))
 
@@ -872,47 +1313,73 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
 
     tablas: list[Tabla] = []
     exclusiones: dict[int, list[tuple]] = {}
+    avisos = list(res.get("_avisos", []))
     for t in res.get("tables", []):
-        regiones = t.get("boundingRegions") or []
-        if not regiones:
+        try:
+            tabla = _tabla_ocr(t, contenido, factor, exclusiones)
+        except Exception as e:  # noqa: BLE001 - se pierde esa tabla, no el documento
+            avisos.append(f"una tabla del OCR no se puede leer ({motivo_error(e)})")
             continue
-        for reg in regiones:
-            n = reg["pageNumber"]
-            exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
-        html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
-        filas = next(iter(tablas_html(html)), None)
-        if filas is None:  # sin HTML: rejilla desde las celdas
-            n_f, n_c = t.get("rowCount", 0), t.get("columnCount", 0)
-            filas = [["" for _ in range(n_c)] for _ in range(n_f)]
-            for c in t.get("cells", []):
-                filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
-        filas = [f for f in filas if any(f)]
-        if filas:
-            n = regiones[0]["pageNumber"]
-            tablas.append(Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas))
+        if tabla:
+            tablas.append(tabla)
     textos, lineas, de_margen = [], [], set()
     for p in paginas:
-        n, f = p["pageNumber"], factor[p["pageNumber"]]
-        textos.append("\n".join(l["content"] for l in p.get("lines", [])))
-        for l in p.get("lines", []):
-            off = l["spans"][0]["offset"] if l.get("spans") else -1
-            r = rol(off)
-            caja = _caja(l["polygon"], f)
-            if r in ROLES_MARGEN:
-                de_margen.add(l["content"].strip())
-                continue
-            if _dentro(caja, exclusiones.get(n, [])):
-                continue
-            texto = l["content"].strip()
-            titulo = r in ROLES_TITULO or bool(RE_APARTADO.match(texto) and len(texto) < 90 and not texto.endswith("."))
-            lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
-                                tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
+        try:
+            texto, de_la_pagina = "\n".join(normalizar_ocr(l["content"]) for l in p.get("lines", [])), \
+                _lineas_ocr(p, factor, rol, exclusiones, de_margen)
+        except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
+            avisos.append(f"página {p['pageNumber']}: OCR no legible ({motivo_error(e)}); se pierde esa página")
+            textos.append("")
+            continue
+        textos.append(texto)
+        lineas.extend(de_la_pagina)
     lineas.sort(key=lambda l: (l.pagina, round(l.y0), l.x0))
-    cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas))
+    cuerpo = quitar_cabeceras_y_pies(lineas, alto, len(paginas), difuso=True, conocidos=de_margen)
     return Pdf(ruta=ruta, paginas=len(paginas), textos=textos, tablas=sorted(tablas, key=lambda t: (t.pagina, t.bbox[1])),
                escaneado=True, lineas=cuerpo, alto=alto,
-               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True,
-               avisos=list(res.get("_avisos", [])))
+               margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
+
+
+def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabla | None:
+    regiones = t.get("boundingRegions") or []
+    if not regiones:
+        return None
+    for reg in regiones:
+        n = reg["pageNumber"]
+        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
+    html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
+    filas = next(iter(tablas_html(html)), None)
+    if filas is None:  # sin HTML: rejilla desde las celdas
+        n_f, n_c = t.get("rowCount", 0), t.get("columnCount", 0)
+        filas = [["" for _ in range(n_c)] for _ in range(n_f)]
+        for c in t.get("cells", []):
+            filas[c["rowIndex"]][c["columnIndex"]] = limpiar(c.get("content", ""))
+    filas = _corregir_tabla_ocr([f for f in filas if any(f)])
+    if not filas:
+        return None
+    n = regiones[0]["pageNumber"]
+    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas)
+
+
+def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set) -> list[Linea]:
+    lineas = []
+    n, f = p["pageNumber"], factor.get(p["pageNumber"], 72.0)
+    for l in p.get("lines", []):
+        off = l["spans"][0]["offset"] if l.get("spans") else -1
+        r = rol(off)
+        caja = _caja(l["polygon"], f)
+        if r in ROLES_MARGEN:
+            de_margen.add(normalizar_ocr(l["content"].strip()))
+            continue
+        if _dentro(caja, exclusiones.get(n, [])):
+            continue
+        texto = normalizar_ocr(l["content"].strip())
+        m_ap = RE_APARTADO.match(texto)
+        titulo = r in ROLES_TITULO or bool(m_ap and len(texto) < 90 and not texto.endswith(".")
+                                           and m_ap.group(2)[:1].isupper())
+        lineas.append(Linea(pagina=n, y0=caja[1], y1=caja[3], x0=caja[0], x1=caja[2], texto=texto,
+                            tam=12.0 if titulo else 10.0, negrita=titulo, inicio_negrita=texto if titulo else ""))
+    return lineas
 
 
 def rutas_pdf(rutas: list[str] | str | Path | None) -> list[Path]:
@@ -966,6 +1433,39 @@ def cabecera(texto_portada: str) -> tuple[str, dict[str, str]]:
     if actual is not None:
         pares[actual] = limpiar("\n".join(valor))
     return limpiar("\n".join(titulo)), pares
+
+
+# Separadores que el OCR confunde con el guion dentro de un código ('SUP:SEC-VIG', 'STD.SEC-001', 'ISMS–POL').
+RE_GUION_OCR = re.compile(r"(?<=[A-Z0-9])\s*[:;.,_‐-―]\s*(?=[A-Z0-9])")
+
+
+def codigo_portada(portada: str, cab: dict[str, str], ocr: bool = False) -> tuple[str, str | None]:
+    """(código, texto leído si hubo que corregirlo). El valor de «Documento» puede traer pegado lo que el OCR lee
+    debajo (un sello, otra celda): se prueba cada renglón del valor, luego el valor entero (código partido en dos
+    renglones) y luego 'Documento X' en un mismo renglón. Con OCR, además, se corrigen los separadores que confunde
+    con el guion. "" si no hay ninguno."""
+    renglones: list[str] = []
+    lineas = [l.strip() for l in portada.splitlines()]
+    claves = {_sin_tildes(c) for c in CLAVES_CABECERA}
+    for i, l in enumerate(lineas):
+        if _sin_tildes(l) == CAB_CODIGO:
+            for sig in lineas[i + 1:]:
+                if _sin_tildes(sig) in claves or FIN_CABECERA.match(sig):
+                    break
+                if sig:
+                    renglones.append(sig)
+            break
+    m = RE_CODIGO_PORTADA.search(portada)
+    candidatos = [*renglones, cab.get(CAB_CODIGO, ""), *([m.group(1)] if m else [])]
+    for c in candidatos:
+        if RE_CODIGO.match(c.replace(" ", "")):
+            return c.replace(" ", ""), None
+    if ocr:
+        for c in candidatos:
+            corregido = RE_GUION_OCR.sub("-", c.strip()).replace(" ", "")
+            if RE_CODIGO.match(corregido):
+                return corregido, c.strip()
+    return "", None
 
 
 def _historial(pdf: Pdf) -> list[dict[str, str]]:
@@ -1045,6 +1545,19 @@ def _codigo_fichero(ruta: Path) -> str | None:
     return m.group(1) if m else None
 
 
+RE_VERSION_PORTADA = re.compile(r"\s*[vV]?\s*(\d+)\s*[.:,]\s*(\d+)(?![\d.])")
+
+
+def version_portada(valor: str | None) -> str | None:
+    """Versión de la portada. En un escaneado el OCR pega al valor lo que hay al lado (un sello 'N.º 4179/2026', la
+    marca de clasificación) o cambia el punto ('1:0'): se queda el número de versión del principio ('1.0'). Sin un
+    número así, el valor tal cual (o None si está vacío)."""
+    if not valor or not valor.strip():
+        return None
+    m = RE_VERSION_PORTADA.match(valor)
+    return f"{m.group(1)}.{m.group(2)}" if m else valor.strip()
+
+
 def documento(ruta: str | Path) -> Documento:
     """Cabecera de un PDF → `Documento` (sin `vigente`: eso lo pone `documentos()` con LISTA-DOC)."""
     return extraer_pdf(ruta).documento.model_copy()
@@ -1057,14 +1570,13 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
       patrón genérico (`RE_CODIGO_FICHERO`) y aviso visible."""
     portada = "\n".join(l for l in (pdf.textos[0] if pdf.textos else "").splitlines() if l.strip() not in pdf.margenes)
     titulo, cab = cabecera(portada)
-    codigo = cab.get(CAB_CODIGO, "").replace(" ", "")
-    if not RE_CODIGO.match(codigo):
-        m = RE_CODIGO_PORTADA.search(portada)
-        codigo = m.group(1) if m else ""
+    codigo, leido = codigo_portada(portada, cab, pdf.ocr)
     avisos: list[str] = []
+    if leido:
+        avisos.append(f"{codigo}: código de la portada corregido del OCR ('{leido}')")
     if not codigo and pdf.escaneado:
         codigo = _codigo_fichero(ruta) or ""
-        motivo = "portada ilegible con OCR y visión" if pdf.ocr else "OCR no disponible"
+        motivo = "portada ilegible con OCR y visión" if pdf.ocr else motivo_sin_ocr()
         if codigo:
             avisos.append(f"{codigo}: código tomado del nombre del archivo ({motivo})")
         else:
@@ -1072,7 +1584,7 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
     elif not codigo:
         avisos.append(f"{ruta.name}: sin código en la portada (codigo vacío; el grafo lo descarta)")
     avisos += [f"{codigo or ruta.name}: {a}" for a in pdf.avisos]
-    version = cab.get(CAB_VERSION) or None
+    version = version_portada(cab.get(CAB_VERSION))
     nivel = _nivel(cab.get(CAB_TIPO, ""), titulo or ruta.stem.replace("_", " "))
     return Documento(
         codigo=codigo,
@@ -1097,10 +1609,21 @@ def documentos(rutas: list[str] | str | Path | None, demo: bool = False) -> list
 def _documentos(rutas) -> list[Documento]:
     """Implementación de `documentos()`; la usan también `parametros()` y `clausulas_estandar()`, que no deben
     depender de que alguien sustituya la función pública."""
+    import threading
+
     pdfs = rutas_pdf(rutas)
-    precargar_ocr(pdfs)
-    precalcular(pdfs)
-    docs = [documento(r) for r in pdfs]
+    escaneados = {r for r in pdfs if es_escaneado(r)}  # en el hilo principal: queda cacheado para el del OCR
+    # El OCR (esperas de red, en hilos) va en segundo plano mientras se leen los PDF de texto; los escaneados se
+    # leen al final, cuando su OCR ya está en la caché (así nunca se pide dos veces el mismo documento).
+    ocr_en_curso = threading.Thread(target=precargar_ocr, args=(pdfs,), name="precarga-ocr", daemon=True)
+    ocr_en_curso.start()
+    texto = [r for r in pdfs if r not in escaneados]
+    precalcular(texto)
+    for r in texto:
+        with PYMUPDF:
+            extraer_o_aviso(r)  # un PDF ilegible se salta aquí y se avisa en `avisos()`
+    ocr_en_curso.join()
+    docs = [ext.documento.model_copy() for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
     marcar_vigentes(docs, lista_maestra(docs))
     return docs
 
@@ -1125,7 +1648,12 @@ def lista_maestra(docs: list[Documento]) -> dict[str, list[dict]]:
     for d in docs:
         if d.nivel != "lista_maestra" or not d.ruta:
             continue
-        for r in requisitos_documento(d.ruta, d):
+        try:
+            reqs = requisitos_documento(d.ruta, d)
+        except Exception as e:  # noqa: BLE001 - sin esa lista, la vigencia queda sin decidir
+            _log.warning("Lista maestra %s no legible: %s", d.codigo, motivo_error(e, d.ruta))
+            continue
+        for r in reqs:
             if not r.columnas:
                 continue
             col = {_sin_tildes(k): v for k, v in r.columnas.items()}
@@ -1192,6 +1720,11 @@ class _Apartado:
     parrafos: list[str] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)
     subapartados: int = 0
+    texto_titulo: str = ""  # línea del título tal cual está en el PDF: '6.4 Identidad y control de accesos (IS.I.OR.210)'
+
+    @property
+    def linea(self) -> str:
+        return self.texto_titulo or f"{self.num} {self.titulo}".strip()
 
 
 @dataclass
@@ -1256,13 +1789,18 @@ def _inicio_req(l: Linea, exigir_negrita: bool = True) -> str | None:
     return m.group(1)
 
 
-def clausula_declarada(texto: str) -> str | None:
-    """Cláusula que cita el propio texto: 'Tipo: Riesgo · IS.I.OR.205 / .210 · …' → 'IS.I.OR.205 / IS.I.OR.210'.
+def clausula_declarada(texto: str, titulo: str | None = None) -> str | None:
+    """Cláusula que declara el propio texto: 'Tipo: Riesgo · IS.I.OR.205 / .210 · …' → 'IS.I.OR.205 / IS.I.OR.210'.
 
-    Si hay un «Tipo: …», manda la cláusula que va detrás; si no, la primera del texto.
+    Si hay cola «Tipo: …», manda la cláusula de la cola; si la cola no trae ninguna, la primera del título del
+    apartado (`titulo`); si no hay cola, la primera del texto y, si tampoco, la del título.
     """
-    tramo = texto[texto.rfind("Tipo:"):] if "Tipo:" in texto else texto
-    m = RE_CLAUSULA_DECL.search(tramo) or RE_CLAUSULA_DECL.search(texto)
+    if "Tipo:" in texto:
+        m = RE_CLAUSULA_DECL.search(texto[texto.rfind("Tipo:"):])
+    else:
+        m = RE_CLAUSULA_DECL.search(texto)
+    if not m and titulo:
+        m = RE_CLAUSULA_DECL.search(titulo)
     if not m:
         return None
     base = re.sub(r"\s+", "", m.group(0).split("/")[0].split(",")[0])
@@ -1366,7 +1904,8 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
             m_ap = None  # numeración que retrocede en el primer nivel: es una lista en negrita, no un apartado
         if m_ap:
             cerrar_req()
-            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina, y0=l.y0)
+            actual = _Apartado(num=m_ap.group(1), titulo=m_ap.group(2).strip(), pagina=l.pagina, y0=l.y0,
+                               texto_titulo=limpiar(l.texto))
             padre = actual.num.rsplit(".", 1)[0] if "." in actual.num else None
             for a in reversed(apartados):
                 if a.num == padre:
@@ -1379,6 +1918,7 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
         if ultimo_titulo is previa and previa is not None and actual and l.negrita and l.tam == previa.tam \
                 and l.pagina == previa.pagina and l.y0 - previa.y0 <= salto and not _inicio_req(l, exigir_negrita):
             actual.titulo = limpiar(actual.titulo + "\n" + l.texto)
+            actual.texto_titulo = limpiar(actual.texto_titulo + "\n" + l.texto)
             previa = ultimo_titulo = l
             continue
         if m_pie := RE_PIE.match(l.texto):
@@ -1417,14 +1957,21 @@ def recorrer(pdf: Pdf, exigir_negrita: bool | None = None) -> tuple[list[_Aparta
 
 
 def _prosa(pdf: Pdf, doc: Documento, recorrido=None) -> list[Requisito]:
+    """Requisitos de prosa. `seccion` = línea del título del apartado ('6.4 Identidad… (IS.I.OR.210)'); la
+    ubicación usa solo su número ('C2L-SEC-025 (§6.4)'). Texto literal en una sola línea (párrafos unidos por un
+    espacio, sin cabeceras ni pies de página, que ya se quitaron al leer)."""
     apartados, bloques, _ = recorrido or recorrer(pdf)
+    lineas_titulo: dict[str, str] = {}
+    for a in apartados:
+        lineas_titulo.setdefault(a.num, a.linea)
     out: list[Requisito] = []
     for b in bloques:
-        texto = "\n".join(_cerrar_parrafo(p) for p in b.parrafos)
+        texto = limpiar(" ".join(_cerrar_parrafo(p) for p in b.parrafos))  # listas incluidas: todo en una línea
+        titulo = lineas_titulo.get(b.seccion) if b.seccion else None
         out.append(Requisito(
-            id=b.id, texto=texto, tipo=_tipo_requisito(texto), seccion=b.seccion, pagina=b.pagina,
+            id=b.id, texto=texto, tipo=_tipo_requisito(texto), seccion=titulo, pagina=b.pagina,
             documento=doc.codigo, ubicacion=f"{b.id} (§{b.seccion})" if b.seccion else b.id, canal="prosa",
-            clausula_declarada=clausula_declarada(texto), referencias=referencias(texto, b.id, doc.codigo),
+            clausula_declarada=clausula_declarada(texto, titulo), referencias=referencias(texto, b.id, doc.codigo),
         ))
     for a in apartados:
         texto = "\n".join(a.parrafos) or a.titulo
@@ -1432,7 +1979,7 @@ def _prosa(pdf: Pdf, doc: Documento, recorrido=None) -> list[Requisito]:
         ubic = f"Capítulo {a.num} (§{a.num})" if nivel_superior and a.subapartados else f"§{a.num}"
         refs = [*a.ids, *[r for r in referencias(texto, None, doc.codigo) if r not in a.ids]]
         out.append(Requisito(
-            id=f"§{a.num}", texto=texto, seccion=a.num, pagina=a.pagina, documento=doc.codigo, ubicacion=ubic,
+            id=f"§{a.num}", texto=texto, seccion=a.linea, pagina=a.pagina, documento=doc.codigo, ubicacion=ubic,
             canal="prosa", clausula_declarada=clausula_declarada(a.titulo), referencias=refs,
         ))
     return out
@@ -1473,6 +2020,15 @@ def _seccion_en(apartados: list[_Apartado], pagina: int, y: float) -> _Apartado 
 
 def _hay_texto_entre(pdf: Pdf, desde: tuple[int, float], hasta: tuple[int, float]) -> bool:
     return any(desde < (l.pagina, l.y0) < hasta for l in pdf.lineas)
+
+
+def misma_cabecera(a: list[str], b: list[str], difuso: bool = False) -> bool:
+    """¿Es `a` la cabecera `b` repetida? Con OCR, basta con que se parezcan en un 90 % ('proveedor.' / 'proveedor')."""
+    if _norm(a) == _norm(b):
+        return True
+    from difflib import SequenceMatcher
+
+    return difuso and len(a) == len(b) and SequenceMatcher(None, " ".join(_norm(a)), " ".join(_norm(b))).ratio() >= 0.9
 
 
 def es_resto_de_fila(anterior: list[str], fila: list[str]) -> bool:
@@ -1521,7 +2077,7 @@ def tablas_logicas(pdf: Pdf, apartados: list[_Apartado], pies: list[Pie]) -> lis
         previa = out[-1] if out else None
         if pendiente is None and previa and pagina > previa.paginas[-1] and len(t.filas[0]) == len(previa.cabecera) \
                 and fin_anterior and not _hay_texto_entre(pdf, fin_anterior, (pagina, y)):
-            filas = t.filas[1:] if _norm(t.filas[0]) == _norm(previa.cabecera) else t.filas
+            filas = t.filas[1:] if misma_cabecera(t.filas[0], previa.cabecera, pdf.ocr) else t.filas
             if filas and previa.filas and es_resto_de_fila(previa.filas[-1], filas[0]):
                 previa.filas[-1] = [_unir_celdas(a, b) for a, b in zip(previa.filas[-1], filas[0])]
                 filas = filas[1:]
@@ -1628,6 +2184,15 @@ def claves_de_fila(t: TablaLogica) -> list[tuple[str, str]]:
             for i, (v, u) in enumerate(claves, start=1)]
 
 
+def sin_columnas_vacias(t: "TablaLogica") -> None:
+    """Quita las columnas sin cabecera ni valores en ninguna fila (artefacto de la lectura de la tabla)."""
+    n = len(t.cabecera)
+    vacias = {j for j in range(n) if not t.cabecera[j].strip() and all(j >= len(f) or not f[j].strip() for f in t.filas)}
+    if vacias and len(vacias) < n:
+        t.cabecera = [c for j, c in enumerate(t.cabecera) if j not in vacias]
+        t.filas = [[c for j, c in enumerate(f) if j not in vacias] for f in t.filas]
+
+
 def _cabeceras_unicas(cabecera: list[str]) -> list[str]:
     out: list[str] = []
     for j, h in enumerate(cabecera):
@@ -1648,6 +2213,10 @@ def _ubic_tabla(t: TablaLogica) -> str:
 def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie]) -> list[Requisito]:
     out: list[Requisito] = []
     for t in tablas_logicas(pdf, apartados, pies):
+        sin_columnas_vacias(t)
+        if pdf.ocr and t.filas:  # IDs deformados por el OCR, con la tabla ya unida entre páginas
+            ids = normalizar_ids_columna([f[0] if f else "" for f in t.filas])
+            t.filas = corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)])
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None
@@ -1765,13 +2334,16 @@ CLAUSULA_POR_TEMA = [
     ("autoridad competente", "IS.I.OR.230"), ("hallazgo", "IS.I.OR.225"),
     ("proveedor", "IS.I.OR.235"), ("subcontrat", "IS.I.OR.235"), ("contratad", "IS.I.OR.235"),
     ("incidente", "IS.I.OR.220"), ("respuesta", "IS.I.OR.220"), ("recuperaci", "IS.I.OR.220"),
+    # Restaurar y corregir un fallo es recuperación (IS.I.OR.220 «detección, respuesta y recuperación»); tener la
+    # copia (frecuencia, antigüedad, fuera de línea) es una medida técnica (IS.I.OR.210, más abajo con «copia»).
+    ("restauraci", "IS.I.OR.220"), ("fallid", "IS.I.OR.220"),
     ("formaci", "IS.I.OR.240"), ("competencia", "IS.I.OR.240"), ("personal", "IS.I.OR.240"),
     ("conservaci", "IS.I.OR.245"), ("retenci", "IS.I.OR.245"), ("registro", "IS.I.OR.245"),
     ("sincronizaci", "IS.I.OR.245"),
     # Medidas técnicas: son tratamiento del riesgo (IS.I.OR.210).
     ("acceso", "IS.I.OR.210"), ("revoca", "IS.I.OR.210"), ("contrase", "IS.I.OR.210"), ("sesi[oó]n", "IS.I.OR.210"), ("cuenta", "IS.I.OR.210"),
     ("cifrado", "IS.I.OR.210"), ("clave", "IS.I.OR.210"), ("cript", "IS.I.OR.210"), ("vulnerab", "IS.I.OR.210"),
-    ("parche", "IS.I.OR.210"), ("copia", "IS.I.OR.210"), ("restauraci", "IS.I.OR.210"), ("excepci", "IS.I.OR.210"),
+    ("parche", "IS.I.OR.210"), ("copia", "IS.I.OR.210"), ("excepci", "IS.I.OR.210"),
     ("manual", "IS.I.OR.250"), ("cambio", "IS.I.OR.255"),
     ("auditor", "IS.I.OR.260"), ("revisi[oó]n por la direcci", "IS.I.OR.260"), ("correctiva", "IS.I.OR.260"),
     ("evaluaci[oó]n de riesgos", "IS.I.OR.205"), ("nivel", "IS.I.OR.205"), ("riesgo", "IS.I.OR.210"),
@@ -1795,15 +2367,142 @@ def _comparacion(contexto: str) -> str:
 def _clausula_tema(citas: list[str], *textos: str) -> str | None:
     """Punto de Part-IS de un parámetro: el que citen su celda de valor o su columna «Origen» (`citas`); si no, por
     tema, mirando los textos en orden (nombre del parámetro, título del apartado): manda el primero reconocible."""
-    for texto in citas:
+    return clausula_parametro([("", c) for c in citas], [("", t) for t in textos])[0]
+
+
+# Cómo se elige la cláusula de un parámetro cuando el estándar no la cita (ver `clausula_parametro`). Medido el 26/11
+# contra las 36 de STD-SEC-001: similitud sola 12/36, desempate por similitud 33/36 (cambia 3 sin motivo), temas con
+# similitud solo de respaldo 36/36. La similitud léxica no salva el idioma (Part-IS en inglés, el estándar en español).
+MODO_CLAUSULA = "respaldo"  # "temas" | "respaldo" | "mixto" | "similitud"
+
+
+def _temas(texto: str) -> list[tuple[str, str]]:
+    t = _sin_tildes(texto or "")
+    return [(patron, clausula) for patron, clausula in CLAUSULA_POR_TEMA if re.search(_sin_tildes(patron), t)]
+
+
+def clausula_parametro(citas: list[tuple[str, str]], temas: list[tuple[str, str]], sim=None,
+                       modo: str | None = None) -> tuple[str | None, str]:
+    """(cláusula, de dónde sale). `citas` y `temas` son pares (origen, texto) ordenados del más cercano al más
+    lejano.
+
+    1. Manda la cláusula que **cite** cualquiera de las citas (celda del valor, columna «Origen», título del
+       subapartado y luego del apartado padre).
+    2. Si ninguna cita una, según `modo` (por defecto `MODO_CLAUSULA`):
+       - "temas": el primer **tema** reconocible (`CLAUSULA_POR_TEMA`) en el nombre/frase, los títulos o el texto.
+       - "similitud": el punto IS.I.OR.2xx más parecido (`sim`, TF-IDF) a todos esos textos juntos.
+       - "respaldo" (por defecto): temas; la similitud solo decide si no hay **ningún** tema.
+       - "mixto": como "respaldo" y, además, la similitud **desempata** cuando el primer texto con tema apunta a
+         varios puntos distintos.
+    """
+    modo = modo or MODO_CLAUSULA
+    for origen, texto in citas:
         if m := RE_CLAUSULA_DECL.search(texto or ""):
-            return m.group(0).split("/")[0].strip()
-    for texto in textos:
-        t = _sin_tildes(texto or "")
-        for patron, clausula in CLAUSULA_POR_TEMA:
-            if re.search(_sin_tildes(patron), t):
-                return clausula
-    return None
+            return m.group(0).split("/")[0].strip(), f"cita en {origen}" if origen else "cita"
+    contexto = "\n".join(t for _, t in temas if t)
+    if modo == "similitud" and sim is not None and (mejor := sim.mejor(contexto)):
+        return mejor, "similitud con el texto de Part-IS"
+    for origen, texto in temas:
+        casan = _temas(texto)
+        if not casan:
+            continue
+        donde = f" en {origen}" if origen else ""
+        distintos = list(dict.fromkeys(c for _, c in casan))
+        if modo == "mixto" and sim is not None and len(distintos) > 1 and (mejor := sim.mejor(contexto, distintos)):
+            patron = next(p for p, c in casan if c == mejor)
+            return mejor, f"tema «{patron}»{donde} (desempate por similitud entre {', '.join(distintos)})"
+        return casan[0][1], f"tema «{casan[0][0]}»{donde}"
+    if modo in ("respaldo", "mixto", "similitud") and sim is not None and (mejor := sim.mejor(contexto)):
+        return mejor, "similitud con el texto de Part-IS (sin tema)"
+    return None, "sin cláusula"
+
+
+# ---------------------------------------------------------------- Cláusula por similitud de texto (sin LLM)
+#
+# Cuando el estándar no cita la cláusula, se puede elegir comparando el nombre y el contexto del parámetro con el
+# texto de cada punto IS.I.OR.2xx (norma + AMC + GM de datos/normativa.json, en inglés) y, si el propio estándar trae
+# una tabla de correspondencia con Part-IS («IS.I.OR.220 | Incidentes: detección, respuesta y recuperación»), con su
+# título en español. TF-IDF sobre palabras sin tildes y n-gramas de 4 letras (atrapan parecidos entre idiomas:
+# 'incidente'/'incident', 'auditoría'/'audit'). Coseno; gana el punto más parecido.
+
+PALABRAS_VACIAS = set("""a al and are as at be by con de del el en es for from has in is it la las los of on or para
+por que se su the to un una with y o e u its this that shall which be been""".split())
+RE_PUNTO_ISOR = re.compile(r"^IS\.I\.OR\.2\d\d$")
+
+
+def _rasgos(texto: str) -> Counter:
+    palabras = [w for w in re.findall(r"[a-z]{3,}", _sin_tildes(texto or "")) if w not in PALABRAS_VACIAS]
+    c = Counter(palabras)
+    for w in palabras:
+        if len(w) >= 5:
+            c.update(f"#{w[i:i + 4]}" for i in range(len(w) - 3))
+    return c
+
+
+@lru_cache(maxsize=4)
+def _documentos_normativa(ruta: str) -> dict[str, str]:
+    """{punto: texto} de los puntos IS.I.OR.2xx con su AMC y GM (`padre`)."""
+    import json
+
+    try:
+        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for c in datos:
+        punto = c.get("id") if RE_PUNTO_ISOR.match(c.get("id") or "") else c.get("padre")
+        if punto and RE_PUNTO_ISOR.match(punto):
+            out.setdefault(punto, []).append(f"{c.get('titulo', '')}\n{c.get('texto', '')}")
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+class SimilitudClausulas:
+    """TF-IDF + coseno entre un texto y cada punto IS.I.OR.2xx."""
+
+    def __init__(self, documentos: dict[str, str]):
+        self.puntos = sorted(documentos)
+        rasgos = {p: _rasgos(documentos[p]) for p in self.puntos}
+        n = len(self.puntos) or 1
+        df = Counter(t for r in rasgos.values() for t in r)
+        self.idf = {t: math.log((1 + n) / (1 + d)) + 1 for t, d in df.items()}
+        self.vectores = {p: self._pesar(r) for p, r in rasgos.items()}
+
+    def _pesar(self, r: Counter) -> dict[str, float]:
+        v = {t: (1 + math.log(f)) * self.idf.get(t, 0.0) for t, f in r.items() if t in self.idf}
+        norma = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {t: x / norma for t, x in v.items()}
+
+    def puntuar(self, texto: str, candidatos: list[str] | None = None) -> list[tuple[float, str]]:
+        q = self._pesar(_rasgos(texto))
+        out = [(sum(q.get(t, 0.0) * x for t, x in self.vectores[p].items() if t in q), p)
+               for p in (candidatos or self.puntos) if p in self.vectores]
+        return sorted(out, reverse=True)
+
+    def mejor(self, texto: str, candidatos: list[str] | None = None) -> str | None:
+        r = self.puntuar(texto, candidatos)
+        return r[0][1] if r and r[0][0] > 0 else None
+
+
+def similitud_clausulas(reqs_estandar: list[Requisito] | None = None) -> SimilitudClausulas | None:
+    """Índice de los puntos de Part-IS (datos/normativa.json) más los títulos en español de la tabla de
+    correspondencia del estándar, si la tiene. None si no hay normativa."""
+    from src.config import DATOS
+
+    docs = dict(_documentos_normativa(str(DATOS / "normativa.json")))
+    for r in reqs_estandar or []:
+        celdas = list(r.columnas.values())
+        puntos = [c.strip() for c in celdas if RE_PUNTO_ISOR.match(c.strip())]
+        if len(puntos) == 1 and puntos[0] in docs:
+            docs[puntos[0]] += "\n" + " ".join(c for c in celdas if c.strip() != puntos[0])
+    return SimilitudClausulas(docs) if docs else None
+
+
+def _cadena_apartados(num: str | None) -> list[str]:
+    """'10.4.2' → ['10.4.2', '10.4', '10']: del subapartado más cercano al apartado padre."""
+    if not num:
+        return []
+    partes = num.split(".")
+    return [".".join(partes[:i]) for i in range(len(partes), 0, -1)]
 
 
 def valores(texto: str, nombre: str = "") -> list[tuple[str, float, str, str]]:
@@ -1849,23 +2548,35 @@ def estandar_vigente(docs: list[Documento]) -> Documento | None:
 
 def parametros_documento(doc: Documento) -> list[Parametro]:
     """Un `Parametro` por cada valor numérico de las tablas y de la prosa del estándar."""
+    return [p for p, _ in parametros_con_origen(doc)]
+
+
+def parametros_con_origen(doc: Documento, modo: str | None = None) -> list[tuple[Parametro, str]]:
+    """Como `parametros_documento`, con de dónde sale la cláusula de cada uno (para revisarlas)."""
     fuente_base = f"{doc.codigo} v{doc.version}" if doc.version else doc.codigo
-    out: list[Parametro] = []
+    out: list[tuple[Parametro, str]] = []
     vistos: dict[str, int] = {}
+    reqs = requisitos_documento(doc.ruta, doc)
+    cuerpos = {r.id[1:]: r.texto for r in reqs if r.id.startswith("§")}
+    lineas = {r.id[1:]: r.seccion or r.id for r in reqs if r.id.startswith("§")}  # '10.4 Copias de seguridad…'
+    sim = similitud_clausulas(reqs) if (modo or MODO_CLAUSULA) != "temas" else None
 
     def anadir(clave: str, valor: float, unidad: str, comp: str, texto: str, seccion: str | None,
-               citas: list[str], *temas: str):
+               propias: list[tuple[str, str]], tema: tuple[str, str]):
         if not clave:
             return
         n = vistos.get(clave, 0)
         vistos[clave] = n + 1
         clave = clave if n == 0 else f"{clave}_{n + 1}"
-        out.append(Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
-                             fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base,
-                             clausula=_clausula_tema(citas, *temas)))
+        cadena = _cadena_apartados(seccion)
+        titulos = [(f"el título de §{a}", lineas[a]) for a in cadena if a in lineas]
+        clausula, origen = clausula_parametro(
+            propias + titulos,
+            [tema, *titulos, *[(f"el texto de §{a}", cuerpos[a]) for a in cadena[:1] if a in cuerpos]], sim, modo)
+        out.append((Parametro(clave=clave, valor=valor, unidad=unidad, texto=texto, comparacion=comp,
+                              fuente=f"{fuente_base} §{seccion}" if seccion else fuente_base, clausula=clausula),
+                    origen))
 
-    reqs = requisitos_documento(doc.ruta, doc)
-    titulos = {r.seccion: r.texto for r in reqs if r.id.startswith("§")}
     for r in reqs:
         if r.columnas:  # fila de una tabla del estándar
             cab = list(r.columnas)
@@ -1873,17 +2584,17 @@ def parametros_documento(doc: Documento) -> list[Parametro]:
             for h in cab[1:]:
                 nombre = etiqueta if _sin_tildes(h) in CABECERA_VALOR else f"{h} {etiqueta}"
                 origen = [v for k, v in r.columnas.items() if _sin_tildes(k) in ("origen", "fuente", "referencia")]
+                propias = [(f"la columna «{h}»", r.columnas[h]), *[("la columna «Origen»", o) for o in origen]]
                 for et, valor, unidad, comp in valores(r.columnas[h], nombre):
                     anadir("_".join(x for x in (_slug(nombre), et) if x), valor, unidad, comp,
-                           f"{etiqueta}: {r.columnas[h]}", r.seccion, [r.columnas[h], *origen], nombre,
-                           titulos.get(r.seccion, ""))
+                           f"{etiqueta}: {r.columnas[h]}", r.seccion, propias, ("el nombre del parámetro", nombre))
         elif r.id.startswith("§"):  # prosa: frases con un valor y una cota («máximo», «al menos»…)
             for frase in re.split(r"(?<=[.;])\s+", r.texto):
                 if not re.search(r"m[aá]xim|m[ií]nim|al menos|como mucho|no (?:puede|podr[aá]) superar", frase, re.I):
                     continue
                 for et, valor, unidad, comp in valores(frase, frase):
-                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.seccion, [frase], frase,
-                           titulos.get(r.seccion, ""))
+                    anadir(_slug(frase, 6), valor, unidad, comp, frase, r.id[1:], [("la frase", frase)],
+                           ("la frase", frase))
     return out
 
 
@@ -1892,14 +2603,26 @@ def parametros(rutas: list[str] | str | Path | None, demo: bool = False) -> list
     if demo:
         return cargar_fixture("parametros_ejemplo", Parametro)
     doc = estandar_vigente(_documentos(rutas))
-    return parametros_documento(doc) if doc else []
+    if not doc:
+        return []
+    try:
+        return parametros_documento(doc)
+    except Exception as e:  # noqa: BLE001 - las reglas siguen, sin los parámetros
+        _log.warning("Parámetros de %s no legibles: %s", doc.codigo, motivo_error(e, doc.ruta))
+        return []
 
 
 def clausulas_estandar(rutas: list[str] | str | Path | None) -> list:
     """Una `Clausula` (tipo estandar) por apartado del estándar vigente, con el texto de sus tablas (para el índice
     del puesto 2)."""
     doc = estandar_vigente(_documentos(rutas))
-    return clausulas_documento(doc) if doc else []
+    if not doc:
+        return []
+    try:
+        return clausulas_documento(doc)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("Apartados de %s no legibles: %s", doc.codigo, motivo_error(e, doc.ruta))
+        return []
 
 
 def clausulas_documento(doc: Documento) -> list:
@@ -1916,8 +2639,9 @@ def clausulas_documento(doc: Documento) -> list:
     for r in reqs:
         if not r.id.startswith("§"):
             continue
-        cuerpo = "\n".join(x for x in [r.texto if r.texto != titulos.get(r.seccion) else "", *tablas.get(r.seccion, [])] if x)
-        out.append(Clausula(id=f"{doc.codigo} {r.id}", titulo=titulos.get(r.seccion, r.id), texto=cuerpo or r.texto,
+        num = r.id[1:]
+        cuerpo = "\n".join(x for x in [r.texto if r.texto != titulos.get(num) else "", *tablas.get(num, [])] if x)
+        out.append(Clausula(id=f"{doc.codigo} {r.id}", titulo=titulos.get(num, r.id), texto=cuerpo or r.texto,
                             tipo=TipoClausula.ESTANDAR, parte="STD", fuente=f"{doc.codigo} v{doc.version}"))
     return out
 
@@ -1981,10 +2705,21 @@ def _calcular(ruta: Path) -> tuple[Extraccion, bool]:
     reextraiga cuando haya OCR."""
     pdf = leer(ruta)
     doc, avisos = _documento_de(pdf, ruta)
-    recorrido = recorrer(pdf)
-    apartados, _, pies = recorrido
-    reqs = _prosa(pdf, doc, recorrido) + _tablas(pdf, doc, apartados, pies) + _figuras_requisitos(doc, pies)
-    return Extraccion(doc, reqs, _figuras_de(pdf, doc, pies), avisos), not (pdf.escaneado and not pdf.ocr)
+    nombre = doc.codigo or ruta.name
+
+    def etapa(que: str, fn, *args, vacio=None):
+        try:
+            return fn(*args)
+        except Exception as e:  # noqa: BLE001 - se pierde esa parte, no el documento
+            avisos.append(f"{nombre}: fallo al extraer {que} ({motivo_error(e, ruta)}); el resto del documento sigue")
+            return [] if vacio is None else vacio
+
+    apartados, bloques, pies = etapa("la estructura de apartados", recorrer, pdf, vacio=([], [], []))
+    reqs = (etapa("la prosa", _prosa, pdf, doc, (apartados, bloques, pies))
+            + etapa("las tablas", _tablas, pdf, doc, apartados, pies)
+            + etapa("las figuras", _figuras_requisitos, doc, pies))
+    figuras = etapa("el recorte de las figuras", _figuras_de, pdf, doc, pies)
+    return Extraccion(doc, reqs, figuras, avisos), not (pdf.escaneado and not pdf.ocr)
 
 
 def _guardar_cache(f: Path, ext: Extraccion) -> None:
@@ -2018,25 +2753,47 @@ def _cargar_cache(f: Path, ruta: Path) -> Extraccion | None:
 
 
 _memoria: dict[tuple[str, str, bool], Extraccion] = {}
+_ilegibles: dict[tuple[str, str, bool], str] = {}  # PDF que no se pudieron leer en este proceso → motivo
 
 
 def extraer_pdf(ruta: str | Path) -> Extraccion:
     """Extracción de un PDF con caché en disco por **hash del contenido** (`cache/extraccion/<sha256>-<versión>.json`):
     si el PDF no ha cambiado (ni el código del extractor), no se vuelve a leer."""
     ruta = Path(ruta)
-    sha = _sha(ruta)
+    try:
+        sha = _sha(ruta)
+    except OSError as e:
+        raise PdfIlegible(f"no se puede abrir el archivo: {motivo_error(e, ruta)}") from None
     clave = (sha, str(ruta.resolve()), OCR_ACTIVO)
     if clave in _memoria:
         return _memoria[clave]
+    if clave in _ilegibles:
+        raise PdfIlegible(_ilegibles[clave])
     f = _cache_extraccion(sha)
     ext = _cargar_cache(f, ruta) if CACHE_ACTIVA and f.exists() else None
     if ext is None:
-        ext, cacheable = _calcular(ruta)
+        try:
+            ext, cacheable = _calcular(ruta)
+        except Exception as e:  # noqa: BLE001 - dañado, cifrado, sin páginas, no es un PDF…
+            _ilegibles[clave] = motivo_error(e, ruta)
+            raise PdfIlegible(_ilegibles[clave]) from None
         if CACHE_ACTIVA and cacheable:
-            f.parent.mkdir(parents=True, exist_ok=True)
-            _guardar_cache(f, ext)
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                _guardar_cache(f, ext)
+            except OSError as e:  # sin caché se sigue igual
+                _log.warning("No se pudo guardar la caché de %s: %s", ruta.name, motivo_error(e, ruta))
     _memoria[clave] = ext
     return ext
+
+
+def extraer_o_aviso(ruta: Path) -> tuple[Extraccion | None, str | None]:
+    """(extracción, None) o (None, aviso «<archivo>: no se puede leer, no se audita (<motivo>)»). Nunca lanza. El
+    principio del aviso es el mismo que da el grafo (`src/grafo.py`) cuando él mismo aparta un PDF."""
+    try:
+        return extraer_pdf(ruta), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{Path(ruta).name}: no se puede leer, no se audita ({motivo_error(e, ruta)})"
 
 
 def _trabajador(ruta: str) -> str:
@@ -2090,11 +2847,48 @@ def avisos(rutas: list[str] | str | None) -> list[str]:
     """Avisos de la extracción de cada PDF (de la caché). Nunca falla: un PDF ilegible no da avisos aquí (su error
     sale al extraerlo)."""
     out: list[str] = []
+    legibles: list[Documento] = []
+    ilegibles: list[Path] = []
     for p in rutas_pdf(rutas):
-        try:
-            out.extend(extraer_pdf(p).avisos)
-        except Exception as e:  # noqa: BLE001 - los avisos son informativos
-            _log.debug("Sin avisos de %s: %s", p.name, e)
+        ext, aviso = extraer_o_aviso(p)
+        if ext is None:
+            out.append(aviso)
+            ilegibles.append(p)
+        else:
+            out.extend(ext.avisos)
+            legibles.append(ext.documento)
+    return out + avisos_de_referencia(legibles, ilegibles)
+
+
+def avisos_de_referencia(legibles: list[Documento], ilegibles: list[Path]) -> list[str]:
+    """Si algún PDF no se puede leer y entre los legibles falta el estándar corporativo o la lista maestra, se dice
+    claro: sin ellos las reglas pierden los parámetros y la vigencia. Para señalar cuál puede ser, se usa el código del
+    nombre del archivo y, si la lista maestra es legible, su título allí."""
+    if not ilegibles:
+        return []
+    titulos: dict[str, str] = {}
+    try:
+        titulos = {c: f[0].get("titulo", "") for c, f in lista_maestra(legibles).items() if f}
+    except Exception:  # noqa: BLE001
+        pass
+
+    def candidatos(nivel: str) -> str:
+        nombres = []
+        for p in ilegibles:
+            codigo = _codigo_fichero(p)
+            titulo = titulos.get(codigo or "", "")
+            if titulo and _nivel("", titulo) not in ("otro", nivel):
+                continue  # la lista maestra dice que es otra cosa
+            nombres.append(f"{codigo} ({titulo})" if titulo else (codigo or p.name))
+        return ", ".join(nombres)
+
+    out = []
+    if not any(d.nivel == "estandar" for d in legibles) and (c := candidatos("estandar")):
+        out.append(f"ESTÁNDAR CORPORATIVO NO LEGIBLE: ningún estándar (p. ej. STD-SEC-001) se ha podido leer; puede ser "
+                   f"{c}. Las reglas se quedan sin sus parámetros (plazos y valores); la ejecución sigue.")
+    if not any(d.nivel == "lista_maestra" for d in legibles) and (c := candidatos("lista_maestra")):
+        out.append(f"LISTA MAESTRA NO LEGIBLE: ninguna lista de documentos (p. ej. LISTA-DOC) se ha podido leer; puede "
+                   f"ser {c}. La vigencia de los documentos queda sin decidir; la ejecución sigue.")
     return out
 
 
@@ -2107,16 +2901,33 @@ def extraer(rutas: list[str] | str | None, demo: bool = False) -> list[Requisito
 
 def nodo(estado: dict) -> dict:
     """Devuelve `requisitos` (vía `extraer`, que es la interfaz que simulan los tests del grafo) y `avisos`
-    (list[str]: lo que el panel debe enseñar sobre la extracción). `documentos_info` y `parametros` los pide el grafo
-    a `documentos()` y `parametros()`, que leen la misma caché."""
+    (list[str]: lo que el panel debe enseñar sobre la extracción; solo los nuevos, ver `avisos_nuevos`).
+    Si algún PDF no se puede leer (y alguno sí), además `documentos` (los legibles) e `ilegibles` (sus rutas), como
+    espera el `Estado` del grafo: el informe los enseña «sin auditar». `documentos_info` y `parametros` los pide el grafo a
+    `documentos()` y `parametros()`, que leen la misma caché."""
     if estado.get("demo", False):
         return {"requisitos": extraer(None, demo=True), "avisos": []}
     rutas = estado.get("documentos") or estado.get("documento")
     requisitos = extraer(rutas)
-    avs = avisos(rutas)
-    for a in avs:
-        _log.warning("Extracción: %s", a)
-    return {"requisitos": requisitos, "avisos": avs}
+    salida = {"requisitos": requisitos, "avisos": avisos_nuevos(avisos(rutas), estado.get("avisos") or [])}
+    pdfs = rutas_pdf(rutas)
+    ilegibles = [str(r) for r in pdfs if extraer_o_aviso(r)[0] is None]
+    if ilegibles and len(ilegibles) < len(pdfs):  # si no se lee ninguno, `documentos` no se toca: decide el grafo
+        salida["documentos"] = [str(r) for r in pdfs if str(r) not in ilegibles]
+        salida["ilegibles"] = ilegibles
+    return salida
+
+
+def avisos_nuevos(propios: list[str], previos: list[str]) -> list[str]:
+    """Solo los avisos que aún no están en el estado, sin repetir y en orden: `Estado.avisos` los acumula
+    (operator.add), así que devolver los de antes los duplicaría. El grafo ya los escribe en el log."""
+    vistos = set(previos)
+    out = []
+    for a in propios:
+        if a not in vistos:
+            vistos.add(a)
+            out.append(a)
+    return out
 
 
 # ---------------------------------------------------------------- Ejecución
@@ -2146,7 +2957,7 @@ def guardar(rutas, carpeta: Path | None = None) -> dict[str, int]:
                                             encoding="utf-8")
     n = {k: len(v) for k, v in salidas.items()}
     n["figuras"] = len(exportar_figuras(docs, carpeta / "figuras"))
-    avs = [a for d in docs for a in extraer_pdf(d.ruta).avisos]
+    avs = avisos(rutas)
     (carpeta / "avisos.json").write_text(json.dumps(avs, ensure_ascii=False, indent=1), encoding="utf-8")
     n["avisos"] = len(avs)
     return n
