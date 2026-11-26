@@ -47,7 +47,7 @@ from src.agentes import auditor, critico, extractor, figuras, reglas, trazabilid
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento, Veredicto
-from src.informe import carpeta_salida, entregar, generar, rescatar, validar_csv
+from src.informe import carpeta_salida, entrega_limpia, entregar, generar, rescatar, validar_csv
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
@@ -876,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
     imprimir_resumen(final, time.perf_counter() - inicio, problemas)
     if final.get("error_grave"):
         print(f"ERROR: {final['error_grave']}", file=sys.stderr)
+    if limpio := entrega_limpia(final["informe"]["entrega"]):
+        print(f"FICHERO A ENTREGAR: {limpio.resolve()}", flush=True)
     return 1 if problemas or final.get("error_grave") else 0
 
 
