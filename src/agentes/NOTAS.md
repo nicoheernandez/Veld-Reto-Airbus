@@ -129,6 +129,22 @@
 - Medición (C2L/MPS/MDR, extractor de main): auditor solo 14/14, P 1,00 · R 0,24 · F1 0,39, cláusula 100 %;
   combinado con reglas F1 0,69. Corpus completo: 1 635 unidades → 259 llamadas, ~8 min.
 - Pendiente: No verificable, Trazabilidad incorrecta (cláusula declarada que no corresponde) y Cobertura faltante.
+- Trazabilidad incorrecta (issue-23), en los mismos lotes y sin llamadas de más: el LLM compara el contenido con la
+  cláusula declarada (cola «Tipo · IS.I.OR.2xx · Verif.») y propone la correcta; el lote lleva también la que
+  declara el apartado como pista. Filtros en código: se descarta si el requisito no declara un punto, si la
+  propuesta coincide con una declarada o si la cola coincide con la de su apartado y la propuesta no es de ese
+  apartado. Ese último quita los «revisar logs → 220» de §6.5 y «detectar interferencias → 220» de §6.16: el
+  documento los clasifica así de forma coherente, y en la clave no son defecto. Dentro del auditor, Trazabilidad
+  cede ante cualquier otro defecto del requisito. Frente a las reglas manda la confianza (0,95 con citas
+  literales > 0,9).
+  Medición (C2L/MPS/MDR, `datos/medir_todo.py`): combinado F1 0,759 → 0,782 (P 0,82 → 0,83, R 0,71 → 0,74,
+  cláusula 90 → 93 %); auditor solo 0,513 → 0,568 con P 1,00. Mismas 37 llamadas; en frío, +15 s de reloj
+  (86 → 100 s) y +5 % de entrada. En OPC/TLM (fuera de la clave) salen OPC-SEC-039 (recuperación declarada 245 → 220)
+  y TLM-SEC-057 (registro de cambios declarado 240 → 255).
+  Umbral propio de 0,8 para Trazabilidad (`UMBRAL_TRAZABILIDAD`): en los 56 documentos sin clave, 13 → 11 filas (los
+  dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
+  Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
+  R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
