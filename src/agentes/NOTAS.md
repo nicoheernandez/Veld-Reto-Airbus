@@ -77,6 +77,12 @@
   (el que tiene la mayoría de sus IDs): ID inexistente, método «N/A» o método de catálogo distinto del «Verif.»; informe
   que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
   requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
+- **Cruces 2 (issue-10)**: fila con «Clasificación» protegida (Confidencial, Restringido…) y un control negado en seco
+  («No», «Ninguno»; no «No requerido») que exige una frase de obligación del propio documento o la tabla de clasificación
+  del estándar vigente (cabecera genérica «Cifrado»: solo si se exige en reposo y en tránsito) → No cumple; matriz con
+  «Resultado» Conforme y «Evidencia» vacía/«—» → No verificable; «Fecha» anterior a «El plan … se aprobó el …» del propio
+  informe → Inconsistencia. Sin núcleo 0,921 → 0,941 (+6, P 1,000); aciertos de código 115 → 121, 0 FP; +18 filas en
+  documentos sin clave (5 revisadas a mano: correctas).
 
 - **Robustez ante escaneados degradados (issue-9, 26/11)**. Se mide con `python -m src.agentes.diagnostico_extraccion
   --niveles`: 14 documentos de la clave sin núcleo rasterizados y degradados, con el OCR real en caché.
