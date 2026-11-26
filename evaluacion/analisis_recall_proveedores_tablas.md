@@ -128,8 +128,8 @@ cualquier PDF (en los de texto no cambia nada). Funciones nuevas en `extractor.p
 - **Precisión.** Quita 5 falsos positivos y no añade ni quita ningún acierto. Tres son `referencia_rota` por
   puntuación del OCR («ARD-2025-09.», «ARD-2024:05», «H-03-01:»); dos son recuentos con «Observación,».
 - **F1.** Con 4 semillas de hash: `main` da 0,677 · 0,677 · 0,677 · 0,682; la rama da **0,679 en las cuatro**.
-- **Cobertura.** Con clave, 171/171. Sin clave, 16 144/16 159: el detector compara con el texto crudo del OCR y no
-  sabe de las correcciones nuevas (ver «Pendiente»).
+- **Cobertura.** Con clave, 171/171. Sin clave, 16 158/16 159 (antes 16 154/16 156), con el detector alineado con
+  las correcciones nuevas. Solo falta la fila «r 14» de SUP-SEC-VIG.
 - **Escaneados sintéticos.** Iguales que antes (100 / 100 / 100 / 100 / 98,3 / 99,6 %).
 
 Otro hallazgo: `salidas/extraccion/requisitos.json` solo lo escribe la CLI del extractor (`python -m
@@ -192,7 +192,5 @@ del documento.
 - `salidas/extraccion/` no la regenera el grafo: si el panel o alguien la lee, puede estar vieja.
 
 ## Pendiente (puesto 1)
-- Alinear el detector `--sin-clave` (`src/agentes/diagnostico_extraccion.py`) con las correcciones por columna. Ver
-  también la forma corregida de cada celda (`corregir_columnas_ocr`), como ya se hace con `RE_ID_DEFORMADO`.
-  Esperado: vuelve a 16 157/16 159; faltarían solo «R 07» y «r 14». Ese archivo no está en la ficha del puesto 1:
-  pendiente de confirmar.
+- Fila «r 14» de SUP-SEC-VIG: el OCR la parte de una forma que `_unir_filas_partidas` no reconoce (única ubicación
+  sin cubrir del detector sin clave).

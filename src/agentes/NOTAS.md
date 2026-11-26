@@ -42,8 +42,9 @@
   'K Vidal', puntuación suelta al final), y por columna ya unida entre páginas `normalizar_forma_columna` (IDs de varias
   partes: 'Ho01-11', 'ARD-2024:05', 'EVIAUD-836'), `normalizar_fechas_columna` ('2026.03-12') y
   `normalizar_categorias_columna` ('NC'menor' → 'NC menor'; solo si difiere en puntuación). Quita 5 FP sin perder
-  aciertos. Análisis completo en `evaluacion/analisis_recall_proveedores_tablas.md`. El detector `--sin-clave` aún
-  compara con el texto crudo: 16 144/16 159 (pendiente alinearlo).
+  aciertos. Análisis completo en `evaluacion/analisis_recall_proveedores_tablas.md`. El detector `--sin-clave` aplica
+  las mismas correcciones por columna a las tablas leídas y cuenta como cubierta la celda (o el ID del texto crudo) si
+  su forma corregida está en un Requisito: **16 158/16 159** (antes 16 154/16 156; falta la fila «r 14» de SUP-SEC-VIG).
 - `salidas/extraccion/*.json` solo lo escribe la CLI del extractor, no el grafo: regenerarlo antes de diagnosticar.
 - **Texto**: la última columna estrecha de una tabla con bordes salía vacía (se buscaba su celda con el ancho alargado):
   200 filas ganan valores en 18 documentos (p. ej. «N.º» de la Tabla 10 de los SRS; el ID de las acciones de ACT-RD).

@@ -813,8 +813,14 @@ def test_tablas_html_celdas_unidas_y_saltos():
                                      ["G-1", "¿MFA?", "No"], ["Nota común", "Nota común", "Nota común"]]]
 
 
-def respuesta_ocr() -> dict:
-    """Respuesta de 'prebuilt-layout' (as_dict) para un escaneado de 2 páginas, con coordenadas en pulgadas."""
+HTML_OCR = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
+            "<tr><td>P-01</td><td>¿Cifra en tránsito?</td><td>No</td></tr>"
+            "<tr><td>P-02</td><td>¿Notifica incidentes?</td><td>Solo a petición</td></tr></table>")
+
+
+def respuesta_ocr(html: str = HTML_OCR, celdas: tuple[str, ...] = ("P-01", "¿Cifra en tránsito?")) -> dict:
+    """Respuesta de 'prebuilt-layout' (as_dict) para un escaneado de 2 páginas, con coordenadas en pulgadas. `html` es
+    la Tabla 5 y `celdas`, los renglones de sus celdas que DI devuelve también como líneas (dentro de la tabla)."""
     contenido, lineas, parrafos = [], {1: [], 2: []}, []
 
     def renglon(pag: int, texto: str, y: float, rol: str | None = None, x: float = 1.0):
@@ -832,15 +838,12 @@ def respuesta_ocr() -> dict:
     renglon(1, "3. Respuestas al cuestionario", 3.0, "sectionHeading")
     renglon(1, "Las respuestas del proveedor se recogen en la tabla siguiente.", 3.3)
     renglon(1, "Tabla 5. Respuestas del proveedor.", 3.6)
-    html = ("<table><tr><th>#</th><th>Pregunta</th><th>Respuesta</th></tr>"
-            "<tr><td>P-01</td><td>¿Cifra en tránsito?</td><td>No</td></tr>"
-            "<tr><td>P-02</td><td>¿Notifica incidentes?</td><td>Solo a petición</td></tr></table>")
     off = sum(len(c) for c in contenido)
     contenido.append(html + "\n")
-    for k, celda in enumerate(["P-01", "¿Cifra en tránsito?"]):  # renglones de las celdas: dentro de la tabla
+    for k, celda in enumerate(celdas):  # renglones de las celdas: dentro de la tabla
         lineas[1].append({"content": celda, "polygon": [1 + 2 * k, 4.2, 2.5 + 2 * k, 4.2, 2.5 + 2 * k, 4.35, 1 + 2 * k, 4.35],
                           "spans": [{"offset": off + 10, "length": 4}]})
-    tabla = {"rowCount": 3, "columnCount": 3, "spans": [{"offset": off, "length": len(html)}], "cells": [],
+    tabla = {"rowCount": html.count("<tr>"), "columnCount": 3, "spans": [{"offset": off, "length": len(html)}], "cells": [],
              "boundingRegions": [{"pageNumber": 1, "polygon": [1, 3.9, 7, 3.9, 7, 4.8, 1, 4.8]}]}
     renglon(2, "4. Declaración", 1.0, "sectionHeading")
     renglon(2, "El proveedor declara que la información es veraz.", 1.3)
@@ -1539,3 +1542,22 @@ def test_normalizar_categorias_columna_solo_puntuacion():
 ])
 def test_version_portada(leido, esperado):
     assert ex.version_portada(leido) == esperado
+
+
+def test_sin_clave_alineado_con_las_correcciones_por_columna_del_ocr(tmp_path, monkeypatch):
+    """IDs de varias partes y categorías que el extractor corrige por columna ('H4-01-04' → 'H-01-04', "NC'menor" →
+    'NC menor'): el detector sin clave los da por cubiertos por su forma corregida, en la fila y en el texto crudo."""
+    from src.agentes import diagnostico_extraccion as dg
+
+    filas = [("H-01-01", "NC menor"), ("H-01-02", "NC menor"), ("H-01-03", "Observación"), ("H4-01-04", "NC'menor"),
+             ("H-01-05", "Observación")]
+    html = ("<table><tr><th>ID</th><th>Tipo</th><th>Estado</th></tr>"
+            + "".join(f"<tr><td>{i}</td><td>{t}</td><td>Cerrado</td></tr>" for i, t in filas) + "</table>")
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: respuesta_ocr(html, ("H4-01-04", "NC'menor")))
+    ruta = pdf_escaneado(tmp_path / "09_auditorias" / "Doc_905_GZZ-SEC-QR_informe.pdf")
+    doc = ex.documentos([ruta])[0]
+    reqs = ex.requisitos_documento(ruta, doc)
+    fila = next(r for r in reqs if r.ubicacion == "Tabla 5 (§3), H-01-04")
+    assert fila.columnas["Tipo"] == "NC menor"
+    assert [c for c in dg.candidatos_documento(ex.leer(ruta), doc, reqs, {doc.codigo}) if not c.cubierto] == []
