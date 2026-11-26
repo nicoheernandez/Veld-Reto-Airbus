@@ -21,6 +21,7 @@ from pydantic import TypeAdapter
 from src.agentes.comun import punto_norma
 from src.config import FIXTURES, SALIDAS
 from src.esquemas import Documento, FilaSalida, Hallazgo, InformeAuditoria, Requisito, TipoClausula, Veredicto
+from src.seguridad.csv_seguro import COLUMNAS_TEXTO, sanear_celda, sanear_fila
 
 
 def sha256(ruta) -> str:
@@ -175,8 +176,8 @@ def escribir_csv(filas: list[FilaSalida], ruta, parcial: bool = False) -> Path:
         with open(tmp, "w", encoding="utf-8", errors="replace", newline="") as f:
             w = csv.DictWriter(f, fieldnames=COLUMNAS + EXTRA)
             w.writeheader()
-            for fila in filas:
-                w.writerow(fila.model_dump(mode="json"))
+            for fila in filas:  # solo el texto libre se sanea (fórmulas, controles); la clave del puntuador, nunca
+                w.writerow(sanear_fila(fila.model_dump(mode="json")))
         if parcial and (problemas := validar_csv(tmp)):
             raise ValueError(f"no es válido ({problemas[0]})")
         escrito = None
@@ -224,7 +225,8 @@ def escribir_entrega(filas: list[FilaSalida], ruta) -> Path:
             w.writerow(COLUMNAS)
             for fila in filas:
                 datos = fila.model_dump(mode="json")
-                w.writerow([limpiar(datos.get(c)) for c in COLUMNAS])
+                w.writerow([sanear_celda(limpiar(datos.get(c))) if c in COLUMNAS_TEXTO else limpiar(datos.get(c))
+                            for c in COLUMNAS])  # solo justificacion se sanea; la clave del puntuador, nunca
         for espera in (*ESPERAS_BLOQUEO, None):
             try:
                 os.replace(tmp, ruta)
