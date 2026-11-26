@@ -20,7 +20,7 @@ def _ocr(confianzas: list[float], texto: str = "Tabla 1. Cuentas privilegiadas a
 def test_verde_sin_motivos():
     r = salud.estado_documento("a.pdf", "SRS-SEC-C2L", 40, [900, 1200, 800], [], escaneado=True,
                                ocr=_ocr([0.95] * 50))
-    assert r == {"archivo": "a.pdf", "codigo": "SRS-SEC-C2L", "estado": "verde", "motivos": []}
+    assert r == {"archivo": "a.pdf", "codigo": "SRS-SEC-C2L", "estado": "verde", "motivos": [], "confianza_ocr": 0.95}
 
 
 def test_ambar_por_ocr_degradado_con_cifras():
@@ -125,3 +125,44 @@ def test_escaneados_sinteticos_degradados():
         pytest.skip("sin OCR en caché de los sintéticos")
     assert set(limpio) == {"verde"}
     assert "ambar" in degradado
+
+
+def test_confianza_ocr_none_en_nativo_y_valor_en_escaneado():
+    ocr = _ocr([0.9, 0.8, 0.8333])
+    assert salud.estado_documento("n.pdf", "A", 10, [900], [], escaneado=False, ocr=ocr)["confianza_ocr"] is None
+    assert salud.estado_documento("e.pdf", "A", 10, [900], [], escaneado=True, ocr=ocr)["confianza_ocr"] == 0.844
+    assert salud.estado_documento("e.pdf", "A", 10, [900], [], escaneado=True, ocr=None)["confianza_ocr"] is None
+    assert salud.estado_documento("e.pdf", "A", 10, [900], [], escaneado=True, ocr=_ocr([]))["confianza_ocr"] is None
+    assert salud.estado_documento("r.pdf", "A", None, avisos=["r.pdf: no se puede leer"], escaneado=True,
+                                  ocr=ocr)["confianza_ocr"] == 0.844
+
+
+def test_avisos_por_archivo_con_el_mismo_codigo(tmp_path, monkeypatch):
+    """Versión antigua y nueva con el mismo código: cada PDF recibe sus avisos y su recuento de requisitos."""
+    vieja, nueva = tmp_path / "Doc_1_POL_v1.pdf", tmp_path / "Doc_2_POL_v2.pdf"
+    for p in (vieja, nueva):
+        p.write_bytes(b"%PDF-1.4 " + p.name.encode())
+    reqs = lambda n: [Requisito(id=f"R-{i}", texto="x", documento="POL-SEC-001") for i in range(n)]  # noqa: E731
+    exts = {vieja: ex.Extraccion(Documento(codigo="POL-SEC-001"), reqs(10), [], ["POL-SEC-001: página 2: tablas no legibles (x)"], [900]),
+            nueva: ex.Extraccion(Documento(codigo="POL-SEC-001"), reqs(20), [], [], [900])}
+    monkeypatch.setattr(ex, "extraccion_en_cache", lambda p: exts[Path(p)])
+    docs = [Documento(codigo="POL-SEC-001", ruta=str(p)) for p in (vieja, nueva)]
+    todos = reqs(30)
+    # El del grafo lleva solo el código (compartido): no va a ninguno nuevo; el que lleva el archivo, a su PDF.
+    av = ["POL-SEC-001: página 2: tablas no legibles (x)", "POL-SEC-001: aviso ambiguo",
+          f"{nueva.name}: código tomado del nombre del archivo (x)"]
+    r = salud.evaluar(tmp_path, docs, todos, av)
+    assert [x["archivo"] for x in r] == [vieja.name, nueva.name]
+    assert r[0]["estado"] == "ambar" and "1 aviso del extractor: POL-SEC-001: página 2" in r[0]["motivos"][0]
+    assert r[1]["estado"] == "ambar" and "1 aviso del extractor: " + nueva.name in r[1]["motivos"][0]
+    assert all("ambiguo" not in m for x in r for m in x["motivos"])
+    # Recuento por archivo: con 3 requisitos o menos sería ámbar; 10 y 20 no dan motivo de recuento.
+    assert not any("requisitos extraídos" in m for x in r for m in x["motivos"])
+
+
+def test_aviso_solo_con_codigo_va_al_pdf_si_el_codigo_es_unico(tmp_path):
+    a, b = tmp_path / "Doc_1_A.pdf", tmp_path / "Doc_2_B.pdf"
+    out = salud.asignar_avisos(["SRS-A: x", "SRS-B: y"], [a, b], {a: "SRS-A", b: "SRS-A"})
+    # SRS-A lo comparten los dos PDF: a ninguno. SRS-B no lo lleva nadie.
+    assert out == {a: [], b: []}
+    assert salud.asignar_avisos(["SRS-A: x"], [a, b], {a: "SRS-A", b: "SRS-B"})[a] == ["SRS-A: x"]
