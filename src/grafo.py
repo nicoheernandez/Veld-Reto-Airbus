@@ -172,14 +172,22 @@ def extraer_lote(estado: Estado) -> dict:
 
 
 def paso_extractor(estado: Estado) -> dict:
-    """Extractor. Red de seguridad: si su `nodo` no deja `documentos_info` o `parametros`, se piden aparte."""
+    """Extractor. Red de seguridad: si su `nodo` no deja `documentos_info`, `parametros` o los apartados del estándar
+    (`clausulas`), se piden aparte."""
     res = {"requisitos": [], **extraer_lote(estado), "extraccion_hecha": True}
-    if res.get("clausulas"):  # apartados de STD-SEC-001: se suman a la normativa, no la sustituyen
-        normativa = estado.get("clausulas", [])
-        ids = {c.id for c in normativa}
-        res["clausulas"] = normativa + [c for c in res["clausulas"] if c.id not in ids]
     rutas = res.get("documentos") or rutas_de(estado)
     errores = []
+    apartados = getattr(extractor, "clausulas_estandar", None)
+    estandar = res.pop("clausulas", None) or []
+    if not estandar and not estado.get("demo") and callable(apartados):
+        try:  # el auditor los pone en su prompt y la trazabilidad verifica contra ellos las citas del estándar
+            estandar = list(apartados(rutas))
+        except Exception as e:  # noqa: BLE001 - sin ellos el auditor usa los parámetros
+            errores.append(f"extractor.clausulas_estandar: {type(e).__name__}: {e}")
+    if estandar:  # apartados de STD-SEC-001: se suman a la normativa, nunca la sustituyen
+        normativa = estado.get("clausulas", [])
+        ids = {c.id for c in normativa}
+        res["clausulas"] = normativa + [c for c in estandar if c.id not in ids]
     for clave, modelo, nombre in (("documentos_info", Documento, "documentos"), ("parametros", Parametro, "parametros")):
         if res.get(clave):
             continue

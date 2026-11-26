@@ -42,7 +42,7 @@ def simular(monkeypatch):
 
     def _simular(requisitos=(), hallazgos=()):
         monkeypatch.setattr(extractor, "extraer", lambda *args, **kw: list(requisitos))
-        for funcion in ("documentos", "parametros"):  # las de verdad abrirían los PDF falsos
+        for funcion in ("documentos", "parametros", "clausulas_estandar", "avisos"):  # las de verdad abrirían los PDF falsos
             monkeypatch.setattr(extractor, funcion, lambda rutas: [], raising=False)
         monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [h.model_copy(deep=True) for h in hallazgos])
 
@@ -80,6 +80,13 @@ def hallazgo(**kw):
 def correr(**entrada):
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
     return construir().invoke({"demo": False, "modo_lote": True, "clausulas": CLAUSULAS, **entrada}, config)
+
+
+def errores_del_resumen(texto):
+    """Líneas de «Errores (n):» en el resumen de la CLI."""
+    if "Errores (" not in texto:
+        return []
+    return [linea.strip() for linea in texto.split("Errores (", 1)[1].splitlines()[1:] if linea.startswith("  ")]
 
 
 def leer_csv(ruta):
@@ -256,6 +263,38 @@ def test_las_clausulas_del_estandar_se_suman_a_la_normativa(monkeypatch):
     monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [REQ], "clausulas": [std]})
     res = grafo.paso_extractor({"clausulas": CLAUSULAS})
     assert [c.id for c in res["clausulas"]] == [c.id for c in CLAUSULAS] + ["STD-SEC-001 §4.2"]
+
+
+STD = Clausula(id="STD-SEC-001 §4.2", titulo="t", texto="Revocación en 24 horas.", tipo="estandar", parte="STD",
+               fuente="STD-SEC-001")
+
+
+def test_los_apartados_del_estandar_se_piden_si_el_nodo_no_los_deja_y_llegan_al_auditor(simular, salida, corpus, monkeypatch):
+    simular([REQ])
+    pedidos, vistos = [], []
+    monkeypatch.setattr(extractor, "clausulas_estandar", lambda rutas: pedidos.append(rutas) or [STD], raising=False)
+    monkeypatch.setattr(auditor, "nodo", lambda estado: vistos.append(estado["clausulas"]) or {"hallazgos": []})
+    rutas = grafo.buscar_pdf(str(corpus))
+    final = correr(documentos=rutas)
+    assert pedidos == [rutas] and vistos == [CLAUSULAS + [STD]] and final["errores"] == []
+    assert final["clausulas_sin_cubrir"] and STD.id not in final["clausulas_sin_cubrir"]  # el estándar no es Part-IS
+
+
+def test_si_fallan_los_apartados_del_estandar_queda_la_normativa_y_se_apunta(simular, monkeypatch):
+    simular([REQ])
+    monkeypatch.setattr(extractor, "clausulas_estandar", falla(KeyError("§4")), raising=False)
+    res = grafo.paso_extractor({"documentos": ["a.pdf"], "clausulas": CLAUSULAS})
+    assert "clausulas" not in res and res["errores"] == ["extractor.clausulas_estandar: KeyError: '§4'"]  # no se toca
+    monkeypatch.delattr(extractor, "clausulas_estandar")
+    assert grafo.paso_extractor({"documentos": ["a.pdf"]})["errores"] == []  # sin la función, no es un error
+
+
+@pytest.mark.parametrize("devuelto", [{}, {"clausulas": []}])
+def test_sin_apartados_del_estandar_la_normativa_se_queda(simular, salida, corpus, monkeypatch, devuelto):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [REQ], **devuelto})
+    final = correr(documentos=grafo.buscar_pdf(str(corpus)))
+    assert final["clausulas"] == CLAUSULAS and final["errores"] == [] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
 
 
 def test_las_reglas_reciben_parametros_documentos_y_una_lista_de_hallazgos(monkeypatch):
@@ -568,7 +607,9 @@ def test_un_pdf_danado_no_deja_sin_csv_a_los_demas(pdf, salida, normativa, capsy
     with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
         assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-CCC"}
     texto = capsys.readouterr().out
-    assert "b.pdf: no se puede leer, no se audita" in texto and "Errores" not in texto
+    assert "b.pdf: no se puede leer, no se audita" in texto
+    # sin estándar ni lista entre los legibles, el extractor puede sospechar del dañado: es el único error que cabe
+    assert all("NO LEGIBLE" in e for e in errores_del_resumen(texto))
     assert "Documentos: 2 PDF · 2 con requisitos" in texto
     # y se ve en el informe, no solo en la consola
     assert [d.codigo for d in informe.leer_documentos(salida)] == ["SRS-SEC-AAA", "SRS-SEC-CCC", "b"]
@@ -638,6 +679,7 @@ def test_sin_estandar_o_lista_maestra_es_un_error_no_grave(salida, normativa, co
     otro = "DOC: página 3: tablas no legibles (…)"  # una página mala sigue siendo un aviso
     monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [RECOMENDACION], "documentos_info": [DOC],
                                                            "parametros": [PARAM], "avisos": [otro, que]})
+    monkeypatch.setattr(extractor, "clausulas_estandar", lambda rutas: [], raising=False)
     monkeypatch.setattr(auditor, "nodo", lambda estado: {"hallazgos": []})
     assert grafo.main([str(corpus)]) == 0  # la auditoría vale, pero se ve en el resumen
     texto = capsys.readouterr().out
