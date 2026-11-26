@@ -287,3 +287,26 @@ Requiere revisión, con el motivo en la traza.
   tabla partida en dos tablas lógicas (u1259, tres fechas en «Revocación» de una tabla con «—» en casi todas).
   Probado y descartado: contar «—» como vacío para el tipo de columna (marca «2026-04-2» de AUD-2026-01 y pierde el
   acierto H-01-14, que salía leyendo esa fecha truncada).
+
+## Plazos de la tabla de actividades (issue-18, puesto 1)
+`src/agentes/plazos_tabla.py`, llamado desde `cruces.aplicar` (el grafo no cambia; `cruces.nodo` le pasa los hallazgos
+de las reglas como `previos`). Tabla con columna «Actividad» y «Plazo» → cada fila se une con su apartado (N.º 6 de una
+tabla del §7 → §7.6; si no hay número, por nombre normalizado con similitud ≥ 0,85; número y nombre en desacuerdo, o
+nombre que casa con dos apartados → nada).
+- Plazos a rango en horas (laborables n → n a n + 2·⌈n/5⌉ días; meses 28–31 días), en cifra o letra, con su forma
+  (máximo, «cada», «al menos», «… antes») y su evento («desde el cierre»). Enumeraciones («90 / 180 / 365 días») cuentan
+  como varios plazos y no se comparan.
+- **Tabla ↔ apartado** (Inconsistencia, «§7.n ↔ Tabla K, «actividad»», cláusula del documento: la de su fila de
+  referencias al Reglamento 2023/203): un único plazo comparable en cada lado (del apartado solo cuentan los de la misma
+  forma y evento que la celda) y rangos que no se solapan.
+- **Celda ↔ STD-SEC-001** (No cumple, cláusula del parámetro): tema con `reglas._mejor_parametro_prosa` más «tema claro»
+  (la actividad nombra una palabra distintiva de la clave —en ≤ 2 familias de parámetros— y actividad + apartado cubren
+  al menos la mitad). No se compara si el apartado da el mismo plazo (el defecto es suyo) o lo remite a otro («el plazo
+  acordado con la autoridad»).
+- Medido (semilla 0, sin núcleo): limpio 169/171 · P 0,994 · F1 0,991 igual que antes; +3 filas fuera de la clave
+  (PR-SEC-021 §7.9, PR-SEC-024 §7.6, PR-SEC-027 §7.5). Detalle en `resultados/plazos-tabla-nuevos.md`.
+- En el corpus oculto (sin clave, solo para ver cómo generaliza) salen 4 cruces y ninguna celda ↔ estándar: PR-SEC-025
+  §7.5 (12 meses / 30 días), PR-SEC-026 §7.2 (10 días / 72 horas), PR-SEC-027 §7.5 y PR-SEC-029 §7.4 (al menos 12
+  meses / al menos 5 años).
+- Descartado por FP de tema al probarlo en el oculto: comparar «Notificación al titular del diseño» con «notificación
+  de incidentes por el proveedor» y «Conservación» con «registros técnicos de auditoría» (de ahí «tema claro»).
