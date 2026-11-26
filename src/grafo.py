@@ -1,13 +1,14 @@
 """Grafo de agentes en LangGraph · puesto 5.
 
-Supervisor → Extractor → Auditor (LLM) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
+Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
 (reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
 o cero hallazgos es un resultado válido y llega al informe (CSV vacío).
 Uso: `python -m src.grafo datos/corpus [--salida DIR] [--revisar]` o `python -m src.grafo --demo`
 (datos de fixtures/). La CLI va en modo lote: no espera a nadie ni da nada por aprobado; `--revisar`
-activa la pausa para el humano y `--sin-auditor` audita solo con las reglas. Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
+activa la pausa para el humano. `--sin-auditor` y `--sin-figuras` se saltan esa etapa, para medir (las dos juntas: solo
+reglas). Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from langgraph.types import Command, interrupt
 from pydantic import TypeAdapter, ValidationError
 
 from src import esquemas
-from src.agentes import auditor, critico, extractor, reglas, trazabilidad
+from src.agentes import auditor, critico, extractor, figuras, reglas, trazabilidad
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
@@ -40,6 +41,8 @@ from src.informe import carpeta_salida, generar, rescatar, validar_csv
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
+SIN_FIGURAS = "figuras desactivadas por opción"
+NO_LEGIBLE = "NO LEGIBLE"  # en un aviso del extractor: falta el estándar corporativo o la lista maestra
 log = logging.getLogger("auditoria")
 
 
@@ -53,7 +56,8 @@ class Estado(TypedDict, total=False):
     demo: bool
     modo_lote: bool  # ejecución desatendida: sin pausa para el humano y sin aprobar nada
     auto_aprobar: bool  # alias antiguo de modo_lote (compatibilidad)
-    sin_auditor: bool  # no se llama al auditor (LLM): «solo reglas», para comparar
+    sin_auditor: bool  # no se llama al auditor (LLM), para comparar
+    sin_figuras: bool  # no se llama a la visión de figuras, para comparar
     documento: str | None  # un documento (compatibilidad)
     documentos: list[str]  # rutas de los PDF: se auditan juntos (cruce entre documentos)
     ilegibles: list[str]  # rutas de los PDF dañados: fuera de `documentos`, y el informe los enseña «sin auditar»
@@ -70,6 +74,7 @@ class Estado(TypedDict, total=False):
     siguiente: str
     extraccion_hecha: bool
     auditor_hecho: bool
+    figuras_hechas: bool
     reglas_hechas: bool
     trazabilidad_hecha: bool
     critica_hecha: bool
@@ -90,6 +95,8 @@ def supervisor(estado: Estado) -> dict:
         paso = "extractor"
     elif not estado.get("auditor_hecho") or estado.get("reevaluar"):
         paso = "auditor"
+    elif not estado.get("figuras_hechas"):
+        paso = "figuras"
     elif not estado.get("reglas_hechas"):
         paso = "reglas"
     elif not estado.get("trazabilidad_hecha"):
@@ -165,14 +172,22 @@ def extraer_lote(estado: Estado) -> dict:
 
 
 def paso_extractor(estado: Estado) -> dict:
-    """Extractor. Red de seguridad: si su `nodo` no deja `documentos_info` o `parametros`, se piden aparte."""
+    """Extractor. Red de seguridad: si su `nodo` no deja `documentos_info`, `parametros` o los apartados del estándar
+    (`clausulas`), se piden aparte."""
     res = {"requisitos": [], **extraer_lote(estado), "extraccion_hecha": True}
-    if res.get("clausulas"):  # apartados de STD-SEC-001: se suman a la normativa, no la sustituyen
-        normativa = estado.get("clausulas", [])
-        ids = {c.id for c in normativa}
-        res["clausulas"] = normativa + [c for c in res["clausulas"] if c.id not in ids]
     rutas = res.get("documentos") or rutas_de(estado)
     errores = []
+    apartados = getattr(extractor, "clausulas_estandar", None)
+    estandar = res.pop("clausulas", None) or []
+    if not estandar and not estado.get("demo") and callable(apartados):
+        try:  # el auditor los pone en su prompt y la trazabilidad verifica contra ellos las citas del estándar
+            estandar = list(apartados(rutas))
+        except Exception as e:  # noqa: BLE001 - sin ellos el auditor usa los parámetros
+            errores.append(f"extractor.clausulas_estandar: {type(e).__name__}: {e}")
+    if estandar:  # apartados de STD-SEC-001: se suman a la normativa, nunca la sustituyen
+        normativa = estado.get("clausulas", [])
+        ids = {c.id for c in normativa}
+        res["clausulas"] = normativa + [c for c in estandar if c.id not in ids]
     for clave, modelo, nombre in (("documentos_info", Documento, "documentos"), ("parametros", Parametro, "parametros")):
         if res.get(clave):
             continue
@@ -185,8 +200,12 @@ def paso_extractor(estado: Estado) -> dict:
         except Exception as e:  # noqa: BLE001 - sin ellos se pierden reglas, no la auditoría
             res[clave] = []
             errores.append(f"extractor.{nombre}: {type(e).__name__}: {e}")
-    avisos = descartar_ajenos(res, rutas)
-    return {**res, "errores": [*res.get("errores", []), *errores], "avisos": [*res.get("avisos", []), *avisos]}
+    if rutas and not estado.get("demo") and not res["requisitos"] and not res["documentos_info"]:
+        # el extractor no falla por un PDF dañado: si no se ha podido leer ninguno, devuelve vacío
+        res.update(_sin_extractor(estado, ValueError("no se ha podido leer ningún PDF")), ilegibles=list(rutas))
+    avisos = [*res.get("avisos", []), *descartar_ajenos(res, rutas)]
+    graves = [a for a in avisos if NO_LEGIBLE in a]  # sin el estándar o la lista se pierden reglas: no basta un aviso
+    return {**res, "errores": [*res.get("errores", []), *errores, *graves], "avisos": [a for a in avisos if a not in graves]}
 
 
 def descartar_ajenos(res: dict, rutas: list[str]) -> list[str]:
@@ -208,6 +227,42 @@ def descartar_ajenos(res: dict, rutas: list[str]) -> list[str]:
         avisos.append(f"{fuera} requisitos sin código de documento, descartados")
     avisos += [f"{codigo}: mismo código en {n} PDF" for codigo, n in Counter(d.codigo for d in con_ruta).items() if n > 1]
     return avisos
+
+
+def sumar_requisitos(antes: list[Requisito], nuevos: list[Requisito]) -> list[Requisito]:
+    """`antes` más los de `nuevos`, sin repetir (documento, id): una figura completada sustituye a la del extractor.
+
+    Lo demás no se toca, ni los IDs repetidos que ya había (son un defecto que buscan las reglas).
+    """
+    salida, sitio = list(antes), {}
+    for i, r in enumerate(antes):
+        if (r.documento, r.id) not in sitio or r.canal == "figura":
+            sitio[r.documento, r.id] = i
+    for r in nuevos:
+        clave = (r.documento, r.id)
+        if clave not in sitio:
+            sitio[clave] = len(salida)
+            salida.append(r)
+        elif r.canal == "figura":
+            salida[sitio[clave]] = r
+    return salida
+
+
+def paso_figuras(estado: Estado) -> dict:
+    """Figuras (visión), si su `nodo` existe. Devuelve lo nuevo (o {}) y aquí se suma a lo que había."""
+    if estado.get("sin_figuras"):
+        return {"figuras_hechas": True, "avisos": [SIN_FIGURAS]}
+    requisitos, hallazgos = estado.get("requisitos", []), estado.get("hallazgos", [])
+    nodo = getattr(figuras, "nodo", None)
+    res = dict(nodo({**estado, "requisitos": requisitos, "hallazgos": hallazgos}) or {}) if callable(nodo) else {}
+    avisos = list(res.get("avisos", []))
+    pendientes = sum(r.canal == "figura" for r in requisitos)
+    if pendientes and not res:  # su nodo no falla aunque la visión falle en todas: que no pase en silencio
+        avisos.append(f"figuras: no se ha revisado ninguna de las {pendientes} figuras")
+    nuevos = [h for h in res.get("hallazgos", []) if h not in hallazgos]  # los que ya estaban vuelven iguales
+    return {"requisitos": sumar_requisitos(requisitos, res.get("requisitos", [])),
+            "hallazgos": ids_unicos([*hallazgos, *nuevos]), "figuras_hechas": True,
+            "errores": list(res.get("errores", [])), "avisos": avisos}
 
 
 def paso_reglas(estado: Estado) -> dict:
@@ -291,8 +346,8 @@ def informe(estado: Estado) -> dict:
 def _sin_extractor(estado: Estado, e: Exception) -> dict:
     """Sin extracción no hay nada que auditar: error grave y directo al informe (CSV vacío)."""
     motivo = "no está implementado" if isinstance(e, NotImplementedError) else "ha fallado"
-    return {"requisitos": [], "hallazgos": [], "extraccion_hecha": True, "auditor_hecho": True, "reglas_hechas": True,
-            "trazabilidad_hecha": True, "critica_hecha": True, "revision_hecha": True,
+    return {"requisitos": [], "hallazgos": [], "extraccion_hecha": True, "auditor_hecho": True, "figuras_hechas": True,
+            "reglas_hechas": True, "trazabilidad_hecha": True, "critica_hecha": True, "revision_hecha": True,
             "error_grave": f"El extractor {motivo}: no hay requisitos que auditar y el CSV sale vacío ({e})"}
 
 
@@ -311,6 +366,7 @@ def _sin_informe(estado: Estado, e: Exception) -> dict:
 ETAPAS = {  # nodo → (función, qué deja si falla)
     "extractor": (paso_extractor, _sin_extractor),
     "auditor": (paso_auditor, _sin_auditor),
+    "figuras": (paso_figuras, lambda estado, e: {"hallazgos": estado.get("hallazgos", []), "figuras_hechas": True}),
     "reglas": (paso_reglas, lambda estado, e: {"hallazgos": estado.get("hallazgos", []), "reglas_hechas": True}),
     "trazabilidad": (trazabilidad.nodo, lambda estado, e: {"trazabilidad_hecha": True}),
     "critico": (paso_critico, lambda estado, e: {"critica_hecha": True, "reevaluar": []}),
@@ -418,7 +474,7 @@ def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
 
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
              parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, salida: str | Path | None = None,
-             sin_auditor: bool = False, grafo=None) -> tuple[dict, dict]:
+             sin_auditor: bool = False, sin_figuras: bool = False, grafo=None) -> tuple[dict, dict]:
     """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
 
     Fuera de `demo` trabaja con la normativa real y ningún fixture. Si faltan los PDF o la normativa falla antes de
@@ -426,7 +482,7 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
     """
     rutas = buscar_pdf(documentos)
     entrada = {"documentos": rutas, "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar,
-               "sin_auditor": sin_auditor}
+               "sin_auditor": sin_auditor, "sin_figuras": sin_figuras}
     if salida:
         entrada["salida"] = str(salida)
     if not demo:
@@ -514,7 +570,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
     p.add_argument("--salida", metavar="DIR", help="Carpeta de salida (por defecto, salidas/)")
     p.add_argument("--revisar", action="store_true", help="Parar en la revisión humana (por defecto, modo lote)")
-    p.add_argument("--sin-auditor", action="store_true", help="No llamar al auditor: solo reglas (no cuenta como error)")
+    p.add_argument("--sin-auditor", action="store_true", help="No llamar al auditor (no cuenta como error)")
+    p.add_argument("--sin-figuras", action="store_true",
+                   help="No llamar a la visión de figuras (no cuenta como error); con --sin-auditor, solo reglas")
     p.add_argument("--demo", action="store_true", help="Usar fixtures/ sin Azure")
     p.add_argument("--parte", default=PARTE_POR_DEFECTO, choices=PARTES_FILTRO, help="Part aplicable (IS.I.OR por defecto)")
     args = p.parse_args(argv)
@@ -537,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     grafo = construir()
     try:
         final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte,
-                                 salida=args.salida, sin_auditor=args.sin_auditor, grafo=grafo)
+                                 salida=args.salida, sin_auditor=args.sin_auditor, sin_figuras=args.sin_figuras, grafo=grafo)
         if "__interrupt__" in final:
             final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
     except Exception as e:  # noqa: BLE001 - faltan los PDF o la normativa, o no se puede escribir en la salida
