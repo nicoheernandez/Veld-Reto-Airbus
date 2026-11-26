@@ -9,6 +9,7 @@ La que cuenta para la nota es la de **sin núcleo**; objetivo de la organizació
   - Por origen: los 9 FP y las 3 cláusulas incorrectas son de `regla:valor_prosa` (11 aciertos); el resto de reglas, 0 FP (plazo 9, cruce_per_acc 10, recomendacion 6, pxi 4, referencia 2, duplicado 1).
   - Recall por canal: cruzado 17/47 · tabla 15/82 · prosa 11/35 · figura 0/7. Familias a 0: 04_proveedores, 09_auditorías (sin OCR), 06_verificacion, 07_interfaces.
   - Sobreajuste: 4,55 hallazgos por documento sin clave frente a 7,12 en los de la clave; no hay señal de que las reglas solo funcionen en los documentos con clave.
+- 2026-11-26 08:59 · main-88a9ced completo en frío (ensayo) (88a9ced) · sin núcleo: F1 0.682 · P 0.948 · R 0.532 · cláusula 97% · 91/171 · con núcleo: F1 0.642 · P 0.954 · R 0.484 · cláusula 96% · 103/213 · fuera de clave 222 hallazgos en 45 docs · grafo 404 s
 
 ## Cuota y latencia de Azure OpenAI
 (Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)

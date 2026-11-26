@@ -36,6 +36,16 @@
   renglones con la misma clave), cabecera repetida que se parece en un 90 %, cabeceras de página leídas con variantes, y un título
   numerado sin rol debe empezar en mayúscula. Document Intelligence que no termina a tiempo → `TimeoutError` (antes un
   error raro); el despliegue de visión no admite `temperature=0` → se llama sin ella (el plan B no funcionaba).
+- **Ruido del OCR en celdas y portada (issue-12)**: `version_portada` (sello o pie pegados a la versión: '1.0 N.º
+  4179/2026', '1:0' → '1.0'; con eso la fecha sale del historial: SUP-SEC-HAL 02-28 → 02-22), cláusulas deformadas
+  ('IS.LOR.220', '15.1.OR.245' → 'IS.I.OR.2xx'), acento grave y '®', `limpiar_celda_ocr` ('Si;' → 'Sí;', 'R: Ferrer',
+  'K Vidal', puntuación suelta al final), y por columna ya unida entre páginas `normalizar_forma_columna` (IDs de varias
+  partes: 'Ho01-11', 'ARD-2024:05', 'EVIAUD-836'), `normalizar_fechas_columna` ('2026.03-12') y
+  `normalizar_categorias_columna` ('NC'menor' → 'NC menor'; solo si difiere en puntuación). Quita 5 FP sin perder
+  aciertos. Análisis completo en `evaluacion/analisis_recall_proveedores_tablas.md`. El detector `--sin-clave` aplica
+  las mismas correcciones por columna a las tablas leídas y cuenta como cubierta la celda (o el ID del texto crudo) si
+  su forma corregida está en un Requisito: **16 158/16 159** (antes 16 154/16 156; falta la fila «r 14» de SUP-SEC-VIG).
+- `salidas/extraccion/*.json` solo lo escribe la CLI del extractor, no el grafo: regenerarlo antes de diagnosticar.
 - **Texto**: la última columna estrecha de una tabla con bordes salía vacía (se buscaba su celda con el ancho alargado):
   200 filas ganan valores en 18 documentos (p. ej. «N.º» de la Tabla 10 de los SRS; el ID de las acciones de ACT-RD).
 - **Cláusula de los parámetros por similitud** (`SimilitudClausulas`, TF-IDF de palabras y n-gramas, sin LLM, contra
@@ -110,3 +120,19 @@
 - Medición (C2L/MPS/MDR, extractor de main): auditor solo 14/14, P 1,00 · R 0,24 · F1 0,39, cláusula 100 %;
   combinado con reglas F1 0,69. Corpus completo: 1 635 unidades → 259 llamadas, ~8 min.
 - Pendiente: No verificable, Trazabilidad incorrecta (cláusula declarada que no corresponde) y Cobertura faltante.
+
+### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
+La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
+Los huecos de C2L y MPS son **un requisito de la plantilla que se ha quitado de un SRS**. MPS no tiene el requisito de
+recuperación que sí tienen C2L-SEC-040 y MDR-SEC-047, y C2L no tiene «medida de tratamiento con responsable y plazo»,
+que sí está en MPS-SEC-011 y MDR-SEC-010. Mirando solo ese documento, el LLM lo da por cubierto porque hay requisitos
+parecidos alrededor. Probé a obligarle a revisar punto por punto y fue peor: entre 15 y 20 «faltantes» por documento,
+y seguía sin encontrar estos dos.
+
+Propuesta: **comparar con los documentos hermanos de la misma familia**.
+- Código: busca los requisitos que tienen equivalente en la mayoría de los SRS y no en este. Compara textos sin el
+  nombre del subsistema, en todo el documento y no solo en el mismo apartado.
+- LLM: recibe esos candidatos y decide cuál es una obligación sustantiva de los puntos que declara el documento.
+- Cláusula: la que declara el requisito de la plantilla.
+Generaliza al corpus oculto (misma estructura, 10 SRS) y no añade llamadas, porque los candidatos van en la llamada de
+cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de 1 de 3 a 3 de 3.

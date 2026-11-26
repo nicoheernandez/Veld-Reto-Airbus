@@ -500,11 +500,42 @@ RE_GUION_SUELTO = re.compile(r"(?<=\S) - (?=\S)")
 A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8", "Z": "2"}
 
 
+# Cláusula de Part-IS que el OCR deforma ('IS.I.OR 210', 'IS.I.OR:240', 'IS.LOR.220', '15.1.OR.245', 'ISJ.OR.245'):
+# I/1/l/J/L por la I, 5 por la S y cualquier separador. IS.D.OR (con D) no casa y no se toca.
+RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\s?OR\s?[.,:]?\s?(\d{3})(?!\d)")
+# El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
+SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
+                                  "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
+
+
 def normalizar_ocr(texto: str) -> str:
     t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
     t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
     t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
+    t = RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE))
     return "—" if t.strip() in ("-", "--") else t
+
+
+RE_NOMBRE_OCR = re.compile(r"([A-ZÁÉÍÓÚÑ])\s?[:.,]?\s((?:[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)(?:[ -][A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?)")
+RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,]|\s*$)")
+
+
+def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
+    """Una celda de tabla leída por OCR, sin la puntuación que el OCR pega o cambia y que en los PDF de texto no
+    aparece nunca: nombre con dos puntos, coma o sin punto tras la inicial ('R: Ferrer', 'L, Garrido', 'K Vidal' →
+    'R. Ferrer', 'L. Garrido', 'K. Vidal'), puntuación suelta al principio o al final ('No:', 'Observación,', 'G. Rivas.', 'EV-AUD-478.') y el
+    'Sí' de una respuesta sin tilde ('Si;', 'SI;', 'Si.'; el 'Si' condicional, 'Si puede…', no se toca). En la
+    cabecera el punto final se queda: es de una abreviatura ('Ref.', 'P res.')."""
+    c = celda.strip()
+    if not c or c == "—":
+        return celda
+    c = re.sub(r"^[.,:;]+\s*(?=\w)", "", c)
+    c = re.sub(r"\s*[,:;]+$", "", c)
+    if not cabecera and len(c.split()) <= 3 and c.endswith(".") and len(re.sub(r"\W", "", c.split()[-1])) >= 4:
+        c = c[:-1]  # 'G. Rivas.', 'EV-AUD-478.'; una frase de varias palabras conserva su punto
+    if m := RE_NOMBRE_OCR.fullmatch(c):
+        c = f"{m.group(1)}. {m.group(2)}"
+    return RE_SI_OCR.sub("Sí", c)
 
 
 def _forma(v: str) -> str:
@@ -606,8 +637,87 @@ def normalizar_ids_columna(valores: list[str]) -> list[str]:
     return out
 
 
+VACIAS = {"", "—", "-", "–", "n/a", "N/A"}
+RE_ID_PARTES = re.compile(r"[A-Z]+(?:-[A-Z]+)*(?:-\d+)+")
+
+
+def normalizar_forma_columna(valores: list[str]) -> list[str]:
+    """Columna de IDs de una o varias partes ('H-01-01', 'ARD-2025-01', 'EV-AUD-654') en la que el OCR cambió un
+    separador, metió un carácter de más o pegó puntuación ('Ho01-11', 'H4-03-12', 'ARD-2024:05', 'H-03-01:',
+    'EVIAUD-836', 'p.2 15'): se escriben con la forma de la mayoría (mismas letras y mismo número de cifras en cada
+    grupo). Solo si al menos 3 valores ya tienen esa forma, son el 70 % de los que tienen forma de ID y el 80 % de los
+    valores llenos casa con ella: es una columna de IDs."""
+    llenos = [v.strip() for v in valores if v.strip() not in VACIAS]
+    canon = [v for v in llenos if RE_ID_PARTES.fullmatch(v)]
+    if len(canon) < 3:
+        return valores
+    def forma(v: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        return tuple(re.findall(r"[A-Z]+", v)), tuple(len(d) for d in re.findall(r"\d+", v))
+
+    formas = Counter(forma(v) for v in canon)
+    ((letras, cifras), n), = formas.most_common(1)
+    if n < 3 or n * 10 < len(canon) * 7:
+        return valores
+    hueco = r"[^A-Za-z0-9]{0,2}.?[^A-Za-z0-9]{0,2}"  # un separador cambiado o un carácter de más
+    patron = re.compile(r"[^A-Za-z0-9]*" + hueco.join(re.escape(l) for l in letras) + hueco
+                        + r"[^0-9]{1,2}".join(rf"(\d{{{c}}})" for c in cifras) + r"[^A-Za-z0-9]*", re.IGNORECASE)
+    if sum(bool(patron.fullmatch(v)) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    out = []
+    for v in valores:
+        m = patron.fullmatch(v.strip()) if v.strip() not in VACIAS else None
+        buena = RE_ID_PARTES.fullmatch(v.strip()) and forma(v.strip()) == (letras, cifras)
+        out.append("-".join([*letras, *m.groups()]) if m and not buena else v)
+    return out
+
+
+RE_FECHA_SUELTA = re.compile(r"(\d{4})[-./](\d{2})[-./](\d{2})(\s.*)?")
+
+
+def normalizar_fechas_columna(valores: list[str]) -> list[str]:
+    """Columna de fechas ISO en la que el OCR cambió algún guion por un punto o una barra ('2026.03-12',
+    '2026/04-13'): se escriben en ISO. Solo si al menos 3 ya son ISO y el 80 % de los valores llenos son fechas."""
+    llenos = [v.strip() for v in valores if v.strip() not in VACIAS]
+    iso = [v for v in llenos if re.fullmatch(r"\d{4}-\d{2}-\d{2}(\s.*)?", v)]
+    if len(iso) < 3 or sum(bool(RE_FECHA_SUELTA.fullmatch(v)) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    return [f"{m.group(1)}-{m.group(2)}-{m.group(3)}{m.group(4) or ''}" if (m := RE_FECHA_SUELTA.fullmatch(v.strip()))
+            else v for v in valores]
+
+
+def normalizar_categorias_columna(valores: list[str]) -> list[str]:
+    """Columna de pocas categorías ('NC menor', 'Observación', 'Sí') en la que un valor suelto solo se distingue de
+    una categoría repetida por la puntuación o los espacios que metió el OCR ('NC'menor', 'Observación,'): se escribe
+    como la categoría. Un valor con otras letras ('NC mayor', 'NC merior') no se toca: podría ser otro de verdad."""
+    llenos = [v.strip() for v in valores if v.strip()]
+    cuenta = Counter(llenos)
+    if len(llenos) < 5:
+        return valores
+    clave = lambda v: re.sub(r"[\W_]", "", v.lower())  # noqa: E731
+    por_clave: dict[str, list[str]] = {}
+    for v, n in cuenta.items():
+        if n >= 2:
+            por_clave.setdefault(clave(v), []).append(v)
+    out = []
+    for v in valores:
+        cands = por_clave.get(clave(v.strip()), []) if v.strip() and cuenta[v.strip()] == 1 else []
+        out.append(cands[0] if len(cands) == 1 else v)
+    return out
+
+
+def corregir_columnas_ocr(filas: list[list[str]]) -> list[list[str]]:
+    """IDs, fechas y categorías de cada columna de una tabla de OCR ya unida entre páginas (sin la cabecera)."""
+    if len(filas) < 3:
+        return filas
+    n = max(len(f) for f in filas)
+    cols = [[f[j] if j < len(f) else "" for f in filas] for j in range(n)]
+    cols = [normalizar_categorias_columna(normalizar_fechas_columna(normalizar_forma_columna(c))) for c in cols]
+    return [[cols[j][i] for j in range(len(f))] for i, f in enumerate(filas)]
+
+
 def _corregir_tabla_ocr(filas: list[list[str]]) -> list[list[str]]:
     filas = _unir_filas_partidas([[normalizar_ocr(c) for c in f] for f in filas])
+    filas = [[limpiar_celda_ocr(c, cabecera=i == 0) for c in f] for i, f in enumerate(filas)]
     if len(filas) < 3:
         return filas
     n = max(len(f) for f in filas)
@@ -1435,6 +1545,19 @@ def _codigo_fichero(ruta: Path) -> str | None:
     return m.group(1) if m else None
 
 
+RE_VERSION_PORTADA = re.compile(r"\s*[vV]?\s*(\d+)\s*[.:,]\s*(\d+)(?![\d.])")
+
+
+def version_portada(valor: str | None) -> str | None:
+    """Versión de la portada. En un escaneado el OCR pega al valor lo que hay al lado (un sello 'N.º 4179/2026', la
+    marca de clasificación) o cambia el punto ('1:0'): se queda el número de versión del principio ('1.0'). Sin un
+    número así, el valor tal cual (o None si está vacío)."""
+    if not valor or not valor.strip():
+        return None
+    m = RE_VERSION_PORTADA.match(valor)
+    return f"{m.group(1)}.{m.group(2)}" if m else valor.strip()
+
+
 def documento(ruta: str | Path) -> Documento:
     """Cabecera de un PDF → `Documento` (sin `vigente`: eso lo pone `documentos()` con LISTA-DOC)."""
     return extraer_pdf(ruta).documento.model_copy()
@@ -1461,7 +1584,7 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
     elif not codigo:
         avisos.append(f"{ruta.name}: sin código en la portada (codigo vacío; el grafo lo descarta)")
     avisos += [f"{codigo or ruta.name}: {a}" for a in pdf.avisos]
-    version = cab.get(CAB_VERSION) or None
+    version = version_portada(cab.get(CAB_VERSION))
     nivel = _nivel(cab.get(CAB_TIPO, ""), titulo or ruta.stem.replace("_", " "))
     return Documento(
         codigo=codigo,
@@ -2093,7 +2216,7 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
         sin_columnas_vacias(t)
         if pdf.ocr and t.filas:  # IDs deformados por el OCR, con la tabla ya unida entre páginas
             ids = normalizar_ids_columna([f[0] if f else "" for f in t.filas])
-            t.filas = [[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)]
+            t.filas = corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)])
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None

@@ -265,6 +265,7 @@ def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> 
             anadir("apartado", num, l.pagina, num in secciones, f"título «{t[:60]}» sin Requisito {num}")
     apartados = ex.recorrer(pdf)[0]
     inicio = (apartados[0].pagina, apartados[0].y0) if apartados else (0, 0.0)
+    corregido_de: dict[str, str] = {}  # celda leída por el OCR → como la escribe el extractor ('h4-03-12' → 'h-03-12')
     for tabla in pdf.tablas:
         if len(tabla.filas) < 2 or (tabla.pagina, tabla.bbox[1]) < inicio or es_preliminar(tabla.filas):
             continue  # portada, historial y aprobaciones: no son ubicaciones
@@ -272,19 +273,32 @@ def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> 
         # Columnas con identificadores propios: la primera y las de cabecera «ID», «Código», «Nº», «#» (una «Ref.»
         # apunta a otro registro: no es ubicación de esta fila).
         cols_id = {0} | {j for j, c in enumerate(cab) if re.fullmatch(r"(id|c[oó]digo|n[ºo°]\.?|#)( .*)?", c)}
-        for fila in tabla.filas[1:]:
-            for j, celda in enumerate(fila):
+        datos = tabla.filas[1:]
+        if pdf.ocr:  # las mismas correcciones por columna que hace el extractor con la tabla ya unida
+            ids0 = ex.normalizar_ids_columna([f[0] if f else "" for f in datos])
+            corregidas = ex.corregir_columnas_ocr([[ids0[i], *f[1:]] if f else f for i, f in enumerate(datos)])
+        else:
+            corregidas = datos
+        for fila, corregida in zip(datos, corregidas):
+            for a, b in zip(fila, corregida):
+                if _norm(a) != _norm(b):
+                    corregido_de[_norm(a)] = _norm(b)
+            for j, (celda, buena) in enumerate(zip(fila, corregida)):
                 if j not in cols_id:
                     continue
                 for x in RE_ID_GENERICO.findall(celda):
                     if celda.strip() == x and not es_codigo_doc(x):
-                        anadir("id_tabla", x, tabla.pagina, x in ids or any(x in u for u in ubics), donde_esta(x))
+                        y = buena.strip() if buena.strip() != x else None  # 'H4-03-12' lo guarda como 'H-03-12'
+                        anadir("id_tabla", x, tabla.pagina, any(z and (z in ids or any(z in u for u in ubics))
+                                                               for z in (x, y)), donde_esta(x))
             celdas = [_norm(c) for c in fila if c.strip()]
             if not celdas:
                 continue
             clave = " · ".join(celdas)[:80]
             # Un ID que el OCR deformó ('p. 01') se compara por su forma normalizada ('p-01'), como lo guarda el extractor.
-            formas = [{c} | ({_norm(f"{m.group(1)}-{m.group(2)}")} if pdf.ocr and (m := ex.RE_ID_DEFORMADO.fullmatch(c)) else set())
+            # Y una celda que el extractor corrige por columna ('h4-03-12', "nc'menor"), por su forma corregida.
+            formas = [{c, corregido_de.get(c, c)} | ({_norm(f"{m.group(1)}-{m.group(2)}")}
+                                                     if pdf.ocr and (m := ex.RE_ID_DEFORMADO.fullmatch(c)) else set())
                       for c in celdas]
             cubre = any(r.columnas and all(any(x in _norm(v) for x in fs for v in r.columnas.values()) for fs in formas)
                         for r in reqs)
@@ -304,8 +318,10 @@ def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> 
         for x in RE_ID_GENERICO.findall(t):
             if es_codigo_doc(x):
                 continue
+            y = corregido_de.get(x.lower(), x.lower())  # ID que el extractor corrigió en su celda: cuenta el corregido
             anadir("id_texto", x, n, x in ids or any(x in u for u in ubics) or any(x.lower() in v for v in valores)
-                   or x in textos, "está en el PDF pero en ningún Requisito (¿tabla o párrafo perdido?)")
+                   or x in textos or (y != x.lower() and any(y in v for v in valores)),
+                   "está en el PDF pero en ningún Requisito (¿tabla o párrafo perdido?)")
         if (m := re.match(r"^(\d{1,2}(?:\.\d{1,2}){1,4})\.?\s+([A-ZÁÉÍÓÚÑ][^.]{2,100})$", t)) and not ex.RE_PIE.match(t):
             num = f"§{m.group(1)}"
             if num not in secciones and not any(num in u for u in ubics):

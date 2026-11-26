@@ -1,8 +1,15 @@
 """Detectores deterministas · puesto 3."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from src.agentes import reglas
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Documento, Parametro, Requisito
+
+RAIZ_REPO = Path(__file__).resolve().parent.parent
 
 REQS = cargar_fixture("requisitos_ejemplo", Requisito)
 REGISTROS = cargar_fixture("registros_ejemplo", Requisito)
@@ -99,6 +106,20 @@ def test_residual_mayor_que_inherente_ignora_vocabulario_no_reconocido():
     assert reglas.residual_mayor_que_inherente([r]) == []
 
 
+def test_residual_mayor_que_inherente_columna_nivel():
+    """Las tablas de evaluación de riesgos (EVR-*, Tabla 8 de las SRS) llaman "Nivel" al riesgo
+
+    inherente, no "Inherente" (defecto real no detectado: EVR-C2L, Tabla 3 (§5), R-31).
+    """
+    r = Requisito(id="R-31", texto="t", canal="tabla", columnas={"Nivel": "Bajo", "Residual": "Alto"})
+    assert len(reglas.residual_mayor_que_inherente([r])) == 1
+
+
+def test_residual_mayor_que_inherente_columna_nivel_cumple_no_es_defecto():
+    r = Requisito(id="R-33b", texto="t", canal="tabla", columnas={"Nivel": "Alto", "Residual": "Bajo"})
+    assert reglas.residual_mayor_que_inherente([r]) == []
+
+
 def test_riesgo_mal_calculado_ignora_nivel_no_reconocido():
     r = Requisito(id="R-33", texto="t", canal="tabla", columnas={"P": "4", "I": "4", "Nivel": "N/A"})
     assert reglas.riesgo_mal_calculado([r]) == []
@@ -183,6 +204,53 @@ def test_plazo_registro_no_afirma_incumplimiento_si_hay_excepcion_citada():
 def test_plazo_registro_sin_parametros_de_tiempo_no_hace_nada():
     assert reglas.plazo_registro(REGISTROS, [], DOCS_REGISTROS) == []
     assert reglas.plazo_registro(REGISTROS, None, DOCS_REGISTROS) == []
+
+
+PARAM_EXCEPCIONES = Parametro(
+    clave="excepciones", valor=6, unidad="meses",
+    texto="Excepciones: Aprobadas por el RSI; vigencia máxima de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §9", clausula="IS.I.OR.210", comparacion="max",
+)
+# Mismo concepto que la columna "Requisito exceptuado" de las filas reales de EXC-024/EXC-042
+# ("Parcheo en plazo"): a propósito, para comprobar que no se confunde con el plazo de la propia
+# excepción (ese es el falso positivo real que corrigió esta regla, ver abajo).
+PARAM_PARCHEO_EN_PLAZO = Parametro(
+    clave="parcheo_en_plazo", valor=15, unidad="dias",
+    texto="El parcheo en plazo tiene un máximo de prueba de 15 días.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.220", comparacion="max",
+)
+
+
+def test_plazo_registro_excepcion_compara_con_vigencia_no_con_el_requisito_exceptuado():
+    """Falso positivo real evitado: en una fila de REG-EXC-2026 (EXC-024, real), la columna
+
+    'Requisito exceptuado' dice 'Parcheo en plazo', y antes esa palabra contaminaba el contexto
+    genérico y emparejaba con el plazo de PARCHEO (el control exceptuado) en vez de con la
+    vigencia máxima de la propia excepción. Con ambos parámetros a la vez, EXC-024 (288 días,
+    real) debe compararse con 'excepciones' (6 meses de prueba) y no con 'parcheo_en_plazo'.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_EXCEPCIONES, PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    exc = next(h for h in hs if h.ubicacion == "Tabla 1, EXC-024")
+    assert exc.clausula == "IS.I.OR.210"
+    assert "Excepciones" in exc.justificacion
+    assert "parcheo" not in exc.justificacion.lower()
+
+
+def test_plazo_registro_excepcion_dentro_de_plazo_no_es_defecto():
+    """Filas reales EXC-042 (146 días) y EXC-060 (85 días): dentro del máximo de prueba (6 meses)."""
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_EXCEPCIONES, PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    ubs = _ub(hs)
+    assert "Tabla 1, EXC-042" not in ubs
+    assert "Tabla 1, EXC-060" not in ubs
+
+
+def test_plazo_registro_excepcion_sin_parametro_de_excepciones_no_adivina():
+    """Sin un parámetro de 'excepciones' disponible, no se adivina con el del requisito
+
+    exceptuado (sería afirmar un incumplimiento sobre un concepto distinto): no debe saltar nada.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    assert "Tabla 1, EXC-024" not in _ub(hs)
 
 
 def test_fecha_admite_iso_y_dd_mm_aaaa():
@@ -345,6 +413,106 @@ def test_valor_prosa_vs_estandar_severidad_detecta_el_incumplimiento_de_su_propi
     media = next(h for h in hs if "7 días" in h.justificacion)
     assert "4.0 horas" in alta.justificacion
     assert "24.0 horas" in media.justificacion
+
+
+def test_valor_prosa_vs_estandar_no_compara_el_propio_estandar_contra_si_mismo():
+    """Falso positivo real (corpus real, fuera de la clave): STD-SEC-001 §10.4 describe DOS
+
+    parámetros distintos en el mismo párrafo ("corrige en un máximo de 24 horas... antigüedad
+    máxima de 7 días"); sin excluir el propio estándar, "7 días" se comparaba (mal) contra el
+    parámetro de las 24 horas, generando una contradicción falsa. `Documento.nivel == "estandar"`
+    (nunca por nombre) excluye tanto la versión vigente como una sustituida (p. ej. STD-SEC-001-V2).
+    """
+    r = Requisito(
+        id="§10.4", canal="prosa", documento="STD-SEC-001",
+        texto="Toda prueba o copia fallida tiene una acción correctiva y se corrige en un máximo de "
+              "24 horas; la copia se repite. Cada sistema dispone de una copia fuera de línea o "
+              "inmutable con una antigüedad máxima de 7 días.",
+    )
+    doc_estandar = Documento(codigo="STD-SEC-001", nivel="estandar", familia="02_politicas_y_estandares")
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO]) != []  # sin Documento: sigue (falso) como antes
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO], [doc_estandar]) == []
+
+
+def test_valor_prosa_vs_estandar_otros_documentos_de_nivel_distinto_siguen_evaluandose():
+    """El filtro es por `Documento.nivel`, no un apagado general: un documento normal (nivel
+
+    "especificacion") sigue evaluándose igual que antes.
+    """
+    r = Requisito(
+        id="SRS-DEMO-01", canal="prosa", documento="SRS-SEC-DEMO2",
+        texto="SRS-DEMO-01 — Toda copia fallida se corrige en un máximo de 48 horas.",
+    )
+    doc_srs = Documento(codigo="SRS-SEC-DEMO2", nivel="especificacion", familia="01_especificaciones")
+    hs = reglas.valor_prosa_vs_estandar([r], [PARAM_REACCION_FALLO], [doc_srs])
+    assert len(hs) == 1  # 48h > 24h max: sigue detectándose
+
+
+# Valores de prueba distintos de los reales de STD-SEC-001, para el caso real del puesto 2
+# (MDR-SEC-060): la frase menciona "formación" Y "revisión de accesos" a la vez, pero el número
+# "12 meses" está junto a "formación ... se renueva", no a "revisión de accesos".
+PARAM_FORMACION_LEJOS_24 = Parametro(
+    clave="revision_accesos", valor=6, unidad="meses",
+    texto="La revisión de los derechos de acceso del área se revisa con un máximo de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_FORMACION_CERCA_24 = Parametro(
+    clave="renovacion_formacion_seguridad", valor=24, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 24 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+PARAM_FORMACION_CERCA_6 = Parametro(
+    clave="renovacion_formacion_seguridad", valor=6, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+REQ_DOS_CONCEPTOS = Requisito(
+    id="AMB-SEC-001", canal="prosa", documento="SRS-SEC-AMB",
+    texto="El personal debe recibir formación en seguridad antes de acceder a los sistemas, "
+          "conforme a la política de revisión de accesos del área. La formación se renueva "
+          "cada 12 meses.",
+    seccion="6.9 Personal y competencia",
+)
+
+
+def test_valor_prosa_vs_estandar_compara_con_el_concepto_mas_cercano_no_el_de_mas_solapamiento():
+    """Caso real del puesto 2 en main (MDR-SEC-060, valores inventados aquí): la frase menciona
+
+    dos conceptos a la vez (formación Y revisión de accesos); el número "12 meses" está junto a
+    "formación ... se renueva", no a "revisión de accesos", así que debe compararse con el
+    `Parametro` de formación (24 meses, cumple) y no con el de revisión de accesos (6 meses, que
+    habría incumplido con una cláusula que no es la suya).
+    """
+    hs = reglas.valor_prosa_vs_estandar([REQ_DOS_CONCEPTOS], [PARAM_FORMACION_LEJOS_24, PARAM_FORMACION_CERCA_24])
+    assert hs == []
+
+
+def test_valor_prosa_vs_estandar_detecta_incumplimiento_del_concepto_cercano():
+    """Misma frase con dos conceptos a la vez, pero el de formación (el cercano) ahora sí incumple
+
+    (12 > 6 meses): debe salir con SU cláusula (240), no con la de revisión de accesos (210).
+    """
+    hs = reglas.valor_prosa_vs_estandar([REQ_DOS_CONCEPTOS], [PARAM_FORMACION_LEJOS_24, PARAM_FORMACION_CERCA_6])
+    assert len(hs) == 1
+    assert hs[0].clausula == "IS.I.OR.240"
+    assert "revisión" not in hs[0].justificacion.lower()
+
+
+def test_parametro_mas_cercano_empate_no_decide():
+    """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
+
+    abstenerse que elegir uno al azar.
+    """
+    a = Parametro(clave="aaa", valor=1, unidad="meses", texto="aaa", fuente="t", clausula="X", comparacion="max")
+    b = Parametro(clave="bbb", valor=1, unidad="meses", texto="bbb", fuente="t", clausula="Y", comparacion="max")
+    # "aaa" empieza en el índice 0 y "bbb" en el 14: a pos=7 (el punto medio) quedan a 7 de cada lado.
+    assert reglas._parametro_mas_cercano("aaa 012345678 bbb", 7, [a, b]) is None
+
+
+def test_parametro_mas_cercano_elige_el_mas_proximo():
+    a = Parametro(clave="aaa", valor=1, unidad="meses", texto="aaa", fuente="t", clausula="X", comparacion="max")
+    b = Parametro(clave="bbb", valor=1, unidad="meses", texto="bbb", fuente="t", clausula="Y", comparacion="max")
+    assert reglas._parametro_mas_cercano("aaa muy lejos de aquí 12 meses bbb", 22, [a, b]) is b
 
 
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
@@ -515,12 +683,20 @@ def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
 
 
 def test_recuento_resumen_vs_detalle_no_cuadra():
+    """Un solo Hallazgo por tabla resumen, no uno por categoría: la clave de desarrollo trata todo
+
+    el resumen de una tabla (p. ej. "Tabla 2 (§3) ↔ tabla de resultados") como un único defecto;
+    emitir varios por la misma tabla hacía que solo uno se quedara el acierto y el resto contaran
+    como falsos positivos del mismo defecto real (visto en el corpus real: 3 aciertos, 4 FP).
+    """
     hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
     ubs = {h.ubicacion: h for h in hs}
-    assert "Tabla 4 (§6), Alto" in ubs and "Tabla 4 (§6), Bajo" in ubs
-    assert ubs["Tabla 4 (§6), Alto"].documento == "EVR-DEMO"
-    assert ubs["Tabla 4 (§6), Alto"].tipo == "Inconsistencia"
-    assert "2" in ubs["Tabla 4 (§6), Alto"].justificacion and "3" in ubs["Tabla 4 (§6), Alto"].justificacion
+    assert ubs.keys() == {"Tabla 4 (§6)"}
+    h = ubs["Tabla 4 (§6)"]
+    assert h.documento == "EVR-DEMO"
+    assert h.tipo == "Inconsistencia"
+    assert "2" in h.justificacion and "3" in h.justificacion
+    assert "Alto" in h.justificacion and "Bajo" in h.justificacion
 
 
 def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
@@ -529,10 +705,98 @@ def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
     assert ubs == set()
 
 
+def test_recuento_resumen_vs_detalle_clausula_por_concepto():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 4 (§6)")
+    assert h.clausula == "IS.I.OR.205"  # "Nivel" (riesgos) -> IS.I.OR.205, no el 210 genérico
+
+
 def test_recuento_resumen_vs_detalle_cita_texto_real():
     for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
-        r = next(x for x in REGISTROS if x.id.startswith("EVR-DEMO") and x.ubicacion == h.ubicacion)
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+def test_recuento_resumen_vs_detalle_no_se_aplica_a_documentos_escaneados():
+    """Falso positivo real del puesto 4 (AUD-2026-01 Tabla 4 (§5)): el ruido del OCR en una
+
+    cabecera o una celda hace poco fiable la aritmética exacta que compara. Con el mismo defecto
+    real de EVR-DEMO pero marcado como escaneado, no debe saltar nada.
+    """
+    doc_escaneado = Documento(codigo="EVR-DEMO", escaneado=True, familia="08_evaluaciones_de_riesgos")
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS, [doc_escaneado])
+    assert {h.documento for h in hs} == set()  # EVR-DEMO fuera; EVR-DEMO-OK no tenía nada que avisar
+
+
+def test_recuento_resumen_vs_detalle_documento_no_escaneado_sigue_evaluandose():
+    """El filtro es por `Documento.escaneado`, no un apagado general: un documento normal
+
+    (escaneado=False, o sin pasar `documentos` en absoluto) sigue evaluándose igual que antes.
+    """
+    doc_normal = Documento(codigo="EVR-DEMO", escaneado=False, familia="08_evaluaciones_de_riesgos")
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS, [doc_normal])
+    assert {h.documento for h in hs} == {"EVR-DEMO"}
+
+
+# Script en subproceso, con fixture propia: cuando la cabecera del resumen comparte vocabulario
+# con DOS tablas de detalle a la vez ("Nivel de resultado" empareja tanto con "Resultado" como con
+# "Nivel") y el propio concepto de la cabecera también cabe en dos cláusulas a la vez ("resultado"
+# y "nivel" están ambas en _CLAUSULA_POR_CONCEPTO_RECUENTO), antes de esta sesión `cab_detalle` y
+# la cláusula salían de iterar un `set` -- su orden depende de PYTHONHASHSEED, así que con un
+# interprete el resumen podía "cuadrar" (si tocaba la tabla "Resultado", que coincide con lo
+# declarado) y con otro podía no cuadrar (si tocaba "Nivel", que no coincide) para los MISMOS
+# datos de entrada. Solo se puede comprobar entre procesos (el hash de las cadenas se fija al
+# arrancar el intérprete), así que se lanza dos veces con semillas distintas y se compara la salida.
+_SCRIPT_RECUENTO_AMBIGUO = """
+import sys
+sys.path.insert(0, ".")
+from src.agentes import reglas
+from src.esquemas import Requisito
+
+def fila(id_, tabla, seccion, ubicacion, columnas):
+    return Requisito(
+        id=id_, documento="AMB-DEMO", canal="tabla", tabla=tabla, seccion=seccion,
+        ubicacion=ubicacion, texto=" · ".join(f"{k}: {v}" for k, v in columnas.items()),
+        columnas=columnas,
+    )
+
+requisitos = [
+    fila("RES-ALTO", "Tabla 9 (§9)", "9", "Tabla 9 (§9), Alto",
+         {"Nivel de resultado": "Alto", "Numero de casos": "2"}),
+    fila("RES-BAJO", "Tabla 9 (§9)", "9", "Tabla 9 (§9), Bajo",
+         {"Nivel de resultado": "Bajo", "Numero de casos": "1"}),
+    # Tabla de detalle "Resultado": cuenta real Alto=2, Bajo=1 -- coincide con el resumen.
+    fila("DET-R1", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-1", {"ID": "C-1", "Resultado": "Alto"}),
+    fila("DET-R2", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-2", {"ID": "C-2", "Resultado": "Alto"}),
+    fila("DET-R3", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-3", {"ID": "C-3", "Resultado": "Bajo"}),
+    # Tabla de detalle "Nivel": cuenta real Alto=1, Bajo=2 -- NO coincide con el resumen.
+    fila("DET-N1", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-1", {"ID": "N-1", "Nivel": "Alto"}),
+    fila("DET-N2", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-2", {"ID": "N-2", "Nivel": "Bajo"}),
+    fila("DET-N3", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-3", {"ID": "N-3", "Nivel": "Bajo"}),
+]
+hs = reglas.recuento_resumen_vs_detalle(requisitos)
+print([(h.ubicacion, h.clausula, h.justificacion) for h in hs])
+"""
+
+
+def test_recuento_resumen_vs_detalle_es_determinista_entre_hashseeds():
+    """Mismos datos de entrada, dos intérpretes con PYTHONHASHSEED distinto: debe salir
+
+    exactamente lo mismo (misma tabla elegida como cab_detalle, misma cláusula). Antes de esta
+    sesión esto podía variar de una ejecución a otra porque ambas decisiones salían de iterar un
+    `set` (ver el comentario de `_SCRIPT_RECUENTO_AMBIGUO`), lo que hacía que el F1 oficial
+    cambiara entre ejecuciones sin que cambiara ni el código ni los datos.
+    """
+    salidas = set()
+    for semilla in ("0", "1"):
+        entorno = {**os.environ, "PYTHONHASHSEED": semilla}
+        resultado = subprocess.run(
+            [sys.executable, "-c", _SCRIPT_RECUENTO_AMBIGUO],
+            cwd=str(RAIZ_REPO), env=entorno, capture_output=True, text=True, timeout=30,
+        )
+        assert resultado.returncode == 0, resultado.stderr
+        salidas.add(resultado.stdout.strip())
+    assert len(salidas) == 1, f"La salida cambia según PYTHONHASHSEED: {salidas}"
 
 
 def test_cruce_acceso_formacion_cuenta_de_alta_antes_de_la_formacion():
@@ -624,6 +888,42 @@ def test_cruce_acceso_formacion_cita_texto_real():
     for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS):
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+def test_cruce_acceso_formacion_cobertura_faltante():
+    """FOR-E-1033 no existe: PER-E-1033/ACC-CUENTA-U1033 (fixture) confirman que E-1033 es una
+
+    persona real con una cuenta activa, pero no figura en absoluto en REG-FOR-2026. Se ancla en
+    REG-FOR-2026 (no hay fila real que citar ahí) con la ubicación "Tabla 1 (falta E-1033)",
+    citando REG-ACC-2026 como cruce.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1 (falta E-1033)")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "Cobertura faltante"
+    assert h.clausula == "IS.I.OR.240"
+    assert "E-1033" in h.justificacion
+
+
+def test_cruce_acceso_formacion_cobertura_faltante_persona_inexistente_no_es_defecto():
+    """Falso positivo evitado: E-9045 (fixture) tiene una cuenta activa y tampoco figura en
+
+    REG-FOR, pero TAMPOCO figura en REG-PER — el defecto real ahí es "persona que no existe"
+    (cruce_personal_cuentas), no "sin formación"; sin confirmar que es una persona real, no se
+    adivina cuál de los dos es.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1 (falta E-9045)" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_cobertura_faltante_cuenta_revocada_no_es_defecto():
+    """E-9999 (fixture, demo): persona real, pero su cuenta está revocada — no hay acceso que
+
+    proteger, así que no hace falta formación.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1 (falta E-9999)" not in {h.ubicacion for h in hs}
 
 
 # Fila real de SRS-SEC-MPS, Tabla 2 (§1.4): tabla de "documentos de referencia" con columnas
@@ -843,3 +1143,504 @@ def test_limite_vencido_con_estado_activo_cita_texto_real():
     for h in reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO]):
         r = next(x for x in [FILA_KEY_VENCIDA] if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# REG-ACC (issue-32, familia registros_operativos): cuentas privilegiadas inseguras.
+FILA_ACC_SIN_MFA = Requisito(
+    id="ACC-SIN-MFA", texto="Cuenta: admX · Empleado: E-2000 · Sistema: MPS · Tipo: Privilegiada · MFA: No · "
+                            "Alta de la cuenta: 2021-06-23 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta admX", tabla="Tabla 1",
+    columnas={"Cuenta": "admX", "Empleado": "E-2000", "Sistema": "MPS", "Tipo": "Privilegiada", "MFA": "No",
+              "Alta de la cuenta": "2021-06-23", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_COMPARTIDA = Requisito(
+    id="ACC-COMPARTIDA", texto="Cuenta: adm-turno-x · Empleado: — (turno de operación) · Sistema: OPC · "
+                                "Tipo: Privilegiada · MFA: Sí · Alta de la cuenta: 2025-09-17 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta adm-turno-x", tabla="Tabla 1",
+    columnas={"Cuenta": "adm-turno-x", "Empleado": "— (turno de operación)", "Sistema": "OPC",
+              "Tipo": "Privilegiada", "MFA": "Sí", "Alta de la cuenta": "2025-09-17", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_OK = Requisito(
+    id="ACC-OK", texto="Cuenta: admY · Empleado: E-2001 · Sistema: SLM · Tipo: Privilegiada · MFA: Sí · "
+                       "Alta de la cuenta: 2023-05-02 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta admY", tabla="Tabla 1",
+    columnas={"Cuenta": "admY", "Empleado": "E-2001", "Sistema": "SLM", "Tipo": "Privilegiada", "MFA": "Sí",
+              "Alta de la cuenta": "2023-05-02", "Revocación": "—", "Estado": "Activa"},
+)
+FILA_ACC_ORDINARIA_SIN_MFA = Requisito(
+    id="ACC-ORD-SIN-MFA", texto="Cuenta: u2002 · Empleado: E-2002 · Sistema: TLM · Tipo: Ordinaria · MFA: No · "
+                                 "Alta de la cuenta: 2024-01-01 · Revocación: — · Estado: Activa",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 1, cuenta u2002", tabla="Tabla 1",
+    columnas={"Cuenta": "u2002", "Empleado": "E-2002", "Sistema": "TLM", "Tipo": "Ordinaria", "MFA": "No",
+              "Alta de la cuenta": "2024-01-01", "Revocación": "—", "Estado": "Activa"},
+)
+
+
+def test_cuenta_privilegiada_insegura_sin_mfa():
+    hs = reglas.cuenta_privilegiada_insegura([FILA_ACC_SIN_MFA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "MFA" in hs[0].justificacion
+
+
+def test_cuenta_privilegiada_insegura_compartida_sin_titular():
+    hs = reglas.cuenta_privilegiada_insegura([FILA_ACC_COMPARTIDA])
+    assert len(hs) == 1
+    assert "sin titular individual" in hs[0].justificacion
+
+
+def test_cuenta_privilegiada_insegura_con_mfa_y_titular_no_es_defecto():
+    assert reglas.cuenta_privilegiada_insegura([FILA_ACC_OK]) == []
+
+
+def test_cuenta_privilegiada_insegura_ordinaria_sin_mfa_no_es_defecto():
+    """Falso positivo evitado: el control de MFA aquí es solo para cuentas privilegiadas; una
+
+    cuenta ordinaria sin MFA puede ser un defecto de otra regla, pero no de esta.
+    """
+    assert reglas.cuenta_privilegiada_insegura([FILA_ACC_ORDINARIA_SIN_MFA]) == []
+
+
+def test_cuenta_privilegiada_insegura_cita_texto_real():
+    filas = [FILA_ACC_SIN_MFA, FILA_ACC_COMPARTIDA]
+    for h in reglas.cuenta_privilegiada_insegura(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# REG-ACC Tabla 2 (revisiones de acceso): incoherencias.
+FILA_REV_REVOCADOS_MAYOR = Requisito(
+    id="REV-01", texto="Sistema: XIG · Propietario: C. Izquierdo · Revisión anterior: 2025-02-01 · "
+                        "Revisión: 2025-07-10 · Accesos revisados: 51 · Accesos revocados: 65 · Firmada por: C. Izquierdo",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, XIG (2025-07-10)", tabla="Tabla 2",
+    columnas={"Sistema": "XIG", "Propietario": "C. Izquierdo", "Revisión anterior": "2025-02-01",
+              "Revisión": "2025-07-10", "Accesos revisados": "51", "Accesos revocados": "65", "Firmada por": "C. Izquierdo"},
+)
+FILA_REV_FIRMA_DISTINTA = Requisito(
+    id="REV-02", texto="Sistema: OPC · Propietario: R. Cano · Revisión anterior: 2026-01-09 · "
+                        "Revisión: 2026-07-02 · Accesos revisados: 70 · Accesos revocados: 0 · Firmada por: Administrador IAM",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, OPC (2026-07-02)", tabla="Tabla 2",
+    columnas={"Sistema": "OPC", "Propietario": "R. Cano", "Revisión anterior": "2026-01-09",
+              "Revisión": "2026-07-02", "Accesos revisados": "70", "Accesos revocados": "0", "Firmada por": "Administrador IAM"},
+)
+FILA_REV_OK = Requisito(
+    id="REV-03", texto="Sistema: TLM · Propietario: A. Urbano · Revisión anterior: 2025-07-04 · "
+                        "Revisión: 2025-12-25 · Accesos revisados: 35 · Accesos revocados: 1 · Firmada por: A. Urbano",
+    canal="tabla", documento="REG-ACC-DEMO", ubicacion="Tabla 2, TLM (2025-12-25)", tabla="Tabla 2",
+    columnas={"Sistema": "TLM", "Propietario": "A. Urbano", "Revisión anterior": "2025-07-04",
+              "Revisión": "2025-12-25", "Accesos revisados": "35", "Accesos revocados": "1", "Firmada por": "A. Urbano"},
+)
+
+
+def test_revision_accesos_incoherente_revocados_mayor_que_revisados():
+    hs = reglas.revision_accesos_incoherente([FILA_REV_REVOCADOS_MAYOR])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.245"
+    assert "65" in hs[0].justificacion and "51" in hs[0].justificacion
+
+
+def test_revision_accesos_incoherente_firma_distinta_del_propietario():
+    hs = reglas.revision_accesos_incoherente([FILA_REV_FIRMA_DISTINTA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "Administrador IAM" in hs[0].justificacion and "R. Cano" in hs[0].justificacion
+
+
+def test_revision_accesos_incoherente_fila_coherente_no_es_defecto():
+    assert reglas.revision_accesos_incoherente([FILA_REV_OK]) == []
+
+
+def test_revision_accesos_incoherente_cita_texto_real():
+    filas = [FILA_REV_REVOCADOS_MAYOR, FILA_REV_FIRMA_DISTINTA]
+    for h in reglas.revision_accesos_incoherente(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# REG-VUL (issue-32): corregida y cerrada sin verificar.
+FILA_VUL_SIN_VERIFICAR = Requisito(
+    id="VUL-DEMO-01", texto="ID: VUL-DEMO-01 · Sistema: XIG · Severidad: Media · Detección: 2026-01-21 · "
+                             "Corrección: 2026-01-27 · Verificada: No · Excepción: —",
+    canal="tabla", documento="REG-VUL-DEMO", ubicacion="Tabla 1, VUL-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "VUL-DEMO-01", "Sistema": "XIG", "Severidad": "Media", "Detección": "2026-01-21",
+              "Corrección": "2026-01-27", "Verificada": "No", "Excepción": "—"},
+)
+FILA_VUL_VERIFICADA = FILA_VUL_SIN_VERIFICAR.model_copy(update={
+    "id": "VUL-DEMO-02", "texto": "ID: VUL-DEMO-02 · Sistema: XIG · Corrección: 2026-01-27 · Verificada: Sí",
+    "columnas": {"ID": "VUL-DEMO-02", "Corrección": "2026-01-27", "Verificada": "Sí"},
+})
+FILA_VUL_PENDIENTE_SIN_VERIFICAR = FILA_VUL_SIN_VERIFICAR.model_copy(update={
+    "id": "VUL-DEMO-03", "texto": "ID: VUL-DEMO-03 · Sistema: XIG · Corrección: Pendiente · Verificada: No",
+    "columnas": {"ID": "VUL-DEMO-03", "Corrección": "Pendiente", "Verificada": "No"},
+})
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_detecta_el_caso():
+    hs = reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_SIN_VERIFICAR])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "Verificada: No" in hs[0].justificacion
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_verificada_no_es_defecto():
+    assert reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_VERIFICADA]) == []
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_pendiente_no_es_defecto():
+    """Si la corrección sigue pendiente, "Verificada: No" es lo esperable, no un defecto de esta regla."""
+    assert reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_PENDIENTE_SIN_VERIFICAR]) == []
+
+
+def test_vulnerabilidad_cerrada_sin_verificar_cita_texto_real():
+    for h in reglas.vulnerabilidad_cerrada_sin_verificar([FILA_VUL_SIN_VERIFICAR]):
+        assert h.citas[0].texto_literal in FILA_VUL_SIN_VERIFICAR.texto
+
+
+# REG-BKP (issue-32): pruebas de restauración e incidencias de copia incoherentes.
+FILA_BKP_FALLIDA_SIN_CORRECTIVA = Requisito(
+    id="BKP-T1-01", texto="Sistema: C2L · Fecha de la prueba: 2026-05-11 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 2.1 · Resultado: Fallida · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, C2L (2026-05-11)", tabla="Tabla 1",
+    columnas={"Sistema": "C2L", "Fecha de la prueba": "2026-05-11", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "2.1", "Resultado": "Fallida", "Acción correctiva": "—"},
+)
+FILA_BKP_TIEMPO_SUPERA_RTO = Requisito(
+    id="BKP-T1-02", texto="Sistema: RMG · Fecha de la prueba: 2026-07-14 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 15.0 · Resultado: Satisfactoria · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, RMG (2026-07-14)", tabla="Tabla 1",
+    columnas={"Sistema": "RMG", "Fecha de la prueba": "2026-07-14", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "15.0", "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+)
+FILA_BKP_OK = Requisito(
+    id="BKP-T1-03", texto="Sistema: MPS · Fecha de la prueba: 2025-08-22 · RTO objetivo (h): 4 · "
+                           "Tiempo real (h): 2.0 · Resultado: Satisfactoria · Acción correctiva: —",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 1, MPS (2025-08-22)", tabla="Tabla 1",
+    columnas={"Sistema": "MPS", "Fecha de la prueba": "2025-08-22", "RTO objetivo (h)": "4",
+              "Tiempo real (h)": "2.0", "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+)
+FILA_BKP_COPIA_NO_REPETIDA = Requisito(
+    id="BKP-T2-01", texto="Fecha: 2026-04-04 02:54 · Sistema: IAM · Incidencia: Copia incompleta · "
+                           "Corregida: 2026-04-04 15:54 · Copia repetida: No",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, IAM (2026-04-04 02:54)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-04-04 02:54", "Sistema": "IAM", "Incidencia": "Copia incompleta",
+              "Corregida": "2026-04-04 15:54", "Copia repetida": "No"},
+)
+FILA_BKP_COPIA_REPETIDA = Requisito(
+    id="BKP-T2-02", texto="Fecha: 2026-01-05 23:43 · Sistema: MPS · Incidencia: Fallo de verificación · "
+                           "Corregida: 2026-01-06 08:43 · Copia repetida: Sí",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, MPS (2026-01-05 23:43)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-01-05 23:43", "Sistema": "MPS", "Incidencia": "Fallo de verificación",
+              "Corregida": "2026-01-06 08:43", "Copia repetida": "Sí"},
+)
+
+
+def test_prueba_restauracion_incoherente_fallida_sin_correctiva():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_FALLIDA_SIN_CORRECTIVA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.220"
+
+
+def test_prueba_restauracion_incoherente_tiempo_supera_rto():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_TIEMPO_SUPERA_RTO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.220"
+    assert "15.0" in hs[0].justificacion and "4.0" in hs[0].justificacion
+
+
+def test_prueba_restauracion_incoherente_ok_no_es_defecto():
+    assert reglas.prueba_restauracion_incoherente([FILA_BKP_OK]) == []
+
+
+def test_prueba_restauracion_incoherente_copia_no_repetida():
+    hs = reglas.prueba_restauracion_incoherente([FILA_BKP_COPIA_NO_REPETIDA])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.220"
+
+
+def test_prueba_restauracion_incoherente_copia_repetida_no_es_defecto():
+    assert reglas.prueba_restauracion_incoherente([FILA_BKP_COPIA_REPETIDA]) == []
+
+
+def test_prueba_restauracion_incoherente_cita_texto_real():
+    filas = [FILA_BKP_FALLIDA_SIN_CORRECTIVA, FILA_BKP_TIEMPO_SUPERA_RTO, FILA_BKP_COPIA_NO_REPETIDA]
+    for h in reglas.prueba_restauracion_incoherente(filas):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# REG-BKP Tabla 2 (issue-32): incidencia de copia corregida fuera de plazo.
+PARAM_REACCION_FALLO = Parametro(
+    clave="toda_prueba_o_copia_fallida_tiene", valor=24, unidad="horas",
+    texto="Toda prueba o copia fallida se corrige en un máximo de prueba de 24 horas.",
+    fuente="STD-SEC-001 (ficticio, test) §10", clausula="IS.I.OR.210", comparacion="max",
+)
+FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO = Requisito(
+    id="BKP-T2-03", texto="Fecha: 2026-01-22 21:46 · Sistema: OPC · Incidencia: Copia incompleta · "
+                           "Corregida: 2026-02-01 21:46 · Copia repetida: Sí",
+    canal="tabla", documento="REG-BKP-DEMO2", ubicacion="Tabla 2, OPC (2026-01-22 21:46)", tabla="Tabla 2",
+    columnas={"Fecha": "2026-01-22 21:46", "Sistema": "OPC", "Incidencia": "Copia incompleta",
+              "Corregida": "2026-02-01 21:46", "Copia repetida": "Sí"},
+)
+
+
+def test_incidencia_copia_fuera_de_plazo_detecta_el_retraso():
+    hs = reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO], [PARAM_REACCION_FALLO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert "240" in hs[0].justificacion
+
+
+def test_incidencia_copia_fuera_de_plazo_dentro_de_plazo_no_es_defecto():
+    assert reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_COPIA_NO_REPETIDA], [PARAM_REACCION_FALLO]) == []
+
+
+def test_incidencia_copia_fuera_de_plazo_sin_parametros_no_hace_nada():
+    assert reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO]) == []
+
+
+def test_incidencia_copia_fuera_de_plazo_cita_texto_real():
+    for h in reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO], [PARAM_REACCION_FALLO]):
+        assert h.citas[0].texto_literal in FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO.texto
+
+
+# LOG-INC <-> REG-NOT (issue-32, mandatado): sin defectos en la clave de desarrollo (ni LOG-INC-2026
+# -- núcleo -- ni REG-NOT-2026 están en los 19 documentos de datos/kit/clave_desarrollo.csv), así
+# que se valida solo con fixture propio, no contra la clave.
+PARAM_NOTIFICACION_AUTORIDAD = Parametro(
+    clave="notificacion_de_incidentes_por_el_proveedor", valor=24, unidad="horas",
+    texto="Notificación de incidentes: máximo de prueba de 24 horas.",
+    fuente="STD-SEC-001 (ficticio, test) §8", clausula="IS.I.OR.230", comparacion="max",
+)
+FILA_INC_SIN_NOTIFICACION = Requisito(
+    id="INC-DEMO-01", texto="ID: INC-DEMO-01 · Detección: 2026-01-01 00:00 · Sistema: XIG · Severidad: Media · "
+                             "Notificable: Sí · Ref. notificación: —",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-01", "Detección": "2026-01-01 00:00", "Sistema": "XIG", "Severidad": "Media",
+              "Notificable": "Sí", "Ref. notificación": "—"},
+)
+FILA_INC_NOTIFICACION_INEXISTENTE = Requisito(
+    id="INC-DEMO-02", texto="ID: INC-DEMO-02 · Detección: 2026-01-02 00:00 · Notificable: Sí · Ref. notificación: NOT-9999",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-02", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-02", "Detección": "2026-01-02 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-9999"},
+)
+FILA_NOT_DEMO_01 = Requisito(
+    id="NOT-DEMO-01", texto="ID: NOT-DEMO-01 · Incidente: INC-DEMO-03 · Envío de la notificación: 2026-01-05 03:00",
+    canal="tabla", documento="REG-NOT-DEMO", ubicacion="Tabla 1, NOT-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "NOT-DEMO-01", "Incidente": "INC-DEMO-03", "Envío de la notificación": "2026-01-05 03:00"},
+)
+FILA_INC_FUERA_DE_PLAZO = Requisito(
+    id="INC-DEMO-03", texto="ID: INC-DEMO-03 · Detección: 2026-01-01 00:00 · Notificable: Sí · Ref. notificación: NOT-DEMO-01",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-03", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-03", "Detección": "2026-01-01 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-DEMO-01"},
+)
+FILA_NOT_DEMO_02 = FILA_NOT_DEMO_01.model_copy(update={
+    "id": "NOT-DEMO-02", "texto": "ID: NOT-DEMO-02 · Incidente: INC-DEMO-04 · Envío de la notificación: 2026-01-01 10:00",
+    "columnas": {"ID": "NOT-DEMO-02", "Incidente": "INC-DEMO-04", "Envío de la notificación": "2026-01-01 10:00"},
+})
+FILA_INC_DENTRO_DE_PLAZO = Requisito(
+    id="INC-DEMO-04", texto="ID: INC-DEMO-04 · Detección: 2026-01-01 00:00 · Notificable: Sí · Ref. notificación: NOT-DEMO-02",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-04", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-04", "Detección": "2026-01-01 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-DEMO-02"},
+)
+FILA_INC_NO_NOTIFICABLE = Requisito(
+    id="INC-DEMO-05", texto="ID: INC-DEMO-05 · Detección: 2026-01-01 00:00 · Notificable: No · Ref. notificación: —",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-05", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-05", "Detección": "2026-01-01 00:00", "Notificable": "No", "Ref. notificación": "—"},
+)
+
+
+def test_notificacion_incidente_sin_ninguna_notificacion():
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_SIN_NOTIFICACION])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-01")
+    assert h.documento == "LOG-INC-DEMO"
+    assert h.tipo == "Cobertura faltante"
+    assert h.clausula == "IS.I.OR.230"
+
+
+def test_notificacion_incidente_citada_no_existe():
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_NOTIFICACION_INEXISTENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-02")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "NOT-9999" in h.justificacion
+
+
+def test_notificacion_incidente_fuera_de_plazo_detecta_el_retraso():
+    filas = [FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    hs = reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-03")
+    assert h.documento == "LOG-INC-DEMO"
+    assert h.documentos == ["REG-NOT-DEMO"]
+    assert h.tipo == "No cumple"
+    assert "99" in h.justificacion
+
+
+def test_notificacion_incidente_dentro_de_plazo_no_es_defecto():
+    filas = [FILA_INC_DENTRO_DE_PLAZO, FILA_NOT_DEMO_02]
+    hs = reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    assert "Tabla 1, INC-DEMO-04" not in {h.ubicacion for h in hs}
+
+
+def test_notificacion_incidente_no_notificable_no_hace_nada():
+    assert reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_NO_NOTIFICABLE], [PARAM_NOTIFICACION_AUTORIDAD]) == []
+
+
+def test_notificacion_incidente_sin_parametros_no_calcula_el_plazo_pero_si_lo_demas():
+    """Sin `Parametro` no se puede calcular el plazo, pero sí los dos defectos categóricos
+
+    (sin notificación citada, o citada una que no existe).
+    """
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01])
+    assert hs == []
+    hs2 = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_SIN_NOTIFICACION])
+    assert len(hs2) == 1
+
+
+def test_aplicar_no_calcula_el_plazo_de_notificacion_de_incidentes():
+    """Desactivado a propósito en `aplicar()` (ver el docstring de la función): no hay ningún
+
+    `Parametro` real de "notificación a la autoridad" con el que calcular el plazo, así que
+    `aplicar()` llama a la función sin `parametros` aunque sí reciba alguno. Con parámetros que SÍ
+    activarían el plazo si se le pasaran directamente, `aplicar()` no debe generar ese hallazgo.
+    """
+    filas = [FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    assert reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]) != []
+    hs = reglas.aplicar(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    assert "regla notificacion_incidente" not in {h.traza[-1] for h in hs}
+
+
+def test_notificacion_incidente_cita_texto_real():
+    filas = [FILA_INC_SIN_NOTIFICACION, FILA_INC_NOTIFICACION_INEXISTENTE, FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    for h in reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# Proveedores (issue-32, mandatado): SUP-SEC-* están escaneados y sin OCR en este entorno, así
+# que se valida solo con fixture propio (columnas inferidas del texto de la clave, no confirmadas
+# contra una extracción real).
+DOC_SUP_DEMO = Documento(codigo="SUP-SEC-DEMO", fecha="2026-05-28", familia="04_proveedores", nivel="otro")
+PARAM_FORMACION_PROVEEDOR = Parametro(
+    clave="formacion_en_seguridad", valor=12, unidad="meses",
+    texto="Formación en seguridad: renovación de prueba cada 12 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+FILA_SUP_CERT_CADUCADA_VIGENTE = Requisito(
+    id="SUP-CERT-01", texto="Certificación: ISO/IEC 27001 · Caducidad: 2026-03-21 · Vigente: Sí",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2026-03-21", "Vigente": "Sí"},
+)
+FILA_SUP_CERT_VIGENTE_DE_VERDAD = Requisito(
+    id="SUP-CERT-02", texto="Certificación: ISO/IEC 27001 · Caducidad: 2027-01-01 · Vigente: Sí",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2027-01-01", "Vigente": "Sí"},
+)
+FILA_SUP_CERT_CADUCADA_RECONOCIDA = Requisito(
+    id="SUP-CERT-03", texto="Certificación: ISO/IEC 27001 · Caducidad: 2026-03-21 · Vigente: No",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2026-03-21", "Vigente": "No"},
+)
+FILA_SUP_FORMACION_CADUCADA = Requisito(
+    id="SUP-PER-01", texto="Nombre: L. Escudero · Última formación: 2024-10-07",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 3 (§4), L. Escudero", tabla="Tabla 3",
+    columnas={"Nombre": "L. Escudero", "Última formación": "2024-10-07"},
+)
+FILA_SUP_FORMACION_RECIENTE = Requisito(
+    id="SUP-PER-02", texto="Nombre: A. Reciente · Última formación: 2026-01-01",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 3 (§4), A. Reciente", tabla="Tabla 3",
+    columnas={"Nombre": "A. Reciente", "Última formación": "2026-01-01"},
+)
+
+
+def test_proveedor_declaracion_incoherente_certificacion_caducada_declarada_vigente():
+    hs = reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_VIGENTE], [DOC_SUP_DEMO])
+    h = next(x for x in hs if x.ubicacion == 'Tabla 2 (§3), «ISO/IEC 27001»')
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.235"
+    assert "2026-03-21" in h.justificacion
+
+
+def test_proveedor_declaracion_incoherente_certificacion_vigente_de_verdad_no_es_defecto():
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_VIGENTE_DE_VERDAD], [DOC_SUP_DEMO]) == []
+
+
+def test_proveedor_declaracion_incoherente_certificacion_caducada_reconocida_no_es_defecto():
+    """Si la propia fila ya dice "Vigente: No", no hay contradicción que señalar."""
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_RECONOCIDA], [DOC_SUP_DEMO]) == []
+
+
+def test_proveedor_declaracion_incoherente_formacion_caducada():
+    hs = reglas.proveedor_declaracion_incoherente(
+        [FILA_SUP_FORMACION_CADUCADA], [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR],
+    )
+    h = next(x for x in hs if x.ubicacion == "Tabla 3 (§4), L. Escudero")
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.240"
+
+
+def test_proveedor_declaracion_incoherente_formacion_reciente_no_es_defecto():
+    hs = reglas.proveedor_declaracion_incoherente(
+        [FILA_SUP_FORMACION_RECIENTE], [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR],
+    )
+    assert hs == []
+
+
+def test_proveedor_declaracion_incoherente_sin_documentos_no_hace_nada():
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_VIGENTE]) == []
+
+
+def test_aplicar_no_ejecuta_proveedor_declaracion_incoherente():
+    """Desactivada en aplicar() (ver su docstring): sin OCR real con el que confirmar los nombres
+
+    de columna, que son los que describe la clave en prosa, no los confirmados.
+    """
+    hs = reglas.aplicar([FILA_SUP_CERT_CADUCADA_VIGENTE], None, [DOC_SUP_DEMO])
+    assert "regla proveedor_declaracion" not in {h.traza[-1] for h in hs}
+
+
+def test_proveedor_declaracion_incoherente_cita_texto_real():
+    filas = [FILA_SUP_CERT_CADUCADA_VIGENTE, FILA_SUP_FORMACION_CADUCADA]
+    for h in reglas.proveedor_declaracion_incoherente(filas, [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR]):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# EVR-* (issue-32): riesgo de nivel Alto sin tratamiento.
+FILA_RIESGO_ALTO_SIN_TRATAMIENTO = Requisito(
+    id="R-17", texto="ID: R-17 · Activo: Enlace de comunicaciones · Nivel: Alto · Tratamiento: Ninguno (riesgo asumido)",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-17", tabla="Tabla 3",
+    columnas={"ID": "R-17", "Activo": "Enlace de comunicaciones", "Nivel": "Alto", "Tratamiento": "Ninguno (riesgo asumido)"},
+)
+FILA_RIESGO_ALTO_CON_TRATAMIENTO = Requisito(
+    id="R-06", texto="ID: R-06 · Activo: Servidor principal · Nivel: Alto · Tratamiento: Segmentación de red",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-06", tabla="Tabla 3",
+    columnas={"ID": "R-06", "Activo": "Servidor principal", "Nivel": "Alto", "Tratamiento": "Segmentación de red"},
+)
+FILA_RIESGO_BAJO_SIN_TRATAMIENTO = Requisito(
+    id="R-02", texto="ID: R-02 · Activo: Cortafuegos · Nivel: Bajo · Tratamiento: Ninguno (riesgo asumido)",
+    canal="tabla", documento="EVR-DEMO2", ubicacion="Tabla 3 (§5), R-02", tabla="Tabla 3",
+    columnas={"ID": "R-02", "Activo": "Cortafuegos", "Nivel": "Bajo", "Tratamiento": "Ninguno (riesgo asumido)"},
+)
+
+
+def test_riesgo_alto_sin_tratamiento_detecta_el_caso():
+    hs = reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_SIN_TRATAMIENTO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_riesgo_alto_con_tratamiento_no_es_defecto():
+    assert reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_CON_TRATAMIENTO]) == []
+
+
+def test_riesgo_bajo_sin_tratamiento_no_es_defecto():
+    """Falso positivo evitado: asumir un riesgo Bajo sin tratamiento es aceptable; solo Alto no."""
+    assert reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_BAJO_SIN_TRATAMIENTO]) == []
+
+
+def test_riesgo_alto_sin_tratamiento_cita_texto_real():
+    for h in reglas.riesgo_alto_sin_tratamiento([FILA_RIESGO_ALTO_SIN_TRATAMIENTO]):
+        assert h.citas[0].texto_literal in FILA_RIESGO_ALTO_SIN_TRATAMIENTO.texto

@@ -64,6 +64,7 @@ UMBRAL_CONFIANZA = 0.6  # el mismo que el crítico: por debajo, Requiere revisi�
 CLAUSULA_RESIDUAL = "IS.I.OR.210"  # si el modelo no da un punto válido (misma decisión que el auditor)
 VERSION_PROMPT = "v5-comparar"  # forma parte de la clave de la caché: cambiar el prompt invalida lo guardado
 RE_PUNTO = re.compile(r"^IS\.I\.OR\.2\d\d$")
+ultima = {"figuras": 0, "revisadas": 0}  # de la última `revisar()`: el nodo avisa si se quedó alguna sin revisar
 
 # ---------------------------------------------------------------- Prompt (ejemplos inventados, nunca de la clave)
 PROMPT_SISTEMA = """Eres auditor de documentación de ciberseguridad aeronáutica. Recibes la imagen de UNA figura de un
@@ -384,6 +385,7 @@ def revisar(figuras_json: str | Path = FIGURAS_JSON, requisitos: list[Requisito]
         Path(cache).parent.mkdir(parents=True, exist_ok=True)
         Path(cache).write_text(json.dumps(guardado, ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("figuras: %d de %d figuras revisadas", len(revisadas), len(entradas))
+    ultima.update(figuras=len(entradas), revisadas=len(revisadas))
     return [(f, revisadas[i]) for i, f in enumerate(entradas) if i in revisadas]
 
 
@@ -457,6 +459,7 @@ def nodo(estado: dict) -> dict:
     - hallazgos: solo los de figura (IDs 'VLM-…'); el grafo los añade a los que haya y les pasa la trazabilidad.
     """
     requisitos = list(estado.get("requisitos", []))
+    ultima.update(figuras=0, revisadas=0)
     if estado.get("demo", False):
         revisiones, normas = revisar(demo=True), []
     else:
@@ -473,6 +476,9 @@ def nodo(estado: dict) -> dict:
     nuevos = hallazgos_de(revisiones, requisitos, normas)
     if nuevos:
         res["hallazgos"] = nuevos
+    if (faltan := ultima["figuras"] - ultima["revisadas"]) > 0:  # que una visión a medias no pase en silencio
+        res["avisos"] = [f"figuras: {faltan} de {ultima['figuras']} figuras sin revisar "
+                         "(falla la visión o falta su PNG; detalle en el log de figuras)"]
     return res
 
 
