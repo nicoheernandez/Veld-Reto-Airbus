@@ -140,3 +140,74 @@ def test_incrustar_no_cierra_el_script_antes_de_tiempo():
 def test_la_pagina_guarda_en_el_servidor_solo_si_lo_hay():
     html = PAGINA.read_text(encoding="utf-8")
     assert re.search(r"S\.servidor = true", html) and 'fetch("api/revision"' in html
+
+
+# ---------------------------------------------------------------- Entrega revisada desde la página (POST /api/entrega)
+
+
+def _funcion(html, nombre):
+    """Cuerpo de una función de nivel superior del <script> de la página (hasta la siguiente)."""
+    m = re.search(rf"\n(?:async )?function {nombre}\(.*?(?=\n(?:async )?function |\n// -{{10}})", html, re.S)
+    assert m, f"index.html ya no tiene la función {nombre}"
+    return m.group(0)
+
+
+def test_la_pagina_entrega_solo_con_servidor_y_tras_confirmar():
+    html = PAGINA.read_text(encoding="utf-8")
+    # una sola llamada, dentro de generarEntrega, que solo se enlaza al botón del <dialog> y se bloquea si hay
+    # decisiones que están solo en el navegador
+    assert html.count('fetch("api/entrega"') == 1 and 'fetch("api/entrega"' in _funcion(html, "generarEntrega")
+    assert "ENTREGA.faltan.length" in _funcion(html, "generarEntrega")
+    assert re.findall(r"addEventListener\(\"click\", generarEntrega\)", html) == ['addEventListener("click", generarEntrega)']
+    assert not re.search(r"[^\w]generarEntrega\(\)(?! \{)", html)  # nadie la llama directamente
+    assert 'data-dlg="generar"' in _funcion(html, "pintarEntrega") and '<dialog class="dlg" id="entrega"' in html
+    # el botón de la barra lateral nace oculto y solo se enseña con el servidor y sus salidas
+    assert re.search(r'<button[^>]*id="entregar"[^>]*\bhidden\b', html)
+    assert re.search(r"conEntrega = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
+    assert '$("#entregar").hidden = !conEntrega();' in html and "if (!conEntrega()) return;" in _funcion(html, "abrirEntrega")
+    # las filas de cada opción salen de GET /api/resumen
+    assert 'fetch("api/resumen"' in _funcion(html, "abrirEntrega") and "c.filas_csv" in _funcion(html, "abrirEntrega")
+
+
+def test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo():
+    from web import datos
+
+    html = PAGINA.read_text(encoding="utf-8")
+    bloque = re.search(r"const ALCANCES = \{(.*?)\n\};", html, re.S).group(1)
+    assert tuple(re.findall(r"^  (\w+): \{", bloque, re.M)) == datos.ALCANCES
+    assert "JSON.stringify({ alcance: ENTREGA.alcance })" in _funcion(html, "generarEntrega")
+    # fuera de los comentarios, la página solo nombra los CSV revisados
+    codigo = "\n".join(linea for linea in html.splitlines() if not linea.lstrip().startswith("//"))
+    assert set(re.findall(r"respuestas[\w]*\.csv", codigo)) == {datos.REVISADO, datos.ENTREGA_REVISADO}
+
+
+def _api(url, ruta, cuerpo=None):
+    datos = None if cuerpo is None else json.dumps(cuerpo).encode()
+    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_lo_que_dice_el_dialogo_de_cada_alcance_es_lo_que_entrega_el_servidor(web):
+    """«Todo menos lo rechazado» y «Solo lo aprobado»: el número del diálogo (resumen) es el que escribe la entrega."""
+    url, carpeta = web
+    assert _api(url, "/api/resumen")[1]["filas_csv"] == {"todo": 2, "aprobados": 0}  # lo pendiente entra en «todo»
+    assert _post(url, {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})[0] == 200
+    assert _post(url, {"id": "H-002", "estado": "rechazado", "revisor": "Ana"})[0] == 200
+    filas = _api(url, "/api/resumen")[1]["filas_csv"]
+    assert filas == {"todo": 1, "aprobados": 1}  # el rechazado no sale en ninguno
+    for alcance, n in filas.items():
+        estado, r = _api(url, "/api/entrega", {"alcance": alcance})
+        assert estado == 200 and r["alcance"] == alcance and r["filas"] == n
+        assert r["ficheros"] == ["respuestas_revisado.csv", "respuestas_entrega_revisado.csv"]
+    assert (carpeta / "respuestas.csv").read_text(encoding="utf-8") == "no se sirve"  # la salida del grafo, intacta
+
+
+def test_un_alcance_no_valido_trae_la_frase_que_ensena_la_pagina(web):
+    url, carpeta = web
+    estado, r = _api(url, "/api/entrega", {"alcance": "aprobado"})
+    assert estado == 400 and "todo o aprobados" in r["error"]
+    assert not (carpeta / "respuestas_revisado.csv").exists()

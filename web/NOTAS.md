@@ -32,3 +32,11 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 ## Comprobado (26/11)
 - `tests/test_web.py`: 19 tests; la batería completa da 966 pasados.
 - En Chrome con la ejecución real (75 documentos, 480 avisos), sobre una copia de `salidas/`: resumen, lista, detalle, cobertura, aprobar y deshacer (llegan a `revision.json`), sin errores de consola.
+
+## Entrega revisada desde la página (27/11, parte 1 de la noche)
+- Botón «Generar entrega revisada» en la barra lateral y en el Resumen. Solo aparece con el servidor y sus salidas, nunca con la demo ni con una carpeta abierta a mano (`conEntrega`).
+- Abre un `<dialog>` con los dos alcances del contrato, `todo` y `aprobados`, y sus filas, sacadas de `GET /api/resumen` (`filas_csv`).
+- Qué entra en cada alcance (`src/informe.elegir`): solo «No cumple», con las correcciones aplicadas y una fila por defecto. `todo` quita lo rechazado y deja lo que sigue por revisar; `aprobados` deja solo lo aprobado o corregido.
+- Antes de generar, la página relee `revision.json` del servidor. Si hay decisiones que solo están en este navegador, no deja generar hasta enviarlas («Enviar las decisiones al servidor»).
+- Resultado: filas, los dos ficheros `_revisado`, fecha y `problemas` del formato. Los errores (409 por un fichero abierto, 400, 404) salen con la frase del servidor.
+- Probado en Edge contra la salida del corpus oculto: aprobados 3 filas, todo 528 con 1 rechazado, 409 con `respuestas_revisado.csv` abierto. `respuestas.csv` y `respuestas_entrega.csv` tienen el mismo hash antes y después.
