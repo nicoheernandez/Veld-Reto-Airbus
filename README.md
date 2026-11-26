@@ -15,7 +15,9 @@ flowchart LR
     PDF[("PDF")] --> EX["Extractor<br/>prosa, tablas, figuras"]
     NORMA[("Part-IS y<br/>STD-SEC-001")] --> TR
     NORMA --> AU
-    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
+    EX --> SA["Salud<br/>semáforo por documento"]
+    SA -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
+    SA -.->|"verde, ámbar, rojo"| JSON
     AU --> FI["Figuras<br/>visión"]
     FI --> RE["Reglas<br/>código"]
     RE --> TR["Trazabilidad<br/>verifica las citas"]
@@ -35,6 +37,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Pieza | Qué hace | Dónde | Estado |
 | --- | --- | --- | --- |
 | Extractor | PDF → `Requisito` con ubicación exacta (prosa, filas de tabla, pies de figura), `Parametro` de STD-SEC-001 y cabeceras. Caché por hash | `src/agentes/extractor.py` | Hecho, con OCR de escaneados |
+| Salud del documento | Semáforo verde, ámbar o rojo por PDF, con los motivos y sus cifras: rojo si no se puede leer, no tiene código en la portada o no da requisitos; ámbar si da menos de 3, tiene páginas sin texto, el OCR tiene confianza baja o caracteres basura, o el extractor avisó de algo. Sin LLM y sin releer el PDF; no cambia qué se audita ni da filas en el CSV: sale en `informe.json`, el HTML y el panel (pestaña Documentos, filtro y aviso en el detalle) | `src/agentes/salud.py`, nodo `salud` en `src/grafo.py` | Hecho (!35, !36) |
 | Auditor | Contrasta cada requisito con la norma: LLM con los 13 puntos IS.I.OR.200-260 y STD-SEC-001 por apartados en el prompt; citas verificadas en código | `src/agentes/auditor.py` | Hecho |
 | Reglas | Recomendaciones, referencias rotas, duplicados, P × I, plazos, valores frente al estándar, cruce de personal y cuentas | `src/agentes/reglas.py` | Hecho; faltan cruces entre otros registros |
 | Proveedores | Declaraciones de proveedores (cuestionario): respuestas que no son un «Sí», subcontratas sin autorizar, certificados caducados, formación vencida. Va en la etapa de reglas, detrás de ellas, sin repetir documento y ubicación; si falla, siguen las reglas | `src/agentes/proveedores.py` | Hecho (!19) |
@@ -43,7 +46,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Trazabilidad | Comprueba en código cada cita y la cobertura de cláusulas | `src/agentes/trazabilidad.py` | Hecho |
 | Crítico | Pide reevaluar lo dudoso y filtra antes del CSV | `src/agentes/critico.py` | Bucle hecho; la consistencia con LLM, pendiente |
 | Informe | CSV oficial (una fila por defecto), JSON y HTML | `src/informe/` | Hecho |
-| Panel | Filtros, evidencia resaltada, revisión firmada, regenerar el CSV | `app.py` | Hecho |
+| Panel | Filtros, evidencia resaltada, revisión firmada, regenerar el CSV, semáforo de salud por documento | `app.py` | Hecho |
 | Evaluación | Puntuador oficial y lista de fallos | `evaluacion/evaluar.py` | Hecho |
 
 ## Puesta en marcha
@@ -89,6 +92,7 @@ Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El
 | En `salidas/` | Contenido |
 | --- | --- |
 | `respuestas.csv` | La entrega: `documento, ubicacion, tipo, clausula, justificacion`, y al final `confianza, pagina, evidencia`. Se reescribe válida tras cada etapa |
+| `respuestas_entrega.csv` | **El fichero que se entrega**: las 5 columnas, cada celda en una línea (espacios y saltos reducidos a un espacio), UTF-8 sin BOM, fin de línea `\n`. Se escribe junto a `respuestas.csv` |
 | `informe.html` | Informe para leer o imprimir, en un solo archivo y sin conexión |
 | `informe.json`, `documentos_info.json`, `hallazgos.json` | Lo que lee el panel |
 | `revision.json` | Decisiones del revisor. Sobrevive a otra ejecución |
@@ -117,14 +121,14 @@ El resto, con su motivo, en `docs/decisiones.md`.
 
 ## Entrega desatendida
 
-El corpus oculto se audita con un solo comando, sin intervención y sin la clave:
+El corpus oculto se audita con un solo comando, sin intervención y sin la clave. **El fichero que se entrega es `respuestas_entrega.csv`** (la CLI lo imprime al final como «FICHERO A ENTREGAR»): solo las 5 columnas, una línea por fila, UTF-8 sin BOM. Se entrega **comprimido en un zip** y **nunca se abre con Excel** (al guardar cambia separadores, codificación y fechas). `respuestas.csv` sigue siendo el que mide `evaluar`.
 
 ```bash
 PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
 # PowerShell: $env:PYTHONHASHSEED = "0"; python -m src.grafo <carpeta del corpus> --tiempo-max 38
 ```
 
-Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 11 min en los 75 PDF. `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
+Deja `salidas/respuestas.csv` validado (código de salida 0). En el ensayo final en frío sobre `main` (11376f2, 26/11 17:57) tardó 5 min 21 s en los 75 PDF (grafo 314 s, código de salida 0). `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
 
 ## Resultados (75 PDF, puntuador oficial)
 
@@ -135,18 +139,38 @@ Medidas con `python -m evaluacion.medir` sobre `main`, **en frío** (caché vac�
 | 25/11 23:21 | 1638833 (= 0da0181 + evaluación) | Extractor y reglas; sin auditor, OCR ni visión | 0,386 | 0,827 | 0,251 | 43/171 | 93 % | 231 s |
 | 26/11 08:59 | 88a9ced | Grafo completo: auditor, OCR y visión de figuras | 0,682 | 0,948 | 0,532 | 91/171 | 97 % | 404 s |
 | 26/11 11:25 | 0861b20 | Reglas de registros, cobertura y proveedores (!19, !22) | 0,884 | 0,986 | 0,801 | 137/171 | 98 % | 622 s |
-| 26/11 12:01 | **0941670** | Trazabilidad del auditor (!21) y cruces (!20, !23) | **0,925** | **1,000** | **0,860** | **147/171** | **98 %** | **650 s** |
+| 26/11 12:01 | 0941670 | Trazabilidad del auditor (!21) y cruces (!20, !23) | 0,925 | 1,000 | 0,860 | 147/171 | 98 % | 650 s |
+| 26/11 13:48 | 8f50f76 | Cruces 2 (!29), cobertura por alcance (!27), concurrencia del auditor (!24), robustez del OCR (!26) y salud por documento (!35, !36) | 0,944 | 1,000 | 0,895 | 153/171 | 99 % | 357 s |
+| 26/11 17:57 | **11376f2** | Salud 2 (!39), OCR dudoso (!41), valores del estándar (!42), UTF-8 en la evaluación (!40), auditor estable (!43) y salvaguardas del crítico (!44) | **0,991** | **0,994** | **0,988** | **169/171** | **99 %** | **314 s** |
 
-- Con núcleo (213 defectos), 0941670 da F1 0,874 · P 0,994 · R 0,779 · cláusula 97 % · 166/213.
-- 0941670 tarda 650 s: extractor 92 s, auditor 475 s, figuras 71 s, reglas 9 s y el resto, 1 s.
+- Con núcleo (213 defectos), 11376f2 da F1 0,935 · P 0,995 · R 0,883 · cláusula 98 % · 188/213 (8f50f76: F1 0,894 · P 1,000 · 172/213).
+- 11376f2 tarda 314 s: extractor 107 s, salud 0,2 s, auditor 138 s, figuras 58 s, reglas 8 s y el resto, 3 s (8f50f76: 357 s, con el auditor en 167 s gracias a la concurrencia de !24; antes, 475 s).
+- Por origen, 11376f2 acierta 137 con código (104 reglas y 33 cruces), 25 con el auditor y 7 con visión, con 1 falso positivo (regla de valor en prosa); 537 filas en el CSV, 74 documentos en verde y 1 en ámbar (SUP-SEC-VIG) (8f50f76: 90, 18, 13, 26 y 6; 481 filas).
 - La de 0861b20 se midió con `src.grafo` directamente, sin fijar `PYTHONHASHSEED`; las demás, con semilla 0.
 - La lista completa, con los aciertos por canal y por familia, está en `evaluacion/NOTAS.md`.
 
+### Robustez ante escaneados degradados
+
+El puesto 1 generó escaneados sintéticos de los 14 documentos con clave sin núcleo (171 defectos), a cuatro niveles de degradación, y los pasamos por Document Intelligence. Cada variante es el corpus de 75 con esos 14 sustituidos por su escaneado; se mide con caché, semilla 0 y `evaluar --sin-nucleo`. Con los PDF nativos, el mismo código da 167/171 y 1 falso positivo. Lo que se busca es que la **precisión no baje**: perder recall en un documento ilegible es aceptable, inventar defectos no. Con las salvaguardas del crítico (!44), los falsos positivos bajan en los cuatro niveles; los aciertos que se pierden son defectos reales que caen en una tabla apartada o en un escaneado ilegible, y siguen en el panel como Requiere revisión.
+
+| Nivel | Degradación | `confianza_ocr` (semáforo) | Aciertos antes → después de !44 | Falsos positivos antes → después |
+| --- | --- | --- | --- | --- |
+| n1 | 170 ppp, giro 1° | 0,885–0,992 (14 verdes) | 156 → 153 | 79 → **1** |
+| n2 | 150 ppp, giro 2°, ruido y desenfoque | 0,872–0,990 (14 verdes) | 156 → 152 | 83 → **3** |
+| n3 | 150 ppp, giro 2,5°, más ruido, JPEG 35 % y sello | 0,767–0,968 (11 verdes, 3 ámbar) | 149 → 148 | 65 → 61 |
+| n4 | 100 ppp, giro 3°, ruido, JPEG 25 % y sello | 0,392–0,828 (12 ámbar, 2 verdes) | 39 → 34 | 26 → **5** |
+
+- Las salvaguardas solo miran números y la traza, nunca el texto: **OCR dudoso** (`confianza_ocr` < 0,65 → todo el documento a revisión), **ráfaga** (una regla que marca ≥ 50 % de las filas de una tabla de ≥ 10 → esas filas a revisión) e **ID no encontrado** en un escaneado con `confianza_ocr` < 0,85 (referencias rotas y cruces de matriz → revisión).
+- En n4 salen además 25 filas menos en IVS-SEC-MDR, fuera de la clave: no estaba degradado, pero cruzaba con la SRS-SEC-MDR mal leída.
+- Con los 75 nativos el CSV sale idéntico con y sin !44 (la mayor proporción de una regla en una tabla es 3 de 8, y los escaneados reales dan 0,871–0,933).
+
 ## Límites conocidos
 
-- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan los hallazgos fuera de ella: en 0941670, 300 en 49 documentos, 6,12 por documento frente a 9,28 en los de la clave, la misma proporción que antes de los cruces.
+- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan las filas fuera de ella: en 8f50f76, 309 en 49 documentos, 6,31 por documento frente a 10,93 en los de la clave (en 0941670, 6,12 frente a 9,28).
 - **El auditor no es determinista.** Con el mismo código, sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 min a 17 min en el peor caso medido.
-- **Quedan 24 defectos sin detectar sin núcleo**, y todos tienen su requisito extraído: 20 son de tablas o cruces donde una regla no dispara, 3 son del auditor (contradicciones entre requisitos y cobertura) y 1 es de visión.
+- **Quedan 2 defectos sin detectar sin núcleo** en 11376f2 (18 en 8f50f76; los 2 son de prosa). En 0941670 eran 24, y todos tenían su requisito extraído: 20 de tablas o cruces donde una regla no disparaba (los cruces 2 recuperaron 6), 3 del auditor y 1 de visión.
+- **Un escaneado ilegible no inventa defectos, pero se pierde.** Con un sintético de REG-ACC-2026 a 100 ppp, girado, con ruido y sello (confianza media del OCR del 56 %) salían 271 filas, ninguna de las 18 del PDF limpio. Desde !41 la salvaguarda de OCR dudoso manda todo el documento a revisión: 0 filas en el CSV, y también 0 aciertos.
+- **Un escaneado medio (n3) aún da falsos positivos: 61** con los 14 documentos de la clave degradados. 51 son celdas mal leídas que una regla toma por un valor: códigos de cambio («RRE-2026-007» por «RFC-2026-007»), fechas rotas («2026883-24», «2076-03-31»), un «Sí» leído «Sf» o «SE», el texto del sello dentro de una celda. Otros 7 son defectos reales con la ubicación estropeada (la tabla pierde su «Tabla N» o el ID se lee «P. 25»), y 3 son del auditor. Por documento: REG-VUL-2026 27, SUP-SEC-HAL 7, REG-ACC-2026 7, REG-FOR-2026 6, REG-BKP-2026 5 y 9 repartidos. El semáforo deja 11 de los 14 en verde (0,767–0,968), así que las salvaguardas no los apartan. Lo trata el puesto 2 en `reglas.py`: no fiarse de un valor que no se interpreta. El MR del puesto 2 queda fuera de la entrega: n3 sigue en 61 [viernes].
 - El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco se conserva para la siguiente ejecución).
 
 ## Cómo trabajamos
