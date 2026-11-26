@@ -6,28 +6,12 @@
   "codigo": 200,
   "respuesta": {
     "id": "H-002",
-    "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
-    "documento": "SRS-SEC-DEMO",
-    "familia": "01_especificaciones",
-    "ubicacion": "DEM-SEC-002 (§6.5)",
     "tipo": "Cobertura faltante",
-    "veredicto": "No cumple",
-    "clausula": "IS.I.OR.245",
-    "origen": "auditor",
-    "confianza": 0.88,
-    "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
-    "salud": {
-      "estado": "ambar",
-      "motivos": [
-        "Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"
-      ],
-      "confianza_ocr": null
-    },
-    "estado_revision": "pendiente",
-    "en_csv": true,
     "requisito_ids": [
       "DEM-SEC-002"
     ],
+    "veredicto": "No cumple",
+    "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
     "citas": [
       {
         "clausula_id": "IS.I.OR.245",
@@ -36,7 +20,12 @@
         "verificada": true
       }
     ],
+    "confianza": 0.88,
+    "documento": "SRS-SEC-DEMO",
+    "ubicacion": "DEM-SEC-002 (§6.5)",
+    "clausula": "IS.I.OR.245",
     "canal": null,
+    "origen": "auditor",
     "documentos": [],
     "recomendacion": null,
     "texto_resaltado": "registrar los eventos de auditoría",
@@ -49,6 +38,9 @@
       "trazabilidad: 1 de 1 citas verificadas",
       "exportado en lote, sin revisar"
     ],
+    "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
+    "familia": "01_especificaciones",
+    "estado_revision": "pendiente",
     "requisito": {
       "id": "DEM-SEC-002",
       "texto": "El sistema deberá registrar los eventos de auditoría de todos los accesos administrativos.",
@@ -57,6 +49,14 @@
       "clausula_declarada": "IS.I.OR.245"
     },
     "requisitos_cruce": [],
-    "revision": null
+    "salud": {
+      "estado": "ambar",
+      "motivos": [
+        "Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"
+      ],
+      "confianza_ocr": null
+    },
+    "revision": null,
+    "en_csv": true
   }
 }
