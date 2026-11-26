@@ -511,20 +511,113 @@ def _severidad_cercana(texto: str, desde: int) -> str | None:
     return next(iter(_tokens(ventana) & _SEVERIDADES), None)
 
 
-def _mejor_parametro_prosa(contexto: str, severidad: str | None, parametros: list[Parametro]) -> Parametro | None:
-    """Como `_mejor_parametro`, pero si la frase trae una severidad (ver `_severidad_cercana`) y
+RE_CLAUSULA_LOCAL = re.compile(r"[.;]")
 
-    existe un `Parametro` hermano para esa severidad concreta (misma familia de clave, p. ej.
-    `inicio_de_la_respuesta_alta`/`_media`/`_baja`), se prefiere ese: sin esto, una frase con varios
-    plazos por severidad en la misma oración ("4 horas para alta, 24 para media, 72 para baja")
-    compara los tres contra el mismo `Parametro` (el que mejor encaja para la frase entera, no
-    necesariamente el de cada severidad).
+
+def _clausula_local(texto: str, pos: int) -> str:
+    """El tramo de frase que rodea una posición (entre el punto o punto y coma anterior y el
+
+    siguiente): el contexto mínimo para saber si el concepto de un `Parametro` está de verdad al
+    lado del número, no simplemente en algún punto de toda la fila (que puede describir más de un
+    control en párrafos largos).
+    """
+    anterior = max(texto.rfind(".", 0, pos), texto.rfind(";", 0, pos))
+    siguientes = [i for i in (texto.find(".", pos), texto.find(";", pos)) if i != -1]
+    siguiente = min(siguientes) if siguientes else len(texto)
+    return texto[anterior + 1: siguiente]
+
+
+def _parametros_que_califican(contexto: str, parametros: list[Parametro]) -> list[Parametro]:
+    """Los `Parametro` que pasarían el filtro de `_mejor_parametro` (concepto presente Y
+
+    `MIN_PALABRAS_COMPARTIDAS`), pero sin quedarse todavía con uno solo: hace falta la lista
+    completa para saber si, además del elegido por `_mejor_parametro`, otro concepto distinto
+    está más cerca del número (ver `_mejor_parametro_prosa`).
+    """
+    objetivo = _tokens(contexto)
+    out = []
+    for p in parametros:
+        if not (objetivo & _tokens(p.clave)):
+            continue
+        if len(objetivo & _tokens(f"{p.clave} {p.texto}")) >= MIN_PALABRAS_COMPARTIDAS:
+            out.append(p)
+    return out
+
+
+# Solo para medir distancia en caracteres (`_parametro_mas_cercano`), no para `_tokens`/`_VACIAS`
+# en general (eso afectaría también a `_mejor_parametro`, usado por todas las demás reglas):
+# "cada" es pura gramática ("cada 12 meses", "cada sistema…"), aparece en casi cualquier frase de
+# periodicidad y, por estar pegada al número, ganaba por cercanía literal a un `Parametro` que no
+# tenía nada que ver solo por tener "cada" en su clave (falso positivo real: "cada_sistema_
+# dispone_de_una_copia" ganándole a "revisión de políticas y procedimientos" en POL-SEC-002 §14).
+_PALABRAS_GENERICAS_PROXIMIDAD = {"cada"}
+
+
+def _parametro_mas_cercano(texto: str, pos: int, parametros: list[Parametro]) -> Parametro | None:
+    """De varios `Parametro`, el que tiene su concepto (palabra de la `clave`) más cerca de `pos`
+
+    en caracteres. Si dos quedan igual de cerca, no se decide: mejor abstenerse que adivinar.
+    """
+    if len(parametros) <= 1:
+        return parametros[0] if parametros else None
+    plano = _sin_acentos(texto.lower())
+    candidatos = []
+    for p in parametros:
+        raices = _tokens(p.clave) - _PALABRAS_GENERICAS_PROXIMIDAD
+        distancias = [
+            abs(m.start() - pos)
+            for raiz in raices
+            for m in re.finditer(rf"\b{re.escape(raiz)}\w*", plano)
+        ]
+        if distancias:
+            candidatos.append((min(distancias), p))
+    if not candidatos:
+        return None
+    candidatos.sort(key=lambda t: t[0])
+    if len(candidatos) > 1 and candidatos[0][0] == candidatos[1][0]:
+        return None  # dos conceptos igual de cerca: no se adivina cuál es el que toca
+    return candidatos[0][1]
+
+
+def _mejor_parametro_prosa(
+    contexto: str, texto: str, pos: int, severidad: str | None, parametros: list[Parametro],
+) -> Parametro | None:
+    """Como `_mejor_parametro`, con dos desambiguaciones cuando la frase menciona más de un
+
+    concepto a la vez:
+    - si trae una severidad (ver `_severidad_cercana`) y existe un `Parametro` hermano para esa
+      severidad concreta (misma familia de clave, p. ej. `inicio_de_la_respuesta_alta`/`_media`/
+      `_baja`), se prefiere ese: sin esto, una frase con varios plazos por severidad en la misma
+      oración ("4 horas para alta, 24 para media, 72 para baja") compara los tres contra el mismo
+      `Parametro`, el que mejor encaja para la frase entera, no necesariamente el de cada severidad;
+    - si el `Parametro` que mejor encaja por vocabulario de TODA la frase no tiene su concepto en
+      la cláusula local del número (`_clausula_local`) pero otro sí, se prefiere ese otro (caso
+      real del puesto 2 en MDR-SEC-060: "...formación...renovarla cada 12 meses" comparaba el
+      número con el plazo de revisión de accesos, cuyo concepto solo aparecía en otra cláusula de
+      la misma frase). Si el elegido SÍ tiene su concepto cerca, o si ningún otro concepto compite
+      de cerca, se mantiene como antes: no basta con que el concepto esté "ausente" cerca para
+      descartarlo, muchas frases correctas lo retoman por referencia ("su plan...") en la cláusula
+      siguiente sin repetir la palabra.
     """
     if severidad:
         hermanos = [p for p in parametros if severidad in _tokens(p.clave)]
         if hermanos and (mejor := _mejor_parametro(contexto, hermanos)):
             return mejor
-    return _mejor_parametro(contexto, parametros)
+    mejor = _mejor_parametro(contexto, parametros)
+    if mejor is None:
+        return None
+    local = _tokens(_clausula_local(texto, pos))
+    if local & _tokens(mejor.clave):
+        return mejor
+    competidores = [
+        p for p in _parametros_que_califican(contexto, parametros)
+        if p is not mejor and (local & _tokens(p.clave))
+    ]
+    if not competidores:
+        return mejor  # ningún otro concepto compite de cerca: se confía en el de toda la frase
+    if len(competidores) == 1:
+        return competidores[0]
+    return _parametro_mas_cercano(texto, pos, competidores)
 
 
 def valor_prosa_vs_estandar(
@@ -565,6 +658,14 @@ def valor_prosa_vs_estandar(
     frase); comparar su propio texto contra sí mismo cruzaba el valor de un parámetro con el
     umbral de otro y generaba contradicciones falsas sin sentido (el estándar no "incumple" su
     propio texto, es la fuente de los valores, no un requisito sujeto a ellos).
+
+    Un cuarto ajuste, de un FP real visto por el puesto 2 en main (MDR-SEC-060: "el personal...
+    recibirá formación... y renovarla al menos cada 12 meses" comparado con el plazo de REVISIÓN
+    DE ACCESOS, un concepto distinto que solo aparecía en otra cláusula de la misma frase, con
+    cláusula incorrecta de propina): cuando la frase califica para más de un `Parametro` a la vez,
+    el número ya no se compara con el que más palabras comparte con la frase entera, sino con el
+    que tiene su concepto más cerca en caracteres (`_parametro_mas_cercano`); si quedan igual de
+    cerca, no se decide (ver `_mejor_parametro_prosa`).
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
@@ -574,14 +675,15 @@ def valor_prosa_vs_estandar(
     for r in requisitos:
         if r.canal != "prosa" or r.documento in documentos_estandar:
             continue
-        contexto = f"{_sin_metadato_requisito(r.texto)} {r.seccion or ''}"
+        texto_sin_metadato = _sin_metadato_requisito(r.texto)
+        contexto = f"{texto_sin_metadato} {r.seccion or ''}"
         for m in RE_NUM_UNIDAD.finditer(r.texto):
             valor = float(m.group(1).replace(",", "."))
             unidad = _normalizar_unidad(m.group(2))
             if unidad is None:
                 continue  # unidad no reconocida: no se adivina
             severidad = _severidad_cercana(r.texto, m.end())
-            parametro = _mejor_parametro_prosa(contexto, severidad, parametros_tiempo)
+            parametro = _mejor_parametro_prosa(contexto, texto_sin_metadato, m.start(), severidad, parametros_tiempo)
             if parametro is None:
                 continue
             try:
@@ -1725,7 +1827,9 @@ def _fila_resumen(r: Requisito) -> tuple[str, str, int] | None:
 _CLAUSULA_POR_CONCEPTO_RECUENTO = {"resultado": "IS.I.OR.245", "nivel": "IS.I.OR.205"}
 
 
-def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
+def recuento_resumen_vs_detalle(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
     """Una tabla resumen ("Nivel" / "Número de riesgos": Alto 6, Medio 11, Bajo 17…) frente al
 
     recuento real de una tabla de detalle del MISMO documento que comparte columna por vocabulario
@@ -1739,7 +1843,15 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
     un hallazgo por categoría generaba 2-3 filas que compiten por el mismo defecto de la clave —
     el puntuador solo empareja una, y las demás contaban como falsos positivos del mismo defecto
     real (visto en el corpus real: 3 aciertos, 4 FP, con las categorías de más contando como FP).
+
+    **No se aplica a documentos escaneados** (`Documento.escaneado`, nunca por nombre): el ruido
+    propio del OCR en la cabecera o en una celda (p. ej. "Tipo®" en vez de "Tipo") hace poco fiable
+    la aritmética exacta que compara — falso positivo real visto por el puesto 4 en AUD-2026-01
+    Tabla 4 (§5). No hay ningún `Parametro` que ajustar aquí: es una cuestión de fiabilidad del
+    propio recuento, no de vocabulario.
     """
+    escaneados = {d.codigo for d in (documentos or []) if d.escaneado}
+    requisitos = [r for r in requisitos if r.documento not in escaneados]
     por_doc_tabla: dict[tuple[str | None, str | None], list[tuple[Requisito, str, str, int]]] = {}
     for r in requisitos:
         fila = _fila_resumen(r)
@@ -1810,7 +1922,7 @@ REGLAS_ACTIVAS = [
     ("riesgo_mal_calculado", lambda req, par, doc: riesgo_mal_calculado(req)),
     ("residual_mayor_que_inherente", lambda req, par, doc: residual_mayor_que_inherente(req)),
     ("fecha_imposible", lambda req, par, doc: fecha_imposible(req)),
-    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req)),
+    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req, doc)),
     ("cruce_personal_cuentas", lambda req, par, doc: cruce_personal_cuentas(req, par)),
     ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
     ("cruce_acceso_formacion", lambda req, par, doc: cruce_acceso_formacion(req, par, doc)),

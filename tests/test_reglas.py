@@ -448,6 +448,73 @@ def test_valor_prosa_vs_estandar_otros_documentos_de_nivel_distinto_siguen_evalu
     assert len(hs) == 1  # 48h > 24h max: sigue detectándose
 
 
+# Valores de prueba distintos de los reales de STD-SEC-001, para el caso real del puesto 2
+# (MDR-SEC-060): la frase menciona "formación" Y "revisión de accesos" a la vez, pero el número
+# "12 meses" está junto a "formación ... se renueva", no a "revisión de accesos".
+PARAM_FORMACION_LEJOS_24 = Parametro(
+    clave="revision_accesos", valor=6, unidad="meses",
+    texto="La revisión de los derechos de acceso del área se revisa con un máximo de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
+)
+PARAM_FORMACION_CERCA_24 = Parametro(
+    clave="renovacion_formacion_seguridad", valor=24, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 24 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+PARAM_FORMACION_CERCA_6 = Parametro(
+    clave="renovacion_formacion_seguridad", valor=6, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+REQ_DOS_CONCEPTOS = Requisito(
+    id="AMB-SEC-001", canal="prosa", documento="SRS-SEC-AMB",
+    texto="El personal debe recibir formación en seguridad antes de acceder a los sistemas, "
+          "conforme a la política de revisión de accesos del área. La formación se renueva "
+          "cada 12 meses.",
+    seccion="6.9 Personal y competencia",
+)
+
+
+def test_valor_prosa_vs_estandar_compara_con_el_concepto_mas_cercano_no_el_de_mas_solapamiento():
+    """Caso real del puesto 2 en main (MDR-SEC-060, valores inventados aquí): la frase menciona
+
+    dos conceptos a la vez (formación Y revisión de accesos); el número "12 meses" está junto a
+    "formación ... se renueva", no a "revisión de accesos", así que debe compararse con el
+    `Parametro` de formación (24 meses, cumple) y no con el de revisión de accesos (6 meses, que
+    habría incumplido con una cláusula que no es la suya).
+    """
+    hs = reglas.valor_prosa_vs_estandar([REQ_DOS_CONCEPTOS], [PARAM_FORMACION_LEJOS_24, PARAM_FORMACION_CERCA_24])
+    assert hs == []
+
+
+def test_valor_prosa_vs_estandar_detecta_incumplimiento_del_concepto_cercano():
+    """Misma frase con dos conceptos a la vez, pero el de formación (el cercano) ahora sí incumple
+
+    (12 > 6 meses): debe salir con SU cláusula (240), no con la de revisión de accesos (210).
+    """
+    hs = reglas.valor_prosa_vs_estandar([REQ_DOS_CONCEPTOS], [PARAM_FORMACION_LEJOS_24, PARAM_FORMACION_CERCA_6])
+    assert len(hs) == 1
+    assert hs[0].clausula == "IS.I.OR.240"
+    assert "revisión" not in hs[0].justificacion.lower()
+
+
+def test_parametro_mas_cercano_empate_no_decide():
+    """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
+
+    abstenerse que elegir uno al azar.
+    """
+    a = Parametro(clave="aaa", valor=1, unidad="meses", texto="aaa", fuente="t", clausula="X", comparacion="max")
+    b = Parametro(clave="bbb", valor=1, unidad="meses", texto="bbb", fuente="t", clausula="Y", comparacion="max")
+    # "aaa" empieza en el índice 0 y "bbb" en el 14: a pos=7 (el punto medio) quedan a 7 de cada lado.
+    assert reglas._parametro_mas_cercano("aaa 012345678 bbb", 7, [a, b]) is None
+
+
+def test_parametro_mas_cercano_elige_el_mas_proximo():
+    a = Parametro(clave="aaa", valor=1, unidad="meses", texto="aaa", fuente="t", clausula="X", comparacion="max")
+    b = Parametro(clave="bbb", valor=1, unidad="meses", texto="bbb", fuente="t", clausula="Y", comparacion="max")
+    assert reglas._parametro_mas_cercano("aaa muy lejos de aquí 12 meses bbb", 22, [a, b]) is b
+
+
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
     """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
 
@@ -648,6 +715,27 @@ def test_recuento_resumen_vs_detalle_cita_texto_real():
     for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+def test_recuento_resumen_vs_detalle_no_se_aplica_a_documentos_escaneados():
+    """Falso positivo real del puesto 4 (AUD-2026-01 Tabla 4 (§5)): el ruido del OCR en una
+
+    cabecera o una celda hace poco fiable la aritmética exacta que compara. Con el mismo defecto
+    real de EVR-DEMO pero marcado como escaneado, no debe saltar nada.
+    """
+    doc_escaneado = Documento(codigo="EVR-DEMO", escaneado=True, familia="08_evaluaciones_de_riesgos")
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS, [doc_escaneado])
+    assert {h.documento for h in hs} == set()  # EVR-DEMO fuera; EVR-DEMO-OK no tenía nada que avisar
+
+
+def test_recuento_resumen_vs_detalle_documento_no_escaneado_sigue_evaluandose():
+    """El filtro es por `Documento.escaneado`, no un apagado general: un documento normal
+
+    (escaneado=False, o sin pasar `documentos` en absoluto) sigue evaluándose igual que antes.
+    """
+    doc_normal = Documento(codigo="EVR-DEMO", escaneado=False, familia="08_evaluaciones_de_riesgos")
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS, [doc_normal])
+    assert {h.documento for h in hs} == {"EVR-DEMO"}
 
 
 # Script en subproceso, con fixture propia: cuando la cabecera del resumen comparte vocabulario
