@@ -75,6 +75,9 @@ Hechas (con tests):
 - `plazo_evaluacion_periodica` (evaluaciones de riesgos): prosa con la fecha de la evaluación
   anterior frente a la fecha de corte del documento (la evaluación actual), comparado con el
   `Parametro` de periodicidad de STD-SEC-001 que mejor encaje.
+- `tratamiento_riesgo_vencido_sin_iniciar` (evaluaciones de riesgos): fila con "Plazo" y "Estado"
+  cuyo plazo ya pasó la fecha de corte del informe y el tratamiento sigue "Planificado"/"Previsto"
+  (nunca iniciado), sin ningún `Parametro`.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -1870,6 +1873,46 @@ def riesgo_alto_sin_tratamiento(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+_PLAZO_PALABRAS = {"plazo"}
+_NO_INICIADO_RAICES = ("planificad", "previst")
+
+
+def tratamiento_riesgo_vencido_sin_iniciar(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Fila de tratamiento de riesgo (columnas "Plazo" y "Estado") cuyo plazo ya es anterior a la
+
+    fecha de corte del documento (el informe) y el tratamiento sigue sin iniciarse
+    ("Planificado"/"Previsto", nunca "En curso" ni cerrado): categórico una vez calculada la
+    fecha, sin ningún `Parametro` de STD-SEC-001.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        plazo = _col_por_palabras(r, _PLAZO_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        if not (plazo and plazo[1] and estado and estado[1]):
+            continue
+        compacto = re.sub(r"[^a-z]", "", _sin_acentos(estado[1].strip().lower()))
+        if not any(raiz in compacto for raiz in _NO_INICIADO_RAICES):
+            continue
+        fecha_plazo = _fecha(plazo[1])
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if fecha_plazo is None or corte is None or corte <= fecha_plazo:
+            continue
+        dias = (corte - fecha_plazo).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"{plazo[0]}: {plazo[1]}, {dias} días antes de la fecha de corte del informe "
+            f"({doc.fecha}), con «{estado[0]}: {estado[1]}» (sin iniciar).",
+            f"{plazo[0]}: {plazo[1]}", "tratamiento_vencido",
+        ))
+    return out
+
+
 RE_FECHA_ANTERIOR = re.compile(
     r"anterior\D{0,20}?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE,
 )
@@ -2106,6 +2149,7 @@ REGLAS_ACTIVAS = [
     ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
     ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
     ("plazo_evaluacion_periodica", lambda req, par, doc: plazo_evaluacion_periodica(req, par, doc) if par else []),
+    ("tratamiento_riesgo_vencido_sin_iniciar", lambda req, par, doc: tratamiento_riesgo_vencido_sin_iniciar(req, doc)),
     ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
     ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en

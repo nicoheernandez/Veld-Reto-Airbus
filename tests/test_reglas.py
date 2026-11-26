@@ -1828,3 +1828,51 @@ def test_plazo_evaluacion_periodica_cita_texto_real():
     for h in reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_VENCIDA], [PARAM_REVISION_RIESGOS],
                                                [DOC_EVR_DEMO]):
         assert h.citas[0].texto_literal in FILA_EVR_PERIODICIDAD_VENCIDA.texto
+
+
+# EVR-IAM R-17 (issue-35): tratamiento con plazo vencido y todavía sin iniciar.
+FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR = Requisito(
+    id="R-17", texto="ID: R-17 · Activo: Cortafuegos · Nivel: Medio · Tratamiento: Parcheo en plazo · "
+                     "Responsable: W. Lara · Plazo: 2025-07-19 · Estado: Planificado",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 3 (§5), R-17", tabla="Tabla 3",
+    columnas={"ID": "R-17", "Activo": "Cortafuegos", "Nivel": "Medio", "Tratamiento": "Parcheo en plazo",
+              "Responsable": "W. Lara", "Plazo": "2025-07-19", "Estado": "Planificado"},
+)
+FILA_TRATAMIENTO_EN_CURSO_NO_ES_DEFECTO = Requisito(
+    id="R-01", texto="ID: R-01 · Activo: Servidor principal · Nivel: Alto · Tratamiento: MFA y revisión de "
+                     "accesos · Responsable: Y. Navarro · Plazo: 2026-01-05 · Estado: En curso",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 3 (§5), R-01", tabla="Tabla 3",
+    columnas={"ID": "R-01", "Activo": "Servidor principal", "Nivel": "Alto", "Tratamiento": "MFA y revisión de accesos",
+              "Responsable": "Y. Navarro", "Plazo": "2026-01-05", "Estado": "En curso"},
+)
+FILA_TRATAMIENTO_PLANIFICADO_AUN_VIGENTE = Requisito(
+    id="R-03", texto="ID: R-03 · Activo: Registros de auditoría · Nivel: Medio · Tratamiento: Firma e "
+                     "integridad · Responsable: A. Ibarra · Plazo: 2026-08-06 · Estado: Planificado",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 3 (§5), R-03", tabla="Tabla 3",
+    columnas={"ID": "R-03", "Activo": "Registros de auditoría", "Nivel": "Medio", "Tratamiento": "Firma e integridad",
+              "Responsable": "A. Ibarra", "Plazo": "2026-08-06", "Estado": "Planificado"},
+)
+
+
+def test_tratamiento_riesgo_vencido_sin_iniciar_detecta_el_caso():
+    hs = reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR], [DOC_EVR_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+
+
+def test_tratamiento_en_curso_vencido_no_es_defecto():
+    """Ya iniciado ('En curso'): no es 'sin iniciar', aunque el plazo esté lejos todavía."""
+    assert reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_EN_CURSO_NO_ES_DEFECTO], [DOC_EVR_DEMO]) == []
+
+
+def test_tratamiento_planificado_aun_dentro_de_plazo_no_es_defecto():
+    assert reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_PLANIFICADO_AUN_VIGENTE], [DOC_EVR_DEMO]) == []
+
+
+def test_tratamiento_riesgo_vencido_sin_documentos_no_hace_nada():
+    assert reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR]) == []
+
+
+def test_tratamiento_riesgo_vencido_cita_texto_real():
+    for h in reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR], [DOC_EVR_DEMO]):
+        assert h.citas[0].texto_literal in FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR.texto
