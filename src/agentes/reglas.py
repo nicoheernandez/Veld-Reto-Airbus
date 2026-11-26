@@ -1516,17 +1516,38 @@ def seguimiento_accion_incoherente(
 
     acción…), reconocida por vocabulario de cabecera — nunca por nombre de documento: "Cierre" o
     "Estado" (si está cerrada o sigue abierta), "Evidencia", "Responsable", "Verificado por" y
-    "Fecha límite". Tres defectos, todos categóricos o con la fecha de corte del propio documento
-    (sin ningún `Parametro` de STD-SEC-001):
+    "Fecha límite". Cuatro defectos, todos categóricos o con fechas del propio documento (sin
+    ningún `Parametro` de STD-SEC-001); la cláusula es fija (IS.I.OR.260, gestión de auditorías
+    internas): el defecto está en el PROCESO de seguimiento, no en el control que audita cada fila
+    (confirmado con la clave de desarrollo — AUD-2026-01 cita una cláusula distinta por fila en su
+    propia columna "Cláusula", pero sus 6 defectos de seguimiento usan todos IS.I.OR.260):
     - cerrada sin evidencia (columna "Evidencia" vacía o "—" con la fila ya cerrada): el propio
       criterio de cierre de una auditoría exige evidencia verificada, no basta con la fecha;
     - "Verificado por" es la misma persona que el "Responsable" de la acción: sin segregación de
       funciones, la verificación no es independiente;
     - sigue abierta con su "Fecha límite" anterior a la fecha de corte del documento, o el propio
       documento ya dice "vencido" en el estado (sin "Fecha límite" que recalcular, como una tabla
-      de seguimiento de auditorías anteriores que solo trae el estado).
+      de seguimiento de auditorías anteriores que solo trae el estado);
+    - una fila con "Tipo" ("mayor"/"menor") y "Fecha límite" cuyo plazo asignado, contado desde la
+      fecha del propio informe (no la de corte de seguimiento: son fechas distintas), supera el
+      máximo que el propio documento declara en prosa para esa categoría (p. ej. "Los plazos
+      máximos de corrección son de 30 días para una no conformidad mayor y de 90 días para una
+      menor, contados desde la fecha del informe") — leído por código de la prosa, no fijo.
     """
     docs = {d.codigo: d for d in (documentos or [])}
+    prosa_por_doc: dict[str, str] = {}
+    for r in requisitos:
+        if r.canal == "prosa":
+            prosa_por_doc[r.documento] = prosa_por_doc.get(r.documento, "") + " " + r.texto
+    plazos_correccion_por_doc = {
+        doc: plazos for doc, texto in prosa_por_doc.items()
+        if (plazos := {tipo.lower(): int(dias) for dias, tipo in RE_PLAZO_CORRECCION_TIPO.findall(texto)})
+    }
+    fecha_informe_por_doc = {
+        doc: f for doc, texto in prosa_por_doc.items()
+        if (m := RE_FECHA_INFORME.search(texto)) and (f := _fecha(m.group(1)))
+    }
+
     out: list[Hallazgo] = []
     for r in requisitos:
         if r.canal != "tabla" or not r.columnas:
@@ -1535,52 +1556,71 @@ def seguimiento_accion_incoherente(
         # columna de cierre de la fila (falso positivo real al escribir los tests de esta regla).
         cierre = _col_por_palabras_exactas(r, _CIERRE_PALABRAS)
         estado = _col_por_palabras(r, _ESTADO_PALABRAS)
-        if cierre is None and estado is None:
-            continue  # no es una fila de seguimiento: no hay con qué saber si está cerrada
-        cerrada = _fila_cerrada(cierre, estado)
+        cerrada = _fila_cerrada(cierre, estado) if (cierre or estado) else None
 
-        evidencia = _col_por_palabras(r, _EVIDENCIA_PALABRAS)
-        if cerrada is True and evidencia and not _codigo_citado(evidencia[1]):
-            out.append(_hallazgo(
-                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
-                f"Cerrada sin evidencia ({evidencia[0]}: «{evidencia[1]}»): un hallazgo se cierra "
-                "con evidencia verificada, no basta con la fecha de cierre.",
-                f"{(cierre or estado)[0]}: {(cierre or estado)[1]}", "seguimiento_evidencia",
-            ))
-
-        responsable = _col_por_palabras(r, _RESPONSABLE_PALABRAS)
-        verificado = _col_por_palabras(r, _VERIFICADO_PALABRAS)
-        if (responsable and responsable[1] and verificado and verificado[1]
-                and _sin_acentos(responsable[1].strip().lower()) == _sin_acentos(verificado[1].strip().lower())):
-            out.append(_hallazgo(
-                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
-                f"{verificado[0]} ({verificado[1]}) es la misma persona que {responsable[0]} "
-                f"({responsable[1]}): la verificación no es independiente.",
-                f"{verificado[0]}: {verificado[1]}", "seguimiento_verificacion",
-            ))
-
-        if cerrada is False:
-            limite = _col_por_palabras(r, _LIMITE_PALABRAS)
-            fecha_limite = _fecha(limite[1]) if limite and limite[1] else None
-            doc = docs.get(r.documento)
-            corte = _fecha(doc.fecha) if doc else None
-            vencido_explicito = bool(
-                estado and estado[1] and any(raiz in _sin_acentos(estado[1].lower()) for raiz in _VENCIDO_RAICES)
-            )
-            if fecha_limite is not None and corte is not None and corte > fecha_limite:
-                dias = (corte - fecha_limite).days
+        if cierre or estado:
+            evidencia = _col_por_palabras(r, _EVIDENCIA_PALABRAS)
+            if cerrada is True and evidencia and not _codigo_citado(evidencia[1]):
                 out.append(_hallazgo(
-                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
-                    f"Sigue abierta con {limite[0]}: {limite[1]}, {dias} días antes de la fecha de "
-                    f"corte del documento ({doc.fecha}).",
-                    f"{limite[0]}: {limite[1]}", "seguimiento_vencido",
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                    f"Cerrada sin evidencia ({evidencia[0]}: «{evidencia[1]}»): un hallazgo se cierra "
+                    "con evidencia verificada, no basta con la fecha de cierre.",
+                    f"{(cierre or estado)[0]}: {(cierre or estado)[1]}", "seguimiento_evidencia",
                 ))
-            elif limite is None and vencido_explicito:
+
+            responsable = _col_por_palabras(r, _RESPONSABLE_PALABRAS)
+            verificado = _col_por_palabras(r, _VERIFICADO_PALABRAS)
+            if (responsable and responsable[1] and verificado and verificado[1]
+                    and _sin_acentos(responsable[1].strip().lower()) == _sin_acentos(verificado[1].strip().lower())):
                 out.append(_hallazgo(
-                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
-                    f"Sigue abierta y vencida según el propio documento ({estado[0]}: {estado[1]}).",
-                    f"{estado[0]}: {estado[1]}", "seguimiento_vencido",
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                    f"{verificado[0]} ({verificado[1]}) es la misma persona que {responsable[0]} "
+                    f"({responsable[1]}): la verificación no es independiente.",
+                    f"{verificado[0]}: {verificado[1]}", "seguimiento_verificacion",
                 ))
+
+            if cerrada is False:
+                limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+                fecha_limite = _fecha(limite[1]) if limite and limite[1] else None
+                doc = docs.get(r.documento)
+                corte = _fecha(doc.fecha) if doc else None
+                vencido_explicito = bool(
+                    estado and estado[1] and any(raiz in _sin_acentos(estado[1].lower()) for raiz in _VENCIDO_RAICES)
+                )
+                if fecha_limite is not None and corte is not None and corte > fecha_limite:
+                    dias = (corte - fecha_limite).days
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        f"Sigue abierta con {limite[0]}: {limite[1]}, {dias} días antes de la fecha de "
+                        f"corte del documento ({doc.fecha}).",
+                        f"{limite[0]}: {limite[1]}", "seguimiento_vencido",
+                    ))
+                elif limite is None and vencido_explicito:
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        f"Sigue abierta y vencida según el propio documento ({estado[0]}: {estado[1]}).",
+                        f"{estado[0]}: {estado[1]}", "seguimiento_vencido",
+                    ))
+
+        tipo = _col_por_palabras(r, _TIPO_PALABRAS)
+        limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+        plazos = plazos_correccion_por_doc.get(r.documento)
+        fecha_informe = fecha_informe_por_doc.get(r.documento)
+        if tipo and tipo[1] and limite and limite[1] and plazos and fecha_informe:
+            valor_tipo = _sin_acentos(tipo[1].strip().lower())
+            categoria = next((c for c in ("mayor", "menor") if c in valor_tipo), None)
+            maximo = plazos.get(categoria) if categoria else None
+            fecha_limite_fila = _fecha(limite[1])
+            if maximo is not None and fecha_limite_fila is not None:
+                dias_asignados = (fecha_limite_fila - fecha_informe).days
+                if dias_asignados > maximo:
+                    out.append(_hallazgo(
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        f"{tipo[0]}: {tipo[1]} con {limite[0]}: {limite[1]}, {dias_asignados} días desde "
+                        f"la fecha del informe ({fecha_informe.isoformat()}); supera el máximo de "
+                        f"{maximo} días para una no conformidad {categoria} que declara el propio documento.",
+                        f"{tipo[0]}: {tipo[1]} · {limite[0]}: {limite[1]}", "seguimiento_plazo_correccion",
+                    ))
     return out
 
 
