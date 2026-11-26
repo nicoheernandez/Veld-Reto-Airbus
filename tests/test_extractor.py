@@ -1578,3 +1578,45 @@ def test_quitar_filas_fragmento_que_repite_el_ocr():
         ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],
         ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],
         ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]
+
+
+# ---------------------------------------------------------------- Robustez: escaneados degradados y variantes (issue-9)
+
+
+def test_degradacion_nombre_y_niveles():
+    from src.agentes import diagnostico_extraccion as dg
+
+    assert dg.Degradacion().nombre() == "170ppp" and dg.Degradacion().limpia  # la carpeta de siempre: caché válida
+    d = dg.Degradacion(100, rotacion=3, ruido=15, desenfoque=1, jpeg=25, sello=True)
+    assert d.nombre() == "100ppp_rot3_ruido15_blur1_jpeg25_sello" and not d.limpia
+    assert list(dg.NIVELES) == ["limpio", "n1", "n2", "n3", "n4"]
+
+
+def test_degradar_imagen_es_determinista_y_estropea():
+    import io
+
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from src.agentes import diagnostico_extraccion as dg
+
+    img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(img).text((40, 140), "Tabla 1. Cuentas adm1014 E-1014", fill=0)
+    d = dg.NIVELES["n4"]
+    a, ext = dg.degradar_imagen(img, d, 7)
+    b, _ = dg.degradar_imagen(img, d, 7)
+    assert ext == "jpeg" and a == b  # misma semilla, mismos bytes: el hash del PDF no cambia
+    sucia = np.asarray(Image.open(io.BytesIO(a)).convert("L"), dtype=float)
+    assert sucia.shape == (300, 400) and np.abs(sucia - np.asarray(img, dtype=float)).mean() > 2
+    limpia, ext = dg.degradar_imagen(img, dg.Degradacion(), 7)
+    assert ext == "png" and np.array_equal(np.asarray(Image.open(io.BytesIO(limpia))), np.asarray(img))
+
+
+def test_renombrar_cambia_todos_los_textos_del_requisito():
+    from src.agentes import diagnostico_extraccion as dg
+
+    r = Requisito(id="P-07", texto="P-07 · ¿Accede?", documento="DEC-1", canal="tabla", tabla="Tabla 5",
+                  ubicacion="Tabla 5 (§6), P-07", columnas={"Ref.": "P-07", "Respuesta": "Sí."}, referencias=["P-07"])
+    c = dg.renombrar(r, [(r"\bTabla 5\b", "Tabla 18"), (r"\bP-(\d{2})\b", r"Q-\1"), (r"^Sí\.$", "SÍ")])
+    assert (c.id, c.tabla, c.ubicacion, c.referencias) == ("Q-07", "Tabla 18", "Tabla 18 (§6), Q-07", ["Q-07"])
+    assert c.columnas == {"Ref.": "Q-07", "Respuesta": "SÍ"} and r.id == "P-07"  # el original no cambia
