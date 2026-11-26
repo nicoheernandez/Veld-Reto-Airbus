@@ -146,7 +146,9 @@ def test_un_reintento_y_si_vuelve_a_fallar_se_sigue(llm):
     falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")}, fallos=1)
     assert len(_auditar([_req(1)])) == 1 and len(falso.llamadas) == 2
     falso = llm(fallos=99)
-    assert _auditar([_req(1)]) == [] and len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+    [h] = _auditar([_req(1)])  # el lote falla del todo: su requisito queda en Requiere revisión, no se pierde
+    assert len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+    assert h.veredicto == Veredicto.REVISAR and h.ubicacion == "DEM-SEC-001 (§6.1)" and h.confianza == 0
 
 
 def test_cache_evita_repetir_la_llamada(llm, tmp_path):
@@ -297,9 +299,19 @@ def test_cobertura_en_documento_con_ids_va_al_capitulo(llm):
     assert "### §6.1 (declara IS.I.OR.210)" in cob[1]["content"] and "El sistema registrará los accesos." in cob[1]["content"]
 
 
-def test_cobertura_de_un_punto_no_declarado_se_descarta(llm):
+def test_cobertura_lleva_la_clausula_de_lo_que_falta_aunque_no_este_declarada(llm):
     llm(cobertura=[_faltante(clausula="IS.I.OR.230")])  # el documento solo declara IS.I.OR.210
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.tipo.value == "Cobertura faltante" and h.clausula == "IS.I.OR.230"
+
+
+def test_cobertura_fuera_de_los_puntos_200_260_se_descarta(llm):
+    llm(cobertura=[_faltante(clausula="IS.I.OR.999")])
     assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_prompt_de_cobertura_pide_la_clausula_de_lo_que_falta():
+    assert "de la obligación que FALTA" in auditor.PROMPT_COBERTURA and "IS.I.OR.230" in auditor.PROMPT_COBERTURA
 
 
 def test_cobertura_en_documento_por_apartados_va_al_apartado(llm):
@@ -408,3 +420,211 @@ def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
     assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
     assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
     assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
+
+
+# ---------------------------------------------------------------- Alcance, equivalencia con el estándar y ubicación
+
+def _param(texto, valor, unidad, comparacion="max"):
+    return Parametro(clave="p", valor=valor, unidad=unidad, texto=texto, fuente="STD-SEC-001 v3.0 §5",
+                     comparacion=comparacion)
+
+
+REVISION = _param("Revisión del inventario: Al menos cada 12 meses y ante cambios relevantes", 12, "meses")
+
+
+@pytest.mark.parametrize("texto, descarta", [
+    ("El inventario se revisará cada 9 meses y ante cambios relevantes.", True),   # más estricto, misma fórmula
+    ("El inventario se revisará cada 12 meses.", True),                             # igual
+    ("El inventario se revisará cada 18 meses.", False),                            # más laxo
+    ("El inventario se revisará cada 2 años.", False),                              # más laxo en otra unidad
+    ("El inventario se revisará periódicamente.", False),                           # sin cifra: decide el LLM
+])
+def test_igual_o_mas_estricto_que_el_estandar(texto, descarta):
+    assert bool(auditor._igual_o_mas_estricto(texto, REVISION.texto, [REVISION])) is descarta
+
+
+def test_minimo_del_estandar_y_cita_de_otro_concepto():
+    longitud = _param("Longitud mínima de contraseña: 14 caracteres", 14, "caracteres", "min")
+    assert auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 10 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "otro texto de 14 caracteres", [longitud])
+    # sin cifra en la cita, la objeción no es numérica: decide el LLM
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "Longitud mínima de contraseña", [longitud])
+
+
+def test_parametro_con_varios_aspectos_solo_descarta_el_aspecto_numerico():
+    curso = _param("Curso de seguridad: Antes de operar el sistema; repetición cada 12 meses", 12, "meses")
+    tarde = "El operador hará el curso de seguridad dentro de los 12 meses siguientes a empezar a operar."
+    assert not auditor._igual_o_mas_estricto(tarde, curso.texto, [curso])  # el defecto es «antes de operar»
+    assert not auditor._igual_o_mas_estricto(tarde, "Antes de operar el sistema", [curso])
+    assert auditor._igual_o_mas_estricto("El curso se repetirá cada 9 meses.", "repetición cada 12 meses", [curso])
+
+
+def test_no_cumple_igual_o_mas_estricto_que_el_estandar_no_sale(llm):
+    req = Requisito(id="DEM-SEC-001", texto="El inventario se revisará cada 9 meses y ante cambios relevantes.",
+                    documento="SRS-SEC-DEMO", ubicacion="DEM-SEC-001 (§6.1)", seccion="6.1")
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="cada 9 meses", cita_norma=REVISION.texto)})
+    assert auditor.auditar([req], [REVISION], DOCUMENTOS, normas=NORMAS, cache=None) == []
+
+
+def test_la_ubicacion_sigue_a_la_cita_si_esta_en_otro_requisito_del_lote(llm):
+    reqs = [_req(1), _req(2, texto="Los cambios se aplicarán por el medio más ágil.")]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-002 (§6.2)" and h.requisito_ids == ["DEM-SEC-002"]
+
+
+def test_cobertura_lleva_el_alcance_declarado():
+    alcance = Requisito(id="§1", texto="Esta política regula el uso de soportes extraíbles.", documento="POL-DEMO",
+                        seccion="1. Objeto y alcance", clausula_declarada=None)
+    reqs = [alcance, _req(1, doc="POL-DEMO"), _req(2, doc="POL-DEMO")]
+    assert auditor.alcance_declarado(reqs) == "Esta política regula el uso de soportes extraíbles."
+    assert "Alcance declarado: Esta política regula" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs)
+    assert "Alcance declarado: (sin apartado" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs[1:])
+    assert "ALCANCE DECLARADO" in auditor.PROMPT_COBERTURA
+
+
+def test_la_ubicacion_no_se_mueve_si_la_cita_esta_en_varios_requisitos(llm):
+    texto = "Los cambios se aplicarán por el medio más ágil."
+    reqs = [_req(1), _req(2, texto=texto), _req(3, texto=texto)]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-001 (§6.1)"  # ambigua: se queda la del LLM
+
+
+# ---------------------------------------------------------------- Concurrencia, reintentos y costes (sin red)
+
+import httpx
+import openai
+
+
+def test_concurrencia_por_variable_de_entorno(monkeypatch):
+    monkeypatch.delenv("AUDITOR_CONCURRENCIA", raising=False)
+    assert auditor.concurrencia() == auditor.MAX_PARALELO == 8
+    for valor, esperado in (("4", 4), (" 12 ", 12), ("0", 1), ("ocho", 8)):
+        monkeypatch.setenv("AUDITOR_CONCURRENCIA", valor)
+        assert auditor.concurrencia() == esperado
+
+
+def _error(estado: int, cabeceras: dict | None = None):
+    respuesta = httpx.Response(estado, headers=cabeceras or {}, request=httpx.Request("POST", "https://llm.invalid"))
+    clase = {429: openai.RateLimitError, 400: openai.BadRequestError}.get(estado, openai.InternalServerError)
+    return clase(f"error {estado}", response=respuesta, body=None)
+
+
+class ClienteFalso:
+    """Imita `AzureOpenAI`: lanza los errores de `errores` en orden y después responde con `usage`."""
+
+    def __init__(self, errores=()):
+        self.errores, self.llamadas, self.opciones = list(errores), 0, None
+        self.chat = type("Chat", (), {"completions": self})()
+
+    def with_options(self, **kw):
+        self.opciones = kw
+        return self
+
+    def parse(self, **kw):
+        self.llamadas += 1
+        if self.errores:
+            raise self.errores.pop(0)
+        uso = type("U", (), {"prompt_tokens": 1000, "completion_tokens": 50,
+                             "prompt_tokens_details": type("P", (), {"cached_tokens": 800})(),
+                             "completion_tokens_details": type("C", (), {"reasoning_tokens": 20})()})()
+        msg = type("M", (), {"parsed": auditor.RespuestaLote(defectos=[]), "refusal": None})()
+        return type("R", (), {"choices": [type("Ch", (), {"message": msg})()], "usage": uso})()
+
+
+@pytest.fixture
+def cliente(monkeypatch, tmp_path):
+    import src.config as config
+
+    esperas = []
+    monkeypatch.setattr(auditor.time, "sleep", esperas.append)
+    monkeypatch.setattr(auditor, "RUTA_COSTES", tmp_path / "costes" / "auditor.jsonl")
+    monkeypatch.setattr(config, "despliegue", lambda tipo: "modelo-falso")
+
+    def instalar(errores=()):
+        falso = ClienteFalso(errores)
+        monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+        auditor._reiniciar_consumo()
+        return falso, esperas
+
+    return instalar
+
+
+MENSAJES = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+
+
+def test_429_reintenta_respetando_retry_after_y_cuenta(cliente):
+    falso, esperas = cliente([_error(429, {"retry-after": "3"}), _error(429, {"retry-after-ms": "1500"}), _error(503)])
+    _, uso = auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 4 and falso.opciones == {"max_retries": 0, "timeout": auditor.TIEMPO_MAX_LLAMADA}  # sin los del SDK
+    assert esperas[:2] == [3.0, 1.5] and 2 <= esperas[2] <= 4  # 3.º sin Retry-After: exponencial (4 s × 0,5–1)
+    assert uso["n429"] == 2 and uso["reintentos"] == 3
+    assert auditor.consumo["n429"] == 2 and auditor.consumo["reintentos"] == 3
+
+
+def test_espera_exponencial_sin_retry_after_con_tope():
+    esperas = [auditor._espera(_error(500), n) for n in range(8)]
+    assert all(auditor.ESPERA_BASE * 2 ** n * 0.5 <= e <= auditor.ESPERA_BASE * 2 ** n for n, e in enumerate(esperas[:5]))
+    assert max(esperas) <= auditor.ESPERA_MAX
+
+
+def test_tras_5_reintentos_falla_sin_insistir_y_el_lote_queda_en_revisar(cliente):
+    falso, esperas = cliente([_error(429)] * 20)
+    assert auditor._llamar_con_cache(MENSAJES, auditor.RespuestaLote, None) is None
+    assert falso.llamadas == 1 + auditor.MAX_REINTENTOS  # sin la segunda vuelta de `_llamar_con_cache`
+    assert auditor.consumo["reintentos"] == 5 and auditor.consumo["n429"] == 6 and len(auditor.consumo["errores"]) == 1
+    assert "FalloTransitorio" not in auditor.consumo["errores"][0] and "tras 5 reintentos" in auditor.consumo["errores"][0]
+
+
+def test_error_no_transitorio_no_se_reintenta(cliente):
+    falso, esperas = cliente([_error(400)])
+    with pytest.raises(openai.BadRequestError):
+        auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 1 and esperas == []
+
+
+def test_cada_llamada_real_apunta_su_usage(cliente):
+    cliente([_error(429, {"retry-after": "0"})])
+    auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    [linea] = [json.loads(x) for x in auditor.RUTA_COSTES.read_text(encoding="utf-8").splitlines()]
+    assert {k: linea[k] for k in ("modelo", "esquema", "prompt_tokens", "cached_tokens", "completion_tokens",
+                                   "reasoning_tokens", "reintentos", "n429")} == {
+        "modelo": "modelo-falso", "esquema": "RespuestaLote", "prompt_tokens": 1000, "cached_tokens": 800,
+        "completion_tokens": 50, "reasoning_tokens": 20, "reintentos": 1, "n429": 1}
+    assert linea["ejecucion"] and linea["fecha"]
+
+
+def test_un_fallo_definitivo_no_tumba_la_auditoria_y_no_quita_defectos(llm, monkeypatch):
+    # el lote de DEM-SEC-001..010 responde; el de pares falla siempre: un hallazgo en revisión por documento
+    falso = llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002")})
+    original = falso.__call__
+
+    def con_pares_rotos(mensajes, esquema):
+        if mensajes[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]):
+            raise auditor.FalloTransitorio("429 tras 5 reintentos")
+        return original(mensajes, esquema)
+
+    monkeypatch.setattr(auditor, "llamar_llm", con_pares_rotos)
+    hs = _auditar([_req(i) for i in range(1, 4)])
+    defecto = [h for h in hs if h.veredicto == Veredicto.NO_CUMPLE]
+    revisar = [h for h in hs if h.veredicto == Veredicto.REVISAR]
+    assert [h.ubicacion for h in defecto] == ["DEM-SEC-002 (§6.2)"]
+    assert len(revisar) == 1 and revisar[0].tipo.value == "Inconsistencia" and revisar[0].confianza == 0
+    assert revisar[0].requisito_ids == ["DEM-SEC-001", "DEM-SEC-002", "DEM-SEC-003"]
+    assert len({h.id for h in hs}) == len(hs)
+
+
+def test_llamada_colgada_cuenta_como_transitoria(cliente):
+    falso, esperas = cliente([openai.APITimeoutError(request=httpx.Request("POST", "https://llm.invalid"))])
+    _, uso = auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 2 and uso["reintentos"] == 1 and uso["n429"] == 0 and len(esperas) == 1
+
+
+def test_tiempo_agotado_como_mucho_2_reintentos(cliente):
+    colgada = openai.APITimeoutError(request=httpx.Request("POST", "https://llm.invalid"))
+    falso, esperas = cliente([colgada] * 10)
+    with pytest.raises(auditor.FalloTransitorio, match="tras 2 reintentos"):
+        auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 1 + auditor.MAX_REINTENTOS_TIEMPO == 3 and len(esperas) == 2

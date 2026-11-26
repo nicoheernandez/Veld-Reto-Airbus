@@ -12,6 +12,7 @@ La entrega es un CSV con una fila por **defecto**: documento, ubicacion, tipo, c
 from __future__ import annotations
 
 import re
+import unicodedata
 from enum import Enum
 from typing import Literal
 
@@ -79,6 +80,29 @@ class Documento(BaseModel):
     ruta: str | None = None
     vigente: bool | None = Field(default=None, description="Según LISTA-DOC; None si no aparece en ella")
     escaneado: bool = Field(default=False, description="True si hace falta OCR")
+
+
+EstadoSalud = Literal["verde", "ambar", "rojo"]
+
+
+class SaludDocumento(BaseModel):
+    """Semáforo de un documento (`src/agentes/salud.py`, puesto 1): sin LLM y sin filas en el CSV.
+
+    Lo pide el grafo justo después del extractor y no cambia qué se audita. Sale en `informe.json`, en el HTML y en el
+    panel. 'Ámbar', 'ámbar' o 'AMBAR' se aceptan como 'ambar'.
+    """
+
+    archivo: str = Field(description="Nombre del PDF, p. ej. 'SRS-SEC-C2L.pdf'")
+    codigo: str = Field(default="", description="Código del documento si se ha leído; vacío si no")
+    estado: EstadoSalud
+    motivos: list[str] = Field(default_factory=list, description="Por qué no está en verde, una frase por motivo")
+
+    @field_validator("estado", mode="before")
+    @classmethod
+    def _sin_tilde(cls, v):
+        if isinstance(v, str):
+            return unicodedata.normalize("NFKD", v).encode("ascii", "ignore").decode().strip().lower()
+        return v
 
 
 Canal = Literal["prosa", "tabla", "figura", "cruzado"]
@@ -219,3 +243,4 @@ class InformeAuditoria(BaseModel):
     hallazgos: list[Hallazgo]
     clausulas_sin_cubrir: list[str] = Field(default_factory=list)
     documentos: list[str] = Field(default_factory=list, description="Códigos de los documentos auditados")
+    salud: list[SaludDocumento] = Field(default_factory=list, description="Semáforo por documento; vacío si no se ha calculado")

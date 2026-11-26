@@ -204,3 +204,18 @@ def test_ubicacion_de_la_pregunta_termina_en_su_id_y_una_fila_por_id():
     assert hs[0].citas[0].texto_literal == "Los parches se aplican una vez al año."
     assert prv.ubicacion_pregunta(a, "Q-10") == "Tabla 9 (§7), Q-10"
     assert prv.ubicacion_pregunta(a, "Q-1") == a.ubicacion  # Q-1 no es Q-10: no se corta
+
+
+@pytest.mark.parametrize("respuesta, esperado", [
+    ("S1; en todos los accesos.", True), ("5i, con certificado.", True), ("Sl: probado.", True),
+    ("Si¿ firmado.", True), ("Se comparte una cuenta.", False), ("Sistema propio.", False),
+])
+def test_respuesta_afirmativa_si_del_ocr(respuesta, esperado):
+    assert prv.respuesta_afirmativa(respuesta) is esperado
+
+
+def test_id_pregunta_con_cifra_mal_leida():
+    r = Requisito(id="Tabla 5, P-1O", texto="x", canal="tabla", columnas={"Ref.": "P-1O", "Pregunta": "¿?",
+                                                                          "Respuesta": "No"})
+    assert prv._id_pregunta(r) == "P-10"
+    assert prv.id_ocr("P-1O") == "P-10" and prv.id_ocr("P-OS") == "P-OS"

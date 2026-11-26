@@ -9,12 +9,13 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from src import config
-from src.esquemas import Cita, Documento, Hallazgo, InformeAuditoria, Requisito
+from src.esquemas import Cita, Documento, Hallazgo, InformeAuditoria, Requisito, SaludDocumento
 from src.informe import SIN_FAMILIA, a_filas, familias, generar, indexar, leer_documentos, validar_csv
 from src.informe.html import fragmentos, resaltar
 from src.informe.revision import aplicar, clave, decidir, guardar, leer, valores
 
 ENTREGA = ":material/send: Entrega"
+DOCUMENTOS = ":material/description: Documentos"
 
 
 def _h(**kw):
@@ -426,6 +427,66 @@ def test_dos_hallazgos_con_la_misma_clave_comparten_decision(salidas):
     assert any("la decisión vale para todos" in c.value for c in at.caption)
     decidir_en_panel(at, "aprobado")
     assert list(at.dataframe(key="tabla").value["revision"]) == ["aprobado", "aprobado"]
+
+
+# ---------------------------------------------------------------- Salud por documento (semáforo)
+
+SALUD = [SaludDocumento(archivo="DOC-A.pdf", codigo="DOC-A", estado="rojo", motivos=["portada ilegible", "sin LISTA-DOC"]),
+         SaludDocumento(archivo="DOC-B.pdf", estado="ambar", motivos=["versión sustituida"]),  # sin código: por el PDF
+         SaludDocumento(archivo="DOC-C.pdf", codigo="DOC-C", estado="verde")]  # sin hallazgos: sale en la lista igual
+FICHAS = [Documento(codigo="DOC-A", familia="01_especificaciones"),
+          Documento(codigo="DOC-B", familia="05_registros", ruta="corpus/05_registros/DOC-B.pdf")]
+
+
+@pytest.fixture
+def con_salud(salidas):
+    generar({"salida": str(salidas), "requisitos": REQUISITOS, "hallazgos": HALLAZGOS, "documentos_info": FICHAS,
+             "salud": SALUD})
+    return abrir()
+
+
+def documentos_en(at):
+    at.session_state["pestana"] = DOCUMENTOS
+    run(at)
+    # AppTest solo encuentra por clave los dataframes seleccionables: la lista se reconoce por su columna de motivos
+    return next(d.value for d in at.dataframe if "motivos" in d.value.columns)
+
+
+def test_semaforo_en_la_lista_de_documentos_con_sus_motivos(con_salud):
+    lista = documentos_en(con_salud)
+    assert list(zip(lista["documento"], lista["salud"])) == [("DOC-A", "🔴 rojo"), ("DOC-B", "🟠 ámbar"), ("DOC-C", "🟢 verde")]
+    assert list(lista["motivos"]) == ["portada ilegible · sin LISTA-DOC", "versión sustituida", ""]
+    assert any("🔴 rojo: 1" in c.value and "🟠 ámbar: 1" in c.value and "🟢 verde: 1" in c.value for c in con_salud.caption)
+
+
+def test_filtro_por_salud_en_hallazgos_y_documentos(con_salud):
+    run(con_salud.pills(key="f_salud").set_value(["ambar"]))
+    assert {u for u, _ in ids(con_salud)} == {"§3 (B)", "Tabla 1, u1005"}
+    assert set(con_salud.dataframe(key="tabla").value["salud"]) == {"🟠 ámbar"}
+    assert list(documentos_en(con_salud)["documento"]) == ["DOC-B"]
+
+
+def test_aviso_de_salud_en_el_detalle_del_documento(con_salud):
+    assert "portada ilegible; sin LISTA-DOC" in con_salud.error[0].value.replace("\\", "")  # DOC-A está en rojo
+    ir_a(con_salud, "§3 (B)")
+    assert "versión sustituida" in con_salud.warning[0].value and not con_salud.error
+
+
+def test_sin_salud_no_hay_filtro_ni_columna_y_la_lista_lo_dice(panel):
+    assert not [p for p in panel.pills if p.key == "f_salud"]
+    assert "salud" not in panel.dataframe(key="tabla").value.columns or not any(
+        c == "salud" for c in panel.dataframe(key="tabla").proto.column_order)
+    lista = documentos_en(panel)
+    assert set(lista["salud"]) == {"⚪ sin dato"}
+    assert any("no trae semáforo" in c.value for c in panel.caption)
+
+
+def test_la_salud_no_cambia_el_csv(salidas):
+    escribir(salidas)
+    sin = (salidas / "respuestas.csv").read_bytes()
+    generar({"salida": str(salidas), "requisitos": REQUISITOS, "hallazgos": HALLAZGOS, "documentos_info": FAMILIAS,
+             "salud": SALUD})
+    assert (salidas / "respuestas.csv").read_bytes() == sin
 
 
 def test_sin_informe_o_con_un_informe_roto_lo_dice(salidas):
