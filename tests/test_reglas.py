@@ -1780,3 +1780,51 @@ def test_seguimiento_accion_incoherente_cita_texto_real():
     for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# EVR-C2L/EVR-IAM (issue-35): periodicidad de la evaluación de riesgos frente a STD-SEC-001.
+PARAM_REVISION_RIESGOS = Parametro(
+    clave="revision_de_la_evaluacion_de_riesgos", valor=12.0, unidad="meses",
+    texto="Revisión de la evaluación de riesgos: Al menos cada 12 meses y ante cambios significativos",
+    fuente="STD-SEC-001 v3.0 §5", clausula="IS.I.OR.205", comparacion="max",
+)
+DOC_EVR_DEMO = Documento(codigo="EVR-DEMO", fecha="2026-05-02", familia="08_evaluaciones_de_riesgos", nivel="registro")
+FILA_EVR_PERIODICIDAD_VENCIDA = Requisito(
+    id="§1", texto="Este informe recoge la evaluación de riesgos de seguridad de la información de: Enlace de "
+                   "mando y control (C2L). Se ha realizado conforme a PR-SEC-025.\nFecha de esta evaluación: "
+                   "2026-05-02. Fecha de la evaluación anterior: 2023-06-02.",
+    canal="prosa", documento="EVR-DEMO", ubicacion="§1",
+)
+FILA_EVR_PERIODICIDAD_OK = Requisito(
+    id="§1", texto="Este informe recoge la evaluación de riesgos de seguridad de la información de: Servicio de "
+                   "identidad y accesos (IAM). Se ha realizado conforme a PR-SEC-025.\nFecha de esta evaluación: "
+                   "2026-05-02. Fecha de la evaluación anterior: 2025-08-01.",
+    canal="prosa", documento="EVR-DEMO", ubicacion="§1",
+)
+
+
+def test_plazo_evaluacion_periodica_detecta_el_retraso():
+    hs = reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_VENCIDA], [PARAM_REVISION_RIESGOS], [DOC_EVR_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.205"
+    assert hs[0].ubicacion == "§1"
+
+
+def test_plazo_evaluacion_periodica_dentro_de_plazo_no_es_defecto():
+    hs = reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_OK], [PARAM_REVISION_RIESGOS], [DOC_EVR_DEMO])
+    assert hs == []
+
+
+def test_plazo_evaluacion_periodica_sin_parametros_no_hace_nada():
+    assert reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_VENCIDA], [], [DOC_EVR_DEMO]) == []
+
+
+def test_plazo_evaluacion_periodica_sin_documentos_no_hace_nada():
+    assert reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_VENCIDA], [PARAM_REVISION_RIESGOS]) == []
+
+
+def test_plazo_evaluacion_periodica_cita_texto_real():
+    for h in reglas.plazo_evaluacion_periodica([FILA_EVR_PERIODICIDAD_VENCIDA], [PARAM_REVISION_RIESGOS],
+                                               [DOC_EVR_DEMO]):
+        assert h.citas[0].texto_literal in FILA_EVR_PERIODICIDAD_VENCIDA.texto

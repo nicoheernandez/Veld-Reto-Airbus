@@ -72,6 +72,9 @@ Hechas (con tests):
   internas): cerrada sin evidencia, "Verificado por" igual al "Responsable", o sigue abierta con su
   "Fecha límite" vencida a la fecha de corte del documento (o el propio documento ya dice "vencido"
   en el estado, sin "Fecha límite" que recalcular).
+- `plazo_evaluacion_periodica` (evaluaciones de riesgos): prosa con la fecha de la evaluación
+  anterior frente a la fecha de corte del documento (la evaluación actual), comparado con el
+  `Parametro` de periodicidad de STD-SEC-001 que mejor encaje.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -1867,6 +1870,59 @@ def riesgo_alto_sin_tratamiento(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
+RE_FECHA_ANTERIOR = re.compile(
+    r"anterior\D{0,20}?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE,
+)
+
+
+def plazo_evaluacion_periodica(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Prosa que declara la fecha de la evaluación anterior (p. ej. "Fecha de la evaluación
+
+    anterior: 2023-06-02", en el §1 de una evaluación de riesgos): el plazo transcurrido hasta la
+    fecha de corte del propio documento (la evaluación actual) se calcula con código y se compara
+    con el `Parametro` de periodicidad de STD-SEC-001 que mejor encaje por vocabulario de la frase
+    (nunca por nombre de documento). Sin `Parametro` de tiempo que encaje, no se adivina.
+    """
+    parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
+    if not parametros_tiempo:
+        return []
+    docs = {d.codigo: d for d in (documentos or [])}
+    out = []
+    for r in requisitos:
+        if r.canal != "prosa":
+            continue
+        m = RE_FECHA_ANTERIOR.search(r.texto)
+        if not m:
+            continue
+        anterior = _fecha(m.group(1))
+        doc = docs.get(r.documento)
+        actual = _fecha(doc.fecha) if doc else None
+        if anterior is None or actual is None or actual <= anterior:
+            continue
+        dias = (actual - anterior).days
+        parametro = _mejor_parametro(r.texto, parametros_tiempo)
+        if parametro is None:
+            continue
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r),
+            f"Han transcurrido {dias} días desde la evaluación anterior ({m.group(1)}) hasta la "
+            f"fecha de esta evaluación ({doc.fecha}); supera el máximo de {parametro.valor} "
+            f"{parametro.unidad} de {parametro.fuente} («{parametro.texto}»).",
+            m.group(0), "plazo_evaluacion",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -2049,6 +2105,7 @@ REGLAS_ACTIVAS = [
     # la función: no hay un parámetro exacto de IS.I.OR.230 con el que medirlo.
     ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
     ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
+    ("plazo_evaluacion_periodica", lambda req, par, doc: plazo_evaluacion_periodica(req, par, doc) if par else []),
     ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
     ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
