@@ -301,13 +301,14 @@ Probado con la ejecución real (75 documentos, 480 avisos).
     texto real. Toda salida del LLM pasa por un esquema fijo. Lo dudoso (OCR malo, ráfagas, ID no encontrado) va a
     revisión humana. La web y el informe HTML escapan todo el texto del PDF (sin XSS), y el servidor solo escucha
     en el propio equipo.
-  - *Hecho y medido (`src/seguridad/`, aún sin conectar al grafo, así que el CSV no cambia):* un **detector de
+  - *Hecho y medido (`src/seguridad/`; el saneado y el registro ya están conectados, el detector aún no):* un **detector de
     inyección para la IA** (texto oculto en blanco sobre blanco, invisible, diminuto, fuera de la página o tapado;
     caracteres Unicode invisibles; órdenes al modelo en el texto, los metadatos o las notas). Da 0 avisos en los 75
     PDF en 13 s y caza las 9 trampas de sus tests. Un **saneado del CSV** contra fórmulas de Excel, caracteres de
-    control y campos enormes (OWASP): las 467 filas del CSV real salen idénticas, porque ninguna celda era de
-    riesgo. Un **registro de revisión encadenado** (cada línea guarda la huella SHA-256 o HMAC de la anterior;
-    deshacer es una línea nueva): cambiar, borrar o mover una línea se detecta en esa línea. **Dependencias:**
+    control y campos enormes (OWASP), solo en `justificacion` y `evidencia`: al reescribir saneados el CSV de
+    desarrollo (467 filas) y el de entrega del corpus oculto (534) cambian 0 bytes. Un **registro de revisión encadenado** (cada línea guarda la huella SHA-256 o HMAC de la anterior;
+    deshacer es una línea nueva; lo escriben el panel y la web en `revision_registro.jsonl`): cambiar, borrar o
+    mover una línea se detecta en esa línea. **Dependencias:**
     versiones fijadas y `pip-audit` sin fallos conocidos en los 85 paquetes (26/11).
   - *No lo cubre:* el texto oculto dentro de imágenes escaneadas; borrar las últimas líneas del registro si no se
     anota su huella final; quién es el revisor (sigue siendo un nombre); y un fallo del lector de PDF ante un
@@ -346,8 +347,7 @@ Probado con la ejecución real (75 documentos, 480 avisos).
 - **Revisión:** las decisiones de `revision.json` como registro de auditoría (quién, cuándo, qué cambió) y como
   ejemplos para medir y mejorar reglas y prompts.
 - **Normativa:** IS.I.OR hoy; IS.D.OR u otras normas añadiendo su índice, sin tocar los agentes.
-- **Seguridad:** conectar las tres piezas de `src/seguridad/` (detector → semáforo de salud en ámbar, saneado →
-  escritura del CSV, registro encadenado → panel y web, con su clave en `.env` y la huella final anotada en el
-  informe). Además, leer los PDF en un proceso aislado, sin red ni claves y con límites de tamaño y tiempo; revisor
+- **Seguridad:** llevar el detector de `src/seguridad/` al semáforo de salud (ámbar) y dar al registro encadenado
+  su clave en `.env`, con la huella final anotada en el informe. Además, leer los PDF en un proceso aislado, sin red ni claves y con límites de tamaño y tiempo; revisor
   con usuario corporativo (SSO); en los prompts, marcar el texto del documento como datos y no como instrucciones;
   `pip-audit` antes de cada despliegue. Y antes de producción, una prueba de intrusión independiente.
