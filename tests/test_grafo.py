@@ -36,6 +36,8 @@ def simular(monkeypatch):
 
     def _simular(requisitos=(), hallazgos=()):
         monkeypatch.setattr(extractor, "extraer", lambda *args, **kw: list(requisitos))
+        for funcion in ("documentos", "parametros"):  # las de verdad abrirían los PDF falsos
+            monkeypatch.setattr(extractor, funcion, lambda rutas: [], raising=False)
         monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [h.model_copy(deep=True) for h in hallazgos])
 
     return _simular
@@ -60,6 +62,12 @@ def corpus(tmp_path):
     (carpeta / "notas.txt").write_text("no es un PDF", encoding="utf-8")
     (carpeta / "carpeta.pdf").mkdir()
     return carpeta
+
+
+@pytest.fixture(autouse=True)
+def sin_azure(monkeypatch):
+    """`main` no comprueba los servicios de verdad: sin red aunque haya .env (se prueba en test_servicios.py)."""
+    monkeypatch.setattr("src.servicios.informar", lambda *args, **kw: {})
 
 
 def hallazgo(**kw):
@@ -253,7 +261,7 @@ def test_las_reglas_reciben_parametros_documentos_y_una_lista_de_hallazgos(monke
     visto = {}
     monkeypatch.setattr(reglas, "nodo", lambda estado: visto.update(estado) or {"hallazgos": estado["hallazgos"]})
     res = grafo.paso_reglas({"parametros": [PARAM], "documentos_info": [DOC]})  # sin hallazgos: el auditor ha fallado
-    assert (visto["parametros"], visto["documentos_info"], visto["documentos_obj"]) == ([PARAM], [DOC], [DOC])
+    assert (visto["parametros"], visto["documentos_info"]) == ([PARAM], [DOC])
     assert (visto["requisitos"], visto["hallazgos"], res["hallazgos"]) == ([], [], [])
 
 
@@ -398,11 +406,130 @@ def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativ
     assert grafo.main([str(corpus), "--salida", str(destino)]) == 0
     assert ubicaciones(destino) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
     assert {f.name for f in destino.iterdir()} == {"respuestas.csv", "informe.json", "informe.html", "hallazgos.json",
-                                                   "ejecucion.log"}
+                                                   "documentos_info.json", "ejecucion.log"}
     texto = capsys.readouterr().out
     for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
                      "Formato del CSV: OK"):
         assert esperado in texto
+
+
+@pytest.fixture
+def pdf(tmp_path, monkeypatch):
+    """PDF de verdad, con el extractor de verdad y su caché en la carpeta del test."""
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(extractor, "OCR_ACTIVO", False)
+    monkeypatch.setattr(extractor, "_cache_extraccion", lambda sha: tmp_path / "cache" / f"{sha}.json")
+    monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [])
+
+    def _pdf(nombre, codigo):
+        ruta = tmp_path / "corpus" / "01_especificaciones" / nombre
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        doc = pymupdf.open()
+        pagina, y = doc.new_page(), 60
+        for tam, linea in ((16, "<b>Especificación de prueba</b>"), (9, "Documento"), (9, codigo), (9, "Versión"), (9, "1.0"),
+                           (13, "<b>3. Requisitos</b>"), (11.5, "<b>3.1 Cifrado (IS.I.OR.240)</b>"),
+                           (10, f"<b>{codigo[-3:]}-SEC-001 —</b> Se recomienda cifrar los datos almacenados.")):
+            pagina.insert_htmlbox(pymupdf.Rect(45, y, 560, y + tam * 2), f'<p style="font-size:{tam}pt;margin:0">{linea}</p>')
+            y += tam * 2
+        doc.save(ruta)
+        return ruta
+
+    return _pdf
+
+
+@pytest.mark.parametrize("contenido", [b"%PDF-1.4 cortado a la mitad", b"", b"\x00\x01 ni siquiera es un PDF"])
+def test_un_pdf_danado_no_deja_sin_csv_a_los_demas(pdf, salida, normativa, capsys, contenido):
+    corpus = pdf("a.pdf", "SRS-SEC-AAA").parents[1]
+    pdf("c.pdf", "SRS-SEC-CCC")
+    (corpus / "01_especificaciones" / "b.pdf").write_bytes(contenido)
+    assert grafo.main([str(corpus)]) == 0
+    with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
+        assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-CCC"}
+    texto = capsys.readouterr().out
+    assert "b.pdf: no se puede leer, no se audita" in texto and "Errores" not in texto
+    assert "Documentos: 2 PDF · 2 con requisitos" in texto
+    # y se ve en el informe, no solo en la consola
+    assert [d.codigo for d in informe.leer_documentos(salida)] == ["SRS-SEC-AAA", "SRS-SEC-CCC", "b"]
+    assert "1 documento sin auditar" in (salida / "informe.html").read_text(encoding="utf-8")
+
+
+def test_el_resto_se_vuelve_a_leer_junto_y_el_danado_no_se_vuelve_a_tocar(monkeypatch):
+    pedidos = []
+
+    def nodo(estado):
+        pedidos.append(estado["documentos"])
+        if "b.pdf" in estado["documentos"]:
+            raise ValueError("dañado")
+        return {"requisitos": [REQ], "avisos": [f"leídos {len(estado['documentos'])}"]}
+
+    tocados = []
+    monkeypatch.setattr(extractor, "nodo", nodo)
+    for funcion in ("documentos", "parametros"):
+        monkeypatch.setattr(extractor, funcion, lambda rutas: tocados.append(rutas) or [], raising=False)
+    res = grafo.paso_extractor({"documentos": ["a.pdf", "b.pdf", "c.pdf"]})
+    assert pedidos == [["a.pdf", "b.pdf", "c.pdf"], ["a.pdf"], ["b.pdf"], ["c.pdf"], ["a.pdf", "c.pdf"]]
+    assert tocados == [["a.pdf", "c.pdf"]] * 2 and res["documentos"] == ["a.pdf", "c.pdf"] and res["ilegibles"] == ["b.pdf"]
+    assert res["avisos"][:2] == ["leídos 2", "b.pdf: no se puede leer, no se audita"] and res["errores"] == []
+    assert len(res["requisitos"]) == 1  # lo de uno en uno solo sirve para saber cuál falla
+
+
+def test_si_los_legibles_tampoco_se_leen_juntos_vale_lo_de_cada_uno(monkeypatch):
+    def nodo(estado):
+        if len(estado["documentos"]) > 1:
+            raise ValueError("juntos no")
+        return {"requisitos": [REQ.model_copy(update={"id": estado["documentos"][0]})], "avisos": []}
+
+    monkeypatch.setattr(extractor, "nodo", nodo)
+    res = grafo.extraer_lote({"documentos": ["a.pdf", "c.pdf"]})
+    assert [r.id for r in res["requisitos"]] == ["a.pdf", "c.pdf"] and (res["ilegibles"], res["avisos"]) == ([], [])
+
+
+def test_si_no_se_puede_leer_ninguno_es_error_grave(salida, normativa, corpus, monkeypatch, capsys):
+    monkeypatch.setattr(extractor, "extraer", falla(ValueError("dañado")))
+    assert grafo.main([str(corpus)]) == 1
+    assert "El extractor ha fallado" in capsys.readouterr().err and ubicaciones(salida) == set()
+
+
+def test_con_todos_los_pdf_bien_el_extractor_se_llama_una_vez(monkeypatch):
+    pedidos = []
+    monkeypatch.setattr(extractor, "nodo", lambda estado: pedidos.append(1) or {"requisitos": [REQ], "avisos": []})
+    grafo.extraer_lote({"documentos": ["a.pdf", "b.pdf"]})
+    assert pedidos == [1]
+
+
+def test_cli_sin_auditor_da_solo_reglas_y_no_es_un_error(simular, salida, normativa, corpus, monkeypatch, capsys):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    assert grafo.main([str(corpus), "--sin-auditor"]) == 0
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}  # solo la fila de la regla
+    texto = capsys.readouterr().out
+    assert "Errores" not in texto and texto.count("auditor desactivado por opción") == 1
+    log = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert "WARNING auditor desactivado por opción" in log and " ERROR " not in log
+
+    assert grafo.main([str(corpus)]) == 0  # sin la opción, un auditor que falla sí se apunta como error
+    texto = capsys.readouterr().out
+    assert "Errores (1)" in texto and "desactivado" not in texto
+
+
+def test_sin_auditor_en_demo(salida, monkeypatch):
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    final, _ = ejecutar(demo=True, modo_lote=True, sin_auditor=True)
+    assert final["errores"] == [] and final["avisos"] == ["auditor desactivado por opción"]
+    assert {h.origen for h in final["hallazgos"]} == {"regla", "critico"}
+    assert set(final["tiempos"]) == set(grafo.ETAPAS)  # la etapa pasa, pero no hace nada
+
+
+def test_sin_auditor_tampoco_se_reevalua_y_el_bucle_termina(simular, salida, monkeypatch):
+    simular([REQ])
+    dudoso = hallazgo(confianza=0.1, origen="auditor")
+    monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [dudoso]})
+    monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no se le llama")))
+    final = correr(sin_auditor=True)
+    assert final["errores"] == [] and final["avisos"] == ["auditor desactivado por opción"]
+    [h] = final["hallazgos"]
+    assert h.veredicto == "No cumple" and h.rondas_reflexion == critico.MAX_RONDAS
+    assert any(p.startswith("auditor desactivado por opción: no se reevalúa") for p in h.traza)
 
 
 def test_cli_lista_los_pdf_en_el_log(simular, salida, normativa, corpus):
