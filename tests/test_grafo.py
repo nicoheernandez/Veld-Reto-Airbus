@@ -39,13 +39,13 @@ def sin_vision(monkeypatch):
     monkeypatch.setattr(figuras, "nodo", lambda estado: {}, raising=False)
 
 
-MODULO_PROVEEDORES = grafo.modulo_proveedores  # el de verdad, para el test que lo usa si existe
+MODULO_EXTRA = grafo.modulo_extra  # el de verdad, para los tests que usan los módulos si existen
 
 
 @pytest.fixture(autouse=True)
-def sin_proveedores(monkeypatch):
-    """El grafo no depende del módulo de proveedores (puesto 1): cada test pone el que necesita."""
-    monkeypatch.setattr(grafo, "modulo_proveedores", lambda: None)
+def sin_reglas_extra(monkeypatch):
+    """El grafo no depende de los módulos de reglas extra (puesto 1): cada test pone los que necesita."""
+    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: None)
 
 
 @pytest.fixture
@@ -334,7 +334,7 @@ def test_tras_las_reglas_los_ids_ya_son_unicos(monkeypatch):
     assert [h.id for h in grafo.paso_reglas({"hallazgos": [hallazgo(id="H-1")]})["hallazgos"]] == ["H-1", "H-1-2"]
 
 
-# ---------------------------------------------------------------- Proveedores, dentro de la etapa de reglas
+# ---------------------------------------------------------------- Reglas extra (proveedores, cruces), en la etapa de reglas
 
 
 def pasa(estado):
@@ -342,8 +342,13 @@ def pasa(estado):
     return {"hallazgos": estado["hallazgos"]}
 
 
+def modulos(**por_nombre):
+    """`modulo_extra` de mentira: el módulo de cada nombre, o una función que lo «importa» (y puede fallar)."""
+    return lambda nombre: (v() if callable(v := por_nombre.get(nombre)) else v)
+
+
 def proveedores_con(**funciones):
-    return lambda: types.SimpleNamespace(**funciones)
+    return modulos(proveedores=types.SimpleNamespace(**funciones))
 
 
 def test_proveedores_se_suman_tras_las_reglas_sin_duplicar_documento_y_ubicacion(monkeypatch):
@@ -361,7 +366,7 @@ def test_proveedores_se_suman_tras_las_reglas_sin_duplicar_documento_y_ubicacion
                               hallazgo(id="PRV-003", ubicacion="Tabla 1 (§2), P-04", **otra),  # repetida entre las suyas
                               hallazgo(id="R-1", ubicacion="Tabla 3 (§4), Formación", **otra)]}  # mismo ID que una regla
 
-    monkeypatch.setattr(grafo, "modulo_proveedores", proveedores_con(nodo=nodo, aplicar=pytest.fail))
+    monkeypatch.setattr(grafo, "modulo_extra", proveedores_con(nodo=nodo, aplicar=pytest.fail))
     res = grafo.paso_reglas({"hallazgos": [ya]})
     assert vistos == [["H-1", "R-1"]]  # ve también lo de las reglas
     assert [(h.id, h.ubicacion) for h in res["hallazgos"]] == [
@@ -378,7 +383,7 @@ def test_sin_nodo_de_proveedores_se_usa_aplicar_con_parametros_y_documentos(monk
         recibido.append((requisitos, parametros, documentos))
         return [hallazgo(id="PRV-001", origen="regla", ubicacion="Tabla 1 (§2), P-02").model_dump()]  # también un dict
 
-    monkeypatch.setattr(grafo, "modulo_proveedores", proveedores_con(aplicar=aplicar))
+    monkeypatch.setattr(grafo, "modulo_extra", proveedores_con(aplicar=aplicar))
     res = grafo.paso_reglas({"requisitos": [REQ], "parametros": [PARAM], "documentos_info": [DOC]})
     assert recibido == [([REQ], [PARAM], [DOC])]
     assert [h.id for h in res["hallazgos"]] == ["PRV-001"] and isinstance(res["hallazgos"][0], Hallazgo)
@@ -387,7 +392,7 @@ def test_sin_nodo_de_proveedores_se_usa_aplicar_con_parametros_y_documentos(monk
 @pytest.mark.parametrize("modulo", [None, types.SimpleNamespace(), types.SimpleNamespace(nodo="no es una función")])
 def test_sin_modulo_o_sin_funciones_de_proveedores_quedan_las_reglas(monkeypatch, modulo):
     monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [hallazgo(origen="regla")]})
-    monkeypatch.setattr(grafo, "modulo_proveedores", lambda: modulo)
+    monkeypatch.setattr(grafo, "modulo_extra", modulos(proveedores=modulo))
     res = grafo.paso_reglas({})
     assert [h.id for h in res["hallazgos"]] == ["H-1"] and res["errores"] == []
 
@@ -399,11 +404,11 @@ def falla_al_importar():
 @pytest.mark.parametrize("modulo, error", [
     (proveedores_con(nodo=lambda estado: {}["requisitos"]), "proveedores: KeyError: 'requisitos'"),
     (proveedores_con(nodo=lambda estado: {"hallazgos": [{"id": "PRV-001"}]}), "proveedores: ValidationError"),
-    (falla_al_importar, "proveedores: ImportError: cannot import name '_fecha'"),
+    (modulos(proveedores=falla_al_importar), "proveedores: ImportError: cannot import name '_fecha'"),
 ])
 def test_si_fallan_los_proveedores_hay_error_y_quedan_las_reglas(monkeypatch, modulo, error):
     monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [*estado["hallazgos"], hallazgo(id="R-1", origen="regla")]})
-    monkeypatch.setattr(grafo, "modulo_proveedores", modulo)
+    monkeypatch.setattr(grafo, "modulo_extra", modulo)
     res = grafo.paso_reglas({"hallazgos": [hallazgo()]})
     assert [h.id for h in res["hallazgos"]] == ["H-1", "R-1"] and res["reglas_hechas"]
     assert len(res["errores"]) == 1 and res["errores"][0].startswith(error)
@@ -411,7 +416,7 @@ def test_si_fallan_los_proveedores_hay_error_y_quedan_las_reglas(monkeypatch, mo
 
 def test_con_proveedores_rotos_el_csv_sale_con_auditor_y_reglas(simular, salida, monkeypatch):
     simular([REQ, RECOMENDACION], [hallazgo()])
-    monkeypatch.setattr(grafo, "modulo_proveedores", proveedores_con(nodo=falla(RuntimeError("roto"))))
+    monkeypatch.setattr(grafo, "modulo_extra", proveedores_con(nodo=falla(RuntimeError("roto"))))
     final = correr()
     assert final["errores"] == ["proveedores: RuntimeError: roto"]
     assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
@@ -423,7 +428,7 @@ def test_los_hallazgos_de_proveedores_llegan_al_csv(simular, salida, monkeypatch
     simular([REQ, fila], [hallazgo()])  # la trazabilidad verifica la cita del proveedor contra su fila
     nuevo = hallazgo(id="PRV-001", origen="regla", documento="SUP-SEC-DEMO", ubicacion="Tabla 1 (§2), P-03",
                      citas=[Cita(clausula_id="SUP-SEC-DEMO P-03", texto_literal="No", tipo="documento")])
-    monkeypatch.setattr(grafo, "modulo_proveedores",
+    monkeypatch.setattr(grafo, "modulo_extra",
                         proveedores_con(nodo=lambda estado: {"hallazgos": [*estado["hallazgos"], nuevo]}))
     final = correr()
     assert final["errores"] == []
@@ -432,7 +437,7 @@ def test_los_hallazgos_de_proveedores_llegan_al_csv(simular, salida, monkeypatch
 
 def test_con_el_modulo_real_de_proveedores_si_esta(monkeypatch):
     pytest.importorskip("src.agentes.proveedores")
-    monkeypatch.setattr(grafo, "modulo_proveedores", MODULO_PROVEEDORES)
+    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: MODULO_EXTRA(nombre) if nombre == "proveedores" else None)
     monkeypatch.setattr(reglas, "nodo", pasa)
     pregunta = Requisito(id="P-01", texto="P-01 ¿Se autoriza la subcontratación? No", documento="SUP-SEC-DEMO",
                          ubicacion="Tabla 1 (§2), P-01", canal="tabla",
@@ -441,6 +446,56 @@ def test_con_el_modulo_real_de_proveedores_si_esta(monkeypatch):
     assert res["errores"] == []
     assert [(h.id, h.documento, h.ubicacion) for h in res["hallazgos"]][1:] == [
         ("PRV-001-2", "SUP-SEC-DEMO", "Tabla 1 (§2), P-01")]
+
+
+def test_las_reglas_extra_son_proveedores_y_cruces_en_ese_orden():
+    assert grafo.REGLAS_EXTRA == ("proveedores", "cruces")
+
+
+def test_cada_modulo_extra_ve_lo_anterior_y_no_repite_documento_y_ubicacion(monkeypatch):
+    monkeypatch.setattr(reglas, "nodo", lambda estado: {"hallazgos": [*estado["hallazgos"], hallazgo(id="R-1", origen="regla")]})
+    otra = dict(origen="regla", documento="IVS-SEC-X")
+    vistos = {}
+
+    def nodo(nombre, suyos):
+        def _nodo(estado):
+            vistos[nombre] = [h.id for h in estado["hallazgos"]]
+            return {"hallazgos": [*estado["hallazgos"], *suyos]}
+        return types.SimpleNamespace(nodo=_nodo)
+
+    monkeypatch.setattr(grafo, "modulo_extra", modulos(
+        proveedores=nodo("proveedores", [hallazgo(id="PRV-001", ubicacion="Tabla 2 (§3)", **otra)]),
+        cruces=nodo("cruces", [hallazgo(id="CRU-001", ubicacion="Tabla 2 (§3)", **otra),  # ya la tiene proveedores
+                               hallazgo(id="CRU-002", ubicacion="Tabla 3 (§4), MDR-SEC-021", **otra)])))
+    res = grafo.paso_reglas({"hallazgos": [hallazgo()]})
+    assert vistos == {"proveedores": ["H-1", "R-1"], "cruces": ["H-1", "R-1", "PRV-001"]}
+    assert [h.id for h in res["hallazgos"]] == ["H-1", "R-1", "PRV-001", "CRU-002"] and res["errores"] == []
+
+
+@pytest.mark.parametrize("roto", ["proveedores", "cruces"])
+def test_si_falla_un_modulo_extra_siguen_los_demas(monkeypatch, roto):
+    monkeypatch.setattr(reglas, "nodo", pasa)
+    sanos = {"proveedores": hallazgo(id="PRV-001", origen="regla", ubicacion="P-01"),
+             "cruces": hallazgo(id="CRU-001", origen="regla", ubicacion="Tabla 3 (§4)")}
+    def modulo(nombre):
+        if nombre == roto:
+            return types.SimpleNamespace(nodo=falla(RuntimeError(f"{nombre} roto")))
+        return types.SimpleNamespace(aplicar=lambda *args: [sanos[nombre]])
+    monkeypatch.setattr(grafo, "modulo_extra", modulos(proveedores=modulo("proveedores"), cruces=modulo("cruces")))
+    res = grafo.paso_reglas({"hallazgos": [hallazgo()]})
+    otro = "cruces" if roto == "proveedores" else "proveedores"
+    assert [h.id for h in res["hallazgos"]] == ["H-1", sanos[otro].id]
+    assert res["errores"] == [f"{roto}: RuntimeError: {roto} roto"]
+
+
+def test_con_los_modulos_reales_de_reglas_extra_si_estan(monkeypatch):
+    for nombre in grafo.REGLAS_EXTRA:
+        pytest.importorskip(f"src.agentes.{nombre}")
+    monkeypatch.setattr(grafo, "modulo_extra", MODULO_EXTRA)
+    monkeypatch.setattr(reglas, "nodo", pasa)
+    requisitos = cargar_fixture("requisitos_ejemplo", Requisito)
+    res = grafo.paso_reglas({"requisitos": requisitos, "hallazgos": [hallazgo()], "parametros": [PARAM], "documentos_info": [DOC]})
+    assert res["errores"] == [] and res["hallazgos"][0].id == "H-1"
 
 
 def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):
