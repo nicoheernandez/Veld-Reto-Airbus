@@ -58,6 +58,16 @@ def test_marcas_o_formas_variadas_no_se_parten():
         assert ex.partir_columnas_fundidas([t]) == 0 and t.filas == filas
 
 
+def test_una_celda_con_columnspan_repetida_por_el_html_se_reparte_en_su_par_sin_columnas_de_mas():
+    t = _tabla([["Equipo", "Arreglada Prueba hecha", "Arreglada Prueba hecha", "Nota"],
+                ["AAA", "2025-02-01 12:30 Sí", "2025-02-01 12:30 Sí", "x"],
+                ["BBB", "2025-02-04 09:15", "No", "y"],  # esta fila ya venía partida
+                ["CCC", "2025-02-08 01:40 Sí", "2025-02-08 01:40 Sí", "z"]])
+    assert ex.partir_columnas_fundidas([t]) == 1
+    assert t.filas == [["Equipo", "Arreglada", "Prueba hecha", "Nota"], ["AAA", "2025-02-01 12:30", "Sí", "x"],
+                       ["BBB", "2025-02-04 09:15", "No", "y"], ["CCC", "2025-02-08 01:40", "Sí", "z"]]
+
+
 def test_por_cabeceras_conocidas_se_parte_aunque_no_todas_las_celdas_tengan_la_forma():
     fundida = _tabla([["Fecha", "Arreglada Prueba hecha"], ["x", "2025-02-01 12:30 Sí"], ["y", "—"]])
     buena = _tabla([["Fecha", "Arreglada", "Prueba hecha"]])

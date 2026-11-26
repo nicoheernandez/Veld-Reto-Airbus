@@ -1402,8 +1402,25 @@ def partir_columnas_fundidas(tablas: list[Tabla]) -> int:
         cab = t.filas[0]
         j = 0
         while j < len(cab):
-            celdas = [f[j] if j < len(f) else "" for f in t.filas[1:]]
+            # Dos columnas seguidas con la misma cabecera son una celda con columnSpan = 2 que el HTML repite: se
+            # reparte en ese mismo par (solo las filas repetidas), sin añadir columnas.
+            doble = j + 1 < len(cab) and " ".join(cab[j].split()).casefold() == " ".join(cab[j + 1].split()).casefold()
+            if doble:
+                celdas = [f[j] for f in t.filas[1:] if j + 1 < len(f) and f[j] == f[j + 1]]
+            else:
+                celdas = [f[j] if j < len(f) else "" for f in t.filas[1:]]
             par = _cabecera_conocida(cab[j], otras)
+            if (par or _forma_doble(cab[j], celdas)) and doble:
+                a, b = par or tuple(cab[j].split(maxsplit=1))
+                partidas += 1
+                nuevas = [cab[:j] + [a, b] + cab[j + 2:]]
+                for f in t.filas[1:]:
+                    m = RE_VALOR_Y_MARCA.match(f[j].strip()) if j + 1 < len(f) and f[j] == f[j + 1] else None
+                    nuevas.append(f[:j] + list(m.groups()) + f[j + 2:] if m else f)
+                t.filas = nuevas
+                cab = t.filas[0]
+                j += 2
+                continue
             if par or _forma_doble(cab[j], celdas):
                 a, b = par or tuple(cab[j].split(maxsplit=1))
                 partidas += 1
