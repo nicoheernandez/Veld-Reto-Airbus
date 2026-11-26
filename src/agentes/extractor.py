@@ -503,6 +503,8 @@ A_CIFRA = {"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5", "B": "8",
 # Cláusula de Part-IS que el OCR deforma ('IS.I.OR 210', 'IS.I.OR:240', 'IS.LOR.220', '15.1.OR.245', 'ISJ.OR.245'):
 # I/1/l/J/L por la I, 5 por la S y cualquier separador. IS.D.OR (con D) no casa y no se toca.
 RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\s?OR\s?[.,:]?\s?(\d{3})(?!\d)")
+# «ISO/IEC» con la barra leída como letra o espacio y la I como 1, l, L o | ('ISOAEC', 'ISO/1EC', 'ISO IEC', 'ISO/lEC').
+RE_ISO_IEC_OCR = re.compile(r"\bIS[O0]\s?(?:[/|\\]\s?[I1lL|]|[AI1l|])\s?EC\b")
 # El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
 SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
                                   "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
@@ -512,7 +514,7 @@ def normalizar_ocr(texto: str) -> str:
     t = RE_GUION_SUELTO.sub(" — ", RE_GUION_ESPACIO.sub("-", texto))
     t = re.sub(r"^(\s*)- (?=\S)", r"\1— ", t)  # '- (turno de operación)' al principio de una celda o línea
     t = t.replace("...", "…")  # en los PDF de texto nunca hay tres puntos (sí la elipsis, 160 veces)
-    t = RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE))
+    t = RE_ISO_IEC_OCR.sub("ISO/IEC", RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE)))
     return "—" if t.strip() in ("-", "--") else t
 
 

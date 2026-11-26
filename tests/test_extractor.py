@@ -1477,6 +1477,9 @@ def test_cobertura_no_baja(monkeypatch):
     ("Part-IS.I.OR.235", "Part-IS.I.OR.235"), ("IS.D.OR.200", "IS.D.OR.200"),  # IS.D.OR no se toca
     ("Part-IS.I.OR", "Part-IS.I.OR"), ("¿Aplica MFA en todos los accesos à sistemas?", "¿Aplica MFA en todos los accesos a sistemas?"),
     ("Tipo®", "Tipo"),
+    ("ISOAEC 27001", "ISO/IEC 27001"), ("ISO/1EC 27001", "ISO/IEC 27001"), ("ISO IEC 27001", "ISO/IEC 27001"),
+    ("ISO/lEC 27001", "ISO/IEC 27001"), ("ISO|IEC 27002", "ISO/IEC 27002"), ("IS0/IEC 27001", "ISO/IEC 27001"),
+    ("ISO/IEC 27001", "ISO/IEC 27001"), ("ISO 22301", "ISO 22301"), ("ISOLATED", "ISOLATED"),
 ])
 def test_normalizar_ocr_clausulas_acentos_y_simbolos(leido, esperado):
     assert ex.normalizar_ocr(leido) == esperado

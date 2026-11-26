@@ -65,6 +65,13 @@
   subapartado más cercano, el del apartado padre y, si nadie cita, el tema (`CLAUSULA_POR_TEMA`). `parametros_con_origen`
   dice de dónde sale cada una. Restauración y copia fallida → IS.I.OR.220; tener la copia → IS.I.OR.210.
 
+- **Proveedores (issue-7)**: `src/agentes/proveedores.py`, `aplicar(requisitos, parametros, documentos)` sin red ni LLM.
+  Una declaración es un documento con tabla «Pregunta» + «Respuesta…». Patrones: respuesta que no es un «Sí» limpio
+  («Sí, salvo/aunque/pero…» cuenta como parcial; «No aplica» y vacía no se emiten), subcontrata sin autorización ↔ la
+  pregunta que la exige (por su texto), certificado caducado en `Documento.fecha` y formación más antigua que el
+  `Parametro` de formación. Medido sobre la salida de main + el módulo: 18/18 en HAL y AER, 0 FP, F1 sin núcleo 0,679 →
+  0,762. En las 6 declaraciones sin clave, 7–10 filas por documento (HAL 10, AER 8). Lo engancha el puesto 5.
+
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
 - 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**; con el OCR en caché y sin caché de extracción, 53 s
   (26/11; una pasada de 429 s el mismo día fue la máquina, no el código: medido documento a documento). Con caché caliente: ~4 s. Diagnóstico: ~18 s.
@@ -77,6 +84,8 @@
   hilos). **Sin medir en frío**: la medición se paró a propósito porque 2 min 49 s sobra para los 45 min del jueves.
 
 ## Pendiente
+- OCR de SUP-SEC-FOR: P-22 sale dos veces (fila partida, una con la respuesta vacía) y por eso todas sus filas llevan la
+  respuesta en la ubicación; SUP-SEC-VIG: el pie de la Tabla 4 no se lee y la tabla sale como «§5». SUP-SEC-VIG «r 14».
 - Ver docstrings de cada archivo: plan de la versión real.
 - Rendimiento (si hiciera falta): medir en frío el solape del OCR; `find_tables` solo en páginas con pie «Tabla N.» o
   con rejilla; cargar el modelo ONNX una vez fuera del primer documento.
