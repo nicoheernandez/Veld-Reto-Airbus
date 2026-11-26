@@ -25,6 +25,38 @@ H2 = Hallazgo(id="H-002", tipo="No cumple", requisito_ids=["R-2"], veredicto="No
 INFORME = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=REQ, hallazgos=[H1, H2])
 
 
+@pytest.fixture(autouse=True)
+def sin_normativa_local(monkeypatch, tmp_path):
+    """Los tests no dependen de datos/normativa.json: por defecto el Asistente no encuentra normativa."""
+    from web import ayuda
+
+    monkeypatch.setattr(ayuda, "RUTA_NORMATIVA", tmp_path / "no-esta" / "normativa.json")
+
+
+def test_el_prompt_lleva_el_texto_de_los_puntos_del_aviso_y_ninguno_mas(monkeypatch, tmp_path):
+    from web import ayuda
+
+    ruta = tmp_path / "normativa.json"
+    otras = [Clausula(id="AMC1 IS.I.OR.245", titulo="AMC", texto="Material de apoyo.", tipo="amc", parte="IS.I.OR",
+                      fuente="prueba")]
+    ruta.write_text(json.dumps([c.model_dump(mode="json") for c in NORMATIVA + otras], ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(ayuda, "RUTA_NORMATIVA", ruta)
+    vistas = []
+    a = Asistente(llamar=lambda modo, p: vistas.append(p) or RespuestaExplicar(texto="ok"))
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    [p] = vistas
+    # H-001 no fija cláusula: el punto sale de su cita verificada (la de IS.I.OR.200 está sin verificar y no entra)
+    assert p["normativa"] == [{"fuente": "IS.I.OR.245", "titulo": "Conservación",
+                               "texto": "Los registros se conservarán un periodo mínimo de 5 años."}]
+    texto = json.dumps(p, ensure_ascii=False)
+    assert "Otro texto" not in texto and "autoridad competente" not in texto and "Material de apoyo" not in texto
+    assert set(p) == {"documento", "ubicacion", "tipo_de_aviso", "que_significa_el_tipo", "texto_requisito",
+                      "fragmento_senalado", "justificacion", "citas_comprobadas", "recomendacion", "normativa"}
+    h = H2.model_copy(update={"clausula": "IS.I.OR.230", "citas": []})  # la cláusula del aviso también entra
+    assert [n["fuente"] for n in prueba(h, INFORME, a.indice)["normativa"]] == ["IS.I.OR.230"]
+    assert prueba(H1, INFORME)["normativa"] == []  # sin normativa.json la ayuda sigue, solo con las citas
+
+
 def test_la_prueba_solo_lleva_la_evidencia_del_aviso():
     p = prueba(H1, INFORME)
     texto = json.dumps(p, ensure_ascii=False)
