@@ -59,8 +59,9 @@ Hechas (con tests):
 - `incidencia_copia_fuera_de_plazo` (REG-BKP): plazo entre "Fecha" y "Corregida" de una incidencia
   de copia frente al `Parametro` de reacción a un fallo puntual.
 - `notificacion_incidente_fuera_de_plazo` (LOG-INC ↔ REG-NOT): un incidente "Notificable: Sí" sin
-  ninguna notificación citada, con una que no existe, o enviada más tarde del plazo de
-  STD-SEC-001 desde la detección.
+  ninguna notificación citada, o con una que no existe. El tercer defecto (fuera de plazo) está
+  en el código pero desactivado en `aplicar()`: no hay `Parametro` real de "notificación a la
+  autoridad" con el que calcularlo (ver el docstring de la función).
 - `proveedor_declaracion_incoherente` (SUP-SEC-*, sin validar: ver "Pendiente"): certificación
   caducada antes de la fecha de la declaración pero declarada vigente, o persona con acceso cuya
   última formación caducó más de lo que permite STD-SEC-001 en esa misma fecha.
@@ -1448,6 +1449,17 @@ def notificacion_incidente_fuera_de_plazo(
     - se cita una que no existe en el registro de notificaciones (Trazabilidad incorrecta);
     - existe, pero se envió más tarde del plazo de STD-SEC-001 desde la detección (No cumple;
       hace falta el `Parametro` de notificación; sin él no se calcula este último caso).
+
+    **El tercer defecto (plazo) está desactivado en `aplicar()`** (se llama sin `parametros`, a
+    propósito): no hay en la extracción de STD-SEC-001 ningún `Parametro` de "notificación a la
+    autoridad competente" (IS.I.OR.230); el único candidato con "notificación" en la clave es
+    `notificacion_de_incidentes_por_el_proveedor` (24h, IS.I.OR.235) — un concepto distinto
+    (proveedor→NIMBUS, no NIMBUS→autoridad) — y el extracto de Part-IS disponible en este entorno
+    (`fixtures/normativa_extracto.xml`) no cubre el texto real de IS.I.OR.230 con el que
+    confirmar el plazo correcto. Usando el parámetro aproximado, el corpus real daba 32 de 37
+    incidentes notificables fuera de plazo — una proporción demasiado alta para no poder
+    verificarla contra algo real. Los otros dos defectos (categóricos, sin `Parametro`) siguen
+    activos: no dependen de ningún umbral, solo de que exista o no la notificación citada.
     """
     tabla = [r for r in requisitos if r.canal == "tabla" and r.columnas]
     por_notificacion: dict[str, Requisito] = {}
@@ -1771,7 +1783,9 @@ def aplicar(
     out += vulnerabilidad_cerrada_sin_verificar(requisitos)
     out += prueba_restauracion_incoherente(requisitos)
     out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
-    out += notificacion_incidente_fuera_de_plazo(requisitos, parametros)
+    # Sin parametros: solo corren los dos defectos categóricos (sin notificación / notificación
+    # inexistente). El de plazo queda desactivado, ver el docstring de la función.
+    out += notificacion_incidente_fuera_de_plazo(requisitos)
     out += proveedor_declaracion_incoherente(requisitos, documentos, parametros)
     out += riesgo_alto_sin_tratamiento(requisitos)
     if parametros:

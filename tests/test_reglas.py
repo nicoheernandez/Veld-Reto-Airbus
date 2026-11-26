@@ -1263,6 +1263,19 @@ def test_notificacion_incidente_sin_parametros_no_calcula_el_plazo_pero_si_lo_de
     assert len(hs2) == 1
 
 
+def test_aplicar_no_calcula_el_plazo_de_notificacion_de_incidentes():
+    """Desactivado a propósito en `aplicar()` (ver el docstring de la función): no hay ningún
+
+    `Parametro` real de "notificación a la autoridad" con el que calcular el plazo, así que
+    `aplicar()` llama a la función sin `parametros` aunque sí reciba alguno. Con parámetros que SÍ
+    activarían el plazo si se le pasaran directamente, `aplicar()` no debe generar ese hallazgo.
+    """
+    filas = [FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    assert reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]) != []
+    hs = reglas.aplicar(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    assert "regla notificacion_incidente" not in {h.traza[-1] for h in hs}
+
+
 def test_notificacion_incidente_cita_texto_real():
     filas = [FILA_INC_SIN_NOTIFICACION, FILA_INC_NOTIFICACION_INEXISTENTE, FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
     for h in reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]):
