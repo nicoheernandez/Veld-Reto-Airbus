@@ -13,7 +13,9 @@ FIXTURES = RAIZ / "fixtures"
 DATOS = RAIZ / "datos"
 SALIDAS = RAIZ / "salidas"
 
-load_dotenv(RAIZ / ".env")
+# override: el .env manda sobre las variables que ya tenga la sesión (una terminal abierta antes de cambiarlo
+# guarda los AZURE_* viejos, p. ej. VS Code con python.terminal.useEnvFile). Sin .env, se usan las de la sesión.
+load_dotenv(RAIZ / ".env", override=True)
 
 
 def var(nombre: str, obligatoria: bool = True) -> str | None:

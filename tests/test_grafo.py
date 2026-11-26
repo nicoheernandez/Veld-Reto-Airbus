@@ -64,6 +64,12 @@ def corpus(tmp_path):
     return carpeta
 
 
+@pytest.fixture(autouse=True)
+def sin_azure(monkeypatch):
+    """`main` no comprueba los servicios de verdad: sin red aunque haya .env (se prueba en test_servicios.py)."""
+    monkeypatch.setattr("src.servicios.informar", lambda *args, **kw: {})
+
+
 def hallazgo(**kw):
     base = dict(id="H-1", tipo="No cumple", requisito_ids=["DEM-SEC-001"], veredicto="No cumple", justificacion="j",
                 confianza=0.9, documento="SRS-SEC-DEMO", clausula="IS.I.OR.245",

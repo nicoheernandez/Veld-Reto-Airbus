@@ -65,6 +65,8 @@ datos/normativa.json   python -m src.normativa.cargar <xml de las Easy Access Ru
 
 `datos/normativa.json` es obligatoria fuera de la demo: sin ella no se puede verificar ninguna cita y el grafo no arranca. Los textos de `fixtures/` son de ejemplo; no son la norma real.
 
+Las claves salen siempre de `.env`, aunque la terminal tenga otras `AZURE_*` de antes (`load_dotenv(override=True)`). Al empezar, la CLI escribe qué servicios tienen configuración (chat, visión y OCR) y si conectan, sin ningún valor: `Servicios de Azure: chat configurado · … / chat: conecta (6.8 s)`. Si alguno falla, lo dice y sigue.
+
 ## Cómo se ejecuta
 
 ```bash
