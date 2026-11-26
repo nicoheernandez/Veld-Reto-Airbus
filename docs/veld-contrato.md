@@ -249,7 +249,7 @@ Acordada el 26/11 entre los puestos 3, 5 y 2. Las secciones 2 a 4 **no cambian**
 **`POST /api/revision`: v1 más el campo opcional `correccion`.** La petición de la v1 no cambia. Se añaden el estado `corregido` y el campo opcional `correccion`, con la forma de `Correccion` de `src/informe/revision.py`: `veredicto`, `tipo`, `ubicacion`, `clausula` y `justificacion`, todos opcionales; los que faltan no cambian.
 - `correccion` solo vale con `estado: corregido`; con otro estado da **400**.
 - `clausula` tiene que ser `IS.I.OR.2xx` o `—`, y `tipo` y `veredicto` tienen que ser valores cerrados; si no, **400**.
-- Una corrección que deja un «No cumple» sin ninguna cita no sale en el CSV (regla del proyecto); la respuesta lo dice con `"aviso"`.
+- Una corrección que deja un «Cumple» o un «No cumple» sin ninguna cita se rechaza con **400** y no se guarda nada (`revision.decidir`, regla del proyecto: sin evidencia no hay veredicto). La fila no llega al CSV.
 - Respuesta 200: la decisión guardada con su `clave`, como en la v1.
 - Ejemplos: `revision_corregir.json` y `revision_correccion_invalida_400.json`.
 
