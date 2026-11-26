@@ -287,3 +287,10 @@ Requiere revisión, con el motivo en la traza.
   tabla partida en dos tablas lógicas (u1259, tres fechas en «Revocación» de una tabla con «—» en casi todas).
   Probado y descartado: contar «—» como vacío para el tipo de columna (marca «2026-04-2» de AUD-2026-01 y pierde el
   acierto H-01-14, que salía leyendo esa fecha truncada).
+
+## «Optativo» en la regla `recomendacion` (issue-17, puesto 1 con el visto bueno del 3)
+- `recomendacion` también marca un control obligatorio redactado como **optativo**: «opcional/optativo», «cuando/si … lo permita(n)» (p. ej. «cuando la disponibilidad de recursos lo permite»), «en la medida de lo posible», «si/cuando sea posible». Misma cláusula (`_punto`) y una sola fila por requisito: si también dice «debería», sale la recomendación.
+- Lo optativo se mira en toda la prosa, también en los apartados sin ID (§7.n de los procedimientos). No dispara en definiciones, glosario, objeto, alcance, notas o ejemplos (por el título del apartado o de sus padres), con la frase negada («no es opcional», «en ningún caso»), ni si el `Parametro` de STD-SEC-001 del tema lo deja como opcional o recomendado. Part-IS no se comprueba: no tiene ningún punto que deje un control a voluntad.
+- Medido por patrón en los 75 PDF: «opcional» 27 requisitos (9 apartados §7.n de procedimientos + sus 18 filas o tablas, que no se tocan); «cuando … lo permita» 9 (los mismos 9 apartados); «en la medida de lo posible» 5 y «cuando sea posible» 3 (todos con «debería»: ya salían). 0 FP.
+- Resultado en el CSV: +5 filas (PR-SEC-021 §7.4, 023 §7.3, 024 §7.9, 028 §7.8, 029 §7.7) en limpio y en n1–n4. Las de 020, 025, 026 y 030 ya las saca el auditor y `reglas.nodo` no las duplica.
+- Límite: la cláusula sale de `_punto` (la declarada; si no hay, IS.I.OR.210). En los procedimientos de formación (028), registros (029) y cambios (021) el tema pediría .240, .245 y .255.
