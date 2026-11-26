@@ -1,7 +1,7 @@
 # Pitch del viernes · esqueleto
 
-Esqueleto para preparar el pitch. Solo lleva cifras que ya están en `README.md` o en `evaluacion/NOTAS.md`, cada una con su
-commit; lo que falta va marcado como **[hueco]**. Entre corchetes, el criterio de la guía al que responde cada bloque
+Esqueleto para preparar el pitch. Solo lleva cifras que ya están en `README.md` o en `evaluacion/NOTAS.md`, o que salen de
+las medidas en frío de los MR (semilla 0), cada una con su commit; lo que falta va marcado como **[hueco]**. Entre corchetes, el criterio de la guía al que responde cada bloque
 (30 % detección · 20 % diseño técnico y agéntico · 15 % trazabilidad · 15 % visualización y usabilidad · 10 % justificaciones ·
 10 % documentación).
 
@@ -23,6 +23,7 @@ Un grafo en LangGraph con un supervisor determinista. Los agentes se pasan objet
 | Etapa | Qué hace | Herramienta |
 | --- | --- | --- |
 | Extractor | De PDF a requisitos con su ubicación exacta (prosa, filas de tabla, figuras), parámetros de STD-SEC-001 y cabeceras | Código; OCR (Document Intelligence) para escaneados; caché por hash |
+| Salud | Semáforo verde, ámbar o rojo por documento, con motivos y cifras: ¿se ha podido leer bien? No cambia qué se audita ni el CSV | Código, sin LLM (confianza del OCR, páginas sin texto, requisitos, avisos) |
 | Auditor | Contrasta cada requisito con la norma | LLM con los 13 puntos IS.I.OR.200-260 y STD-SEC-001 por apartados en el prompt |
 | Figuras | Lee los diagramas y los compara con la prosa | Modelo de visión, una llamada por figura |
 | Reglas | Plazos, fechas, P × I, recuentos, valores frente al estándar, cruces entre registros, proveedores y cruces tabla ↔ requisito | Código determinista: el LLM no «lee» números |
@@ -48,33 +49,38 @@ Con el puntuador oficial, **sin núcleo** (como se calcula la nota) y **en frío
 | 1638833 | Extractor y reglas | 0,386 | 0,827 | 0,251 | 43/171 | 93 % |
 | 88a9ced | Grafo completo: auditor, OCR y visión | 0,682 | 0,948 | 0,532 | 91/171 | 97 % |
 | 0861b20 | Reglas de registros, cobertura y proveedores | 0,884 | 0,986 | 0,801 | 137/171 | 98 % |
-| **0941670** | Trazabilidad del auditor y cruces | **0,925** | **1,000** | **0,860** | **147/171** | **98 %** |
+| 0941670 | Trazabilidad del auditor y cruces | 0,925 | 1,000 | 0,860 | 147/171 | 98 % |
+| **8f50f76** | Cruces 2, cobertura por alcance, concurrencia del auditor, robustez del OCR y salud por documento | **0,944** | **1,000** | **0,895** | **153/171** | **99 %** |
 
 - Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas, que consideran «muy sólido».
-- **Precisión 1,000 sin núcleo en 0941670**: ningún falso positivo en los documentos de la clave.
-- **Tiempo: unos 11 min para los 75 PDF** (grafo 650 s en 0941670: extractor 92 s, auditor 475 s, figuras 71 s, reglas 9 s),
-  frente al límite de 45 min. La entrega desatendida lleva `--tiempo-max 38`.
-- Con núcleo (213 defectos), 0941670 da F1 0,874.
+- **Precisión 1,000 sin núcleo en 8f50f76**: ningún falso positivo en los documentos de la clave.
+- **De dónde salen los 153 aciertos**: 121 de código (90 reglas, 18 proveedores, 13 cruces), 26 del auditor y 6 de visión.
+- **Tiempo: unos 6 min para los 75 PDF** (grafo 357 s en 8f50f76: extractor 101 s, auditor 167 s, figuras 65 s, reglas 12 s),
+  frente al límite de 45 min. El auditor bajó de 475 s a 167 s al hacer las llamadas en paralelo. La entrega desatendida
+  lleva `--tiempo-max 38`.
+- Con núcleo (213 defectos), 8f50f76 da F1 0,894 con P 1,000.
 - **[hueco: cifra del corpus oculto, si nos la dan antes del pitch]**
 
 ## 4. Generalización: ¿solo funciona con la clave? [diseño técnico · detección]
 - La nota se calcula sobre **otro corpus**, sin tocar el código. Por eso no hay listas a mano ni reglas atadas a un documento.
 - Señal que medimos: los hallazgos por documento **fuera de la clave** frente a los de dentro. En 0941670: **6,12 por documento en
-  los 49 sin clave frente a 9,28 en los que tienen clave**, con la misma proporción que antes de añadir los cruces. Las reglas nuevas
-  disparan también donde no hay clave que mirar.
+  los 49 sin clave frente a 9,28 en los que tienen clave**; en 8f50f76, **6,31 frente a 10,93**. Las reglas nuevas disparan
+  también donde no hay clave que mirar: los cruces 2 dieron 6 aciertos en la clave y 18 filas del mismo tipo en 12 documentos
+  hermanos sin clave.
 - La extracción se mide también sin la clave: todo lo que en un PDF tiene forma de ubicación debe salir como requisito
   (`docs/decisiones.md`, 26/11).
 - El OCR se ha probado con escaneados sintéticos, corregido solo con reglas genéricas (`docs/decisiones.md`, 26/11).
 
 ## 5. Demo del panel [visualización y usabilidad · justificaciones]
-Guion (`streamlit run app.py` con la salida de 0941670):
+Guion (`streamlit run app.py` con la salida de 8f50f76):
 1. Resumen: hallazgos por veredicto, cláusulas sin cubrir y revisados.
 2. Filtrar por familia (p. ej. 07_interfaces), documento, tipo y canal.
 3. Abrir un hallazgo: texto resaltado en el documento, citas verificadas de Part-IS o STD-SEC-001 y los pasos de los agentes.
 4. Revisar: firmar con nombre, aprobar, corregir o rechazar. Queda en `revision.json` y sobrevive a otra ejecución.
-5. Entrega: regenerar `respuestas.csv` («Todo» o «Solo lo aprobado») con formato comprobado, y exportar el informe HTML.
+5. Salud del documento: pestaña Documentos con el semáforo y el caso ámbar de abajo.
+6. Entrega: regenerar `respuestas.csv` («Todo» o «Solo lo aprobado») con formato comprobado, y exportar el informe HTML.
 
-Tres hallazgos de `main` 0941670 para enseñar en el paso 3. Los tres son aciertos de la clave de desarrollo, sin núcleo, con la
+Tres hallazgos para enseñar en el paso 3 (elegidos en 0941670 y comprobados de nuevo en 8f50f76). Los tres son aciertos de la clave de desarrollo, sin núcleo, con la
 misma ubicación, tipo y cláusula que la clave, y todas sus citas están verificadas en código:
 
 | Fuente | Documento · ubicación | Tipo · cláusula | Qué enseña | Citas |
@@ -88,6 +94,18 @@ Recambios con las mismas condiciones, por si alguno no sale en la ejecución del
 - Cruces: IVS-SEC-C2L · Tabla 3 (§4), documento completo. El informe verifica 94 de los 99 requisitos de SRS-SEC-C2L y lista los 5 que faltan.
 - Auditor: SRS-SEC-MPS · MPS-SEC-054 ↔ MPS-SEC-066, dos requisitos del mismo documento que se contradicen (conexión directa frente a DMZ obligatoria).
 
+Caso de salud para el paso 5: un escaneado **sintético** muy degradado de REG-ACC-2026, hecho con la herramienta del puesto 1
+(`python -m src.agentes.diagnostico_extraccion --escaneados-sinteticos <PDF> --ppp 100 --rotacion 3 --ruido 15 --desenfoque 1
+--jpeg 25 --sello`). Queda en `cache/escaneados_sinteticos/100ppp_rot3_ruido15_blur1_jpeg25_sello/`, no en `datos/`, y se
+audita solo, en su propia carpeta de salida:
+`python -m src.grafo cache/escaneados_sinteticos/100ppp_rot3_ruido15_blur1_jpeg25_sello/05_registros_operativos --salida salidas/demo-salud`
+(4 s con la caché de OCR; el panel se abre con esa salida).
+- Sale **ámbar**: «confianza media del OCR 56 % (< 80 %); 30 % de palabras con confianza < 50 %; 1 aviso del extractor: código
+  tomado del nombre del archivo (portada ilegible con OCR y visión)».
+- Qué enseña: ese documento da 37 filas y **ninguna** coincide con las 18 del PDF limpio, que son justo sus 18 defectos de la
+  clave. Son fechas y nombres mal leídos («2626-03-15», «MFA: 54»). El semáforo dice al revisor de qué filas no fiarse.
+- En los 75 PDF del corpus, 8f50f76 da 74 verdes y 1 ámbar (SUP-SEC-VIG, código de la portada corregido del OCR) y ningún rojo.
+
 **[hueco: quién conduce la demo; plan B con capturas si falla la red]**
 
 ## 6. Impacto económico
@@ -97,9 +115,9 @@ hallazgo. El coste por ejecución lo mide el puesto 4 (`evaluacion/coste.py`, is
 ## 7. Límites y lo siguiente [documentación · honestidad]
 Del README:
 - La precisión medida solo vale para los documentos de la clave (14 sin el núcleo).
-- El auditor no es determinista: sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 a 17 min.
-- Quedan 24 defectos sin detectar sin núcleo, todos con su requisito extraído: 20 de tablas o cruces donde una regla no dispara,
-  3 del auditor y 1 de visión.
+- El auditor no es determinista: sus falsos positivos van de 0 a 2 entre ejecuciones.
+- Quedan 18 defectos sin detectar sin núcleo en 8f50f76 (eran 24 en 0941670; los cruces 2 recuperaron 6).
+- Un escaneado muy degradado da filas falsas: el semáforo lo marca, pero no las quita del CSV.
 - El CSV es progresivo por etapa, no por documento.
 
 Lo siguiente: **[hueco: lo que salga de la reunión de las 13:30]**
