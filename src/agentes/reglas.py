@@ -1573,16 +1573,11 @@ _RESPONSABLE_PALABRAS = {"responsable"}
 _VERIFICADO_PALABRAS = {"verificado"}
 _CERRADA_RAICES = ("cerrad",)
 _VENCIDO_RAICES = ("vencid",)
-# Plazos máximos de corrección por tipo de no conformidad, declarados en prosa por el propio
-# documento (p. ej. "Los plazos máximos de corrección son de 30 días para una no conformidad
-# mayor y de 90 días para una menor, contados desde la fecha del informe"), nunca fijos en el
-# código: si el documento cambia los días o el texto exacto, esta regla los sigue.
-RE_PLAZO_CORRECCION_TIPO = re.compile(
-    r"(\d+)\s*d[ií]as?\s+para\s+(?:una?\s+)?(?:no\s+conformidad\s+)?(mayor|menor)", re.IGNORECASE,
-)
 # "Fecha del informe" (distinta de "fecha de corte de seguimiento": son dos fechas del mismo
 # documento con significados distintos — el plazo de corrección de un hallazgo cuenta desde la
-# primera, el "¿sigue vencido hoy?" desde la segunda).
+# primera, el "¿sigue vencido hoy?" desde la segunda). Es un HECHO del propio documento (como
+# `Documento.fecha` en el resto del archivo), no una política: el plazo MÁXIMO permitido, en
+# cambio, viene de un `Parametro` de STD-SEC-001 (`_plazo_correccion_std`), nunca de aquí.
 RE_FECHA_INFORME = re.compile(r"informe\D{0,15}?(\d{4}-\d{1,2}-\d{1,2})", re.IGNORECASE)
 
 
@@ -1608,15 +1603,30 @@ def _fila_cerrada(cierre: tuple[str, str] | None, estado: tuple[str, str] | None
     return None
 
 
+def _plazo_correccion_std(categoria: str, parametros: list[Parametro] | None) -> Parametro | None:
+    """El `Parametro` de STD-SEC-001 para el plazo de corrección de una categoría ("mayor"/
+
+    "menor"), por concepto (clave que contiene "correctiv" y la propia categoría) — nunca un
+    número fijo en el código ni leído de la prosa del documento auditado: si STD-SEC-001 cambia el
+    plazo entre corpus, esta función lo sigue. Real: `plazo_de_acciones_correctivas_mayor` (30
+    días) / `_menor` (90 días), STD-SEC-001 v3.0 §9.
+    """
+    return next(
+        (p for p in (parametros or []) if "correctiv" in p.clave.lower() and categoria in p.clave.lower()), None,
+    )
+
+
 def seguimiento_accion_incoherente(
-    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+    requisitos: list[Requisito],
+    documentos: list[Documento] | None = None,
+    parametros: list[Parametro] | None = None,
 ) -> list[Hallazgo]:
     """Tabla de seguimiento de hallazgos o acciones (auditorías, no conformidades, planes de
 
     acción…), reconocida por vocabulario de cabecera — nunca por nombre de documento: "Cierre" o
     "Estado" (si está cerrada o sigue abierta), "Evidencia", "Responsable", "Verificado por" y
-    "Fecha límite". Cuatro defectos, todos categóricos o con fechas del propio documento (sin
-    ningún `Parametro` de STD-SEC-001); la cláusula es fija (IS.I.OR.260, gestión de auditorías
+    "Fecha límite". Cuatro defectos; los tres primeros son categóricos o con fechas del propio
+    documento (sin ningún `Parametro`); la cláusula es fija (IS.I.OR.260, gestión de auditorías
     internas): el defecto está en el PROCESO de seguimiento, no en el control que audita cada fila
     (confirmado con la clave de desarrollo — AUD-2026-01 cita una cláusula distinta por fila en su
     propia columna "Cláusula", pero sus 6 defectos de seguimiento usan todos IS.I.OR.260):
@@ -1629,23 +1639,18 @@ def seguimiento_accion_incoherente(
       de seguimiento de auditorías anteriores que solo trae el estado);
     - una fila con "Tipo" ("mayor"/"menor") y "Fecha límite" cuyo plazo asignado, contado desde la
       fecha del propio informe (no la de corte de seguimiento: son fechas distintas), supera el
-      máximo que el propio documento declara en prosa para esa categoría (p. ej. "Los plazos
-      máximos de corrección son de 30 días para una no conformidad mayor y de 90 días para una
-      menor, contados desde la fecha del informe") — leído por código de la prosa, no fijo.
+      máximo del `Parametro` de STD-SEC-001 para esa categoría (`_plazo_correccion_std`) — nunca
+      leído de la prosa del documento auditado ni fijo en el código, solo del estándar corporativo.
+      La "fecha del informe" en sí (desde cuándo cuenta el plazo) sí es del propio documento: es un
+      HECHO de cada informe, no una política — como `Documento.fecha` en el resto del archivo.
     """
     docs = {d.codigo: d for d in (documentos or [])}
-    prosa_por_doc: dict[str, str] = {}
+    fecha_informe_por_doc: dict[str, date] = {}
     for r in requisitos:
-        if r.canal == "prosa":
-            prosa_por_doc[r.documento] = prosa_por_doc.get(r.documento, "") + " " + r.texto
-    plazos_correccion_por_doc = {
-        doc: plazos for doc, texto in prosa_por_doc.items()
-        if (plazos := {tipo.lower(): int(dias) for dias, tipo in RE_PLAZO_CORRECCION_TIPO.findall(texto)})
-    }
-    fecha_informe_por_doc = {
-        doc: f for doc, texto in prosa_por_doc.items()
-        if (m := RE_FECHA_INFORME.search(texto)) and (f := _fecha(m.group(1)))
-    }
+        if r.canal != "prosa":
+            continue
+        if (m := RE_FECHA_INFORME.search(r.texto)) and (f := _fecha(m.group(1))):
+            fecha_informe_por_doc[r.documento] = f
 
     out: list[Hallazgo] = []
     for r in requisitos:
@@ -1703,21 +1708,25 @@ def seguimiento_accion_incoherente(
 
         tipo = _col_por_palabras(r, _TIPO_PALABRAS)
         limite = _col_por_palabras(r, _LIMITE_PALABRAS)
-        plazos = plazos_correccion_por_doc.get(r.documento)
         fecha_informe = fecha_informe_por_doc.get(r.documento)
-        if tipo and tipo[1] and limite and limite[1] and plazos and fecha_informe:
+        if tipo and tipo[1] and limite and limite[1] and fecha_informe and parametros:
             valor_tipo = _sin_acentos(tipo[1].strip().lower())
             categoria = next((c for c in ("mayor", "menor") if c in valor_tipo), None)
-            maximo = plazos.get(categoria) if categoria else None
+            parametro = _plazo_correccion_std(categoria, parametros) if categoria else None
             fecha_limite_fila = _fecha(limite[1])
-            if maximo is not None and fecha_limite_fila is not None:
+            if parametro is not None and fecha_limite_fila is not None:
                 dias_asignados = (fecha_limite_fila - fecha_informe).days
-                if dias_asignados > maximo:
+                try:
+                    cumple = comparar_parametro(dias_asignados, "dias", parametro)
+                except ValueError:
+                    cumple = True  # unidad no comparable: no se adivina
+                if not cumple:
                     out.append(_hallazgo(
-                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, "IS.I.OR.260",
+                        len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or "IS.I.OR.260",
                         f"{tipo[0]}: {tipo[1]} con {limite[0]}: {limite[1]}, {dias_asignados} días desde "
                         f"la fecha del informe ({fecha_informe.isoformat()}); supera el máximo de "
-                        f"{maximo} días para una no conformidad {categoria} que declara el propio documento.",
+                        f"{parametro.valor} {parametro.unidad} de {parametro.fuente} para una no "
+                        f"conformidad {categoria}.",
                         f"{tipo[0]}: {tipo[1]} · {limite[0]}: {limite[1]}", "seguimiento_plazo_correccion",
                     ))
     return out
@@ -2501,7 +2510,7 @@ REGLAS_ACTIVAS = [
     ("cruce_version_lista_doc", lambda req, par, doc, cla: cruce_version_lista_doc(req, doc)),
     ("plazo_evento_recurrente_por_sistema", lambda req, par, doc, cla: plazo_evento_recurrente_por_sistema(req, par, doc)),
     ("limite_vencido_con_estado_activo", lambda req, par, doc, cla: limite_vencido_con_estado_activo(req, doc)),
-    ("seguimiento_accion_incoherente", lambda req, par, doc, cla: seguimiento_accion_incoherente(req, doc)),
+    ("seguimiento_accion_incoherente", lambda req, par, doc, cla: seguimiento_accion_incoherente(req, doc, par)),
     ("cuenta_privilegiada_insegura", lambda req, par, doc, cla: cuenta_privilegiada_insegura(req)),
     ("revision_accesos_incoherente", lambda req, par, doc, cla: revision_accesos_incoherente(req)),
     ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc, cla: vulnerabilidad_cerrada_sin_verificar(req)),

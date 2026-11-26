@@ -2075,18 +2075,24 @@ def test_seguimiento_accion_incoherente_cita_texto_real():
         assert h.citas[0].texto_literal in r.texto
 
 
-# H-01-07 (issue-36, caso real): el plazo de corrección asignado supera el máximo que el propio
-# documento declara en prosa para esa categoría (NC mayor: 30 días desde la fecha del informe, NO
-# la de corte de seguimiento), sin que importe si la fila sigue abierta o ya se cerró.
+# H-01-07 (issue-36, caso real): el plazo de corrección asignado supera el máximo que exige
+# STD-SEC-001 para esa categoría (NC mayor: 30 días desde la fecha del informe, NO la de corte de
+# seguimiento), sin que importe si la fila sigue abierta o ya se cerró. El máximo sale de un
+# Parametro real de STD-SEC-001 (v3.0 §9), nunca de la prosa de AUD-2026-01 ni fijo en el código.
+PARAM_PLAZO_CORRECTIVAS_MAYOR = Parametro(
+    clave="plazo_de_acciones_correctivas_mayor", valor=30, unidad="dias",
+    texto="Plazo de acciones correctivas: Mayor: 30 días; menor: 90 días",
+    fuente="STD-SEC-001 v3.0 §9", clausula="IS.I.OR.260", comparacion="max",
+)
+PARAM_PLAZO_CORRECTIVAS_MENOR = Parametro(
+    clave="plazo_de_acciones_correctivas_menor", valor=90, unidad="dias",
+    texto="Plazo de acciones correctivas: Mayor: 30 días; menor: 90 días",
+    fuente="STD-SEC-001 v3.0 §9", clausula="IS.I.OR.260", comparacion="max",
+)
+PARAMS_PLAZO_CORRECTIVAS = [PARAM_PLAZO_CORRECTIVAS_MAYOR, PARAM_PLAZO_CORRECTIVAS_MENOR]
 PROSA_SEG_FECHA_INFORME = Requisito(
     id="§1", canal="prosa", documento="AUD-2026-DEMO",
     texto="Fecha del informe: 2026-01-26. Fecha de corte de seguimiento de acciones: 2026-05-26.",
-)
-PROSA_SEG_PLAZOS_CORRECCION = Requisito(
-    id="§4", canal="prosa", documento="AUD-2026-DEMO",
-    texto="Los plazos máximos de corrección son de 30 días para una no conformidad mayor y de 90 "
-          "días para una menor, contados desde la fecha del informe. Un hallazgo se cierra con "
-          "evidencia verificada por una persona distinta del responsable de la acción.",
 )
 FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO = Requisito(
     id="H-01-07", texto="ID: H-01-07 · Cláusula: IS.I.OR.255 · Tipo: NC mayor · Fecha límite: "
@@ -2102,14 +2108,19 @@ FILA_SEG_NC_MENOR_PLAZO_DENTRO = Requisito(
 )
 
 
+def test_plazo_correccion_std_lee_el_parametro_por_categoria():
+    assert reglas._plazo_correccion_std("mayor", PARAMS_PLAZO_CORRECTIVAS) is PARAM_PLAZO_CORRECTIVAS_MAYOR
+    assert reglas._plazo_correccion_std("menor", PARAMS_PLAZO_CORRECTIVAS) is PARAM_PLAZO_CORRECTIVAS_MENOR
+
+
 def test_seguimiento_plazo_correccion_excesivo_es_defecto():
     """H-01-07: Fecha límite 2026-09-14 son 231 días desde la fecha del informe (2026-01-26); el
 
-    máximo declarado para "NC mayor" es 30 días — con independencia de que siga abierta (no la
-    atrapa el chequeo de "vencida a fecha de corte": su límite es posterior a la fecha de corte).
+    máximo de STD-SEC-001 para "NC mayor" es 30 días — con independencia de que siga abierta (no
+    la atrapa el chequeo de "vencida a fecha de corte": su límite es posterior a la de corte).
     """
-    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
-    hs = reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO])
+    filas = [PROSA_SEG_FECHA_INFORME, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
+    hs = reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO], PARAMS_PLAZO_CORRECTIVAS)
     assert len(hs) == 1
     assert hs[0].tipo == "No cumple"
     assert hs[0].clausula == "IS.I.OR.260"
@@ -2117,21 +2128,22 @@ def test_seguimiento_plazo_correccion_excesivo_es_defecto():
 
 
 def test_seguimiento_plazo_correccion_dentro_del_maximo_no_es_defecto():
-    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MENOR_PLAZO_DENTRO]
+    filas = [PROSA_SEG_FECHA_INFORME, FILA_SEG_NC_MENOR_PLAZO_DENTRO]
+    assert reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO], PARAMS_PLAZO_CORRECTIVAS) == []
+
+
+def test_seguimiento_plazo_correccion_sin_parametros_no_hace_nada():
+    """Sin los `Parametro` de STD-SEC-001 no hay con qué comparar: no se adivina (y no se lee de
+
+    la prosa del documento auditado, que es lo que se corrigió en esta sesión).
+    """
+    filas = [PROSA_SEG_FECHA_INFORME, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
     assert reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]) == []
 
 
-def test_seguimiento_plazo_correccion_sin_prosa_del_documento_no_hace_nada():
-    """Sin el §4 (plazos por tipo) ni el §1 (fecha del informe) en el lote, no hay con qué
-
-    comparar: no se adivina.
-    """
-    assert reglas.seguimiento_accion_incoherente([FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO], [DOC_AUD_DEMO]) == []
-
-
 def test_seguimiento_plazo_correccion_cita_texto_real():
-    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
-    for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]):
+    filas = [PROSA_SEG_FECHA_INFORME, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
+    for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO], PARAMS_PLAZO_CORRECTIVAS):
         assert h.citas[0].texto_literal in FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO.texto
 
 
