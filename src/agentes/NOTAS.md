@@ -224,6 +224,7 @@ cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de
 
 ## Salud de la extracción (issue-12, puesto 1)
 `salud.evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]` da `{archivo, codigo, estado, motivos}` por PDF, en orden. No relee los PDF: usa los argumentos del grafo y, si falta alguno, `extractor.extraccion_en_cache()` (memoria o disco; nunca extrae) y `cache/ocr`. Nunca lanza. Tarda 0,13 s en los 75 PDF dentro del proceso y 0,56 s en un proceso nuevo con la caché. Para ver la tabla: `python -m src.agentes.salud datos/corpus`. Umbrales en `docs/decisiones.md`.
+- **Confianza por página (issue-15):** `confianzas_pagina(resultado_DI)` da (página 1-based, media de la confianza de sus palabras) leyendo `cache/ocr` (solo escaneados; páginas sin palabras, p. ej. transcritas con visión, no cuentan). Una página por debajo de `UMBRAL_CONF_PAGINA` (= `CONFIANZA_OCR_AMBAR`, 0,80) añade el motivo «página N: confianza 0,xx» (truncado, coma decimal) y pasa el documento a ámbar; un rojo sigue rojo. Cache ausente, JSON roto o sin palabras: se ignora. Solo informa.
 
 ## Probado y descartado: contradicciones con embeddings (puesto 2)
 Rama `issue-contradicciones-embeddings` (0a76874, sin MR). En documentos con al menos `MIN_REQ_CONTRADICCIONES_EMB`
