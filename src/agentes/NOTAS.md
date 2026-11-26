@@ -134,6 +134,8 @@
   y TLM-SEC-057 (registro de cambios declarado 240 → 255).
   Umbral propio de 0,8 para Trazabilidad (`UMBRAL_TRAZABILIDAD`): en los 56 documentos sin clave, 13 → 11 filas (los
   dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
+  Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
+  R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
