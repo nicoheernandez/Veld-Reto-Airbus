@@ -1,14 +1,16 @@
 """Semáforo de salud de la extracción · puesto 1 (issue-12).
 
-Por cada PDF, ¿se ha podido leer bien? Solo informa: no cambia qué se audita ni el CSV. Sin LLM ni Azure y sin releer
-los PDF: usa lo que ya da el extractor (documentos, requisitos, avisos, su caché de extracción y la del OCR).
+Por cada PDF, ¿se ha podido leer bien? Solo informa: no cambia qué se audita ni el CSV. Sin LLM ni Azure: usa lo que
+ya da el extractor (documentos, requisitos, avisos, su caché de extracción y la del OCR). La única relectura es la del
+detector de inyección (`INYECCION_LEER_PDF`, ~0,2 s por PDF: color y posición del texto, que la caché no guarda).
 
 Salida por documento, en el orden de `rutas_pdf`: {"archivo", "codigo", "estado": verde|ambar|rojo, "motivos": [...],
 "confianza_ocr"}. `confianza_ocr`: media de las palabras de Document Intelligence (0–1, 3 decimales); None si el PDF
 no es escaneado o no hay OCR en caché.
 - rojo: hoy no se puede auditar (no se puede leer, sin código, sin requisitos).
 - ámbar: se audita, pero la lectura está degradada (páginas sin texto, OCR poco fiable en el documento o en alguna
-  página —«página N: confianza 0,xx»—, caracteres basura, pocos requisitos, avisos del extractor). Confianza y basura solo se miden en los escaneados (texto del OCR).
+  página —«página N: confianza 0,xx»—, caracteres basura, pocos requisitos, avisos del extractor, «posible inyección
+  para la IA» del detector de `src/seguridad/`). Confianza y basura solo se miden en los escaneados (texto del OCR).
 - verde: nada de lo anterior; `motivos` vacío.
 Los umbrales son genéricos (ver `docs/decisiones.md`); ninguno está ajustado a un documento.
 
@@ -210,7 +212,8 @@ def asignar_avisos(avisos: list[str] | None, pdfs: list[Path],
 
 
 def evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]:
-    """Un semáforo por PDF de `rutas` (carpetas incluidas), en el orden de `rutas_pdf`. Nunca relee los PDF ni lanza.
+    """Un semáforo por PDF de `rutas` (carpetas incluidas), en el orden de `rutas_pdf`. Nunca lanza; solo relee los PDF
+    para el detector de inyección (`INYECCION_LEER_PDF`).
 
     - documentos: `Documento` del extractor (código definitivo). Si se da y un PDF no tiene el suyo, ese PDF no se
       audita (rojo). None: el código sale de la caché de extracción.
@@ -268,12 +271,40 @@ def evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]:
             else:
                 n = len(e.requisitos) if e is not None else None
             escaneado = bool(getattr(d, "escaneado", False) or (e is not None and e.documento.escaneado))
+            ocr = _ocr_de_cache(p) if escaneado else None
             out.append(estado_documento(p.name, codigo, n, e.caracteres_pagina if e is not None else None, avs,
-                                        escaneado, _ocr_de_cache(p) if escaneado else None, legible))
+                                        escaneado, ocr, legible))
         except Exception as err:  # noqa: BLE001
             out.append({"archivo": p.name, "codigo": codigo, "estado": AMBAR,
                         "motivos": [f"salud no calculable ({type(err).__name__})"]})
+            continue
+        suyos_req = None
+        if e is None and codigo and codigo not in repetidos:  # sin caché: los requisitos del grafo de ese código
+            suyos_req = [getattr(r, "texto", "") for r in requisitos or [] if getattr(r, "documento", None) == codigo]
+        _inyeccion(out[-1], p, e, ocr, suyos_req)
     return out
+
+
+INYECCION_LEER_PDF = True  # False: solo el texto ya extraído (gratis, pero sin ver el texto oculto). Ver issue-402
+
+
+def _inyeccion(resultado: dict, p: Path, e, ocr: dict | None, textos_grafo: list[str] | None = None) -> None:
+    """Detector de inyección para la IA (`src/seguridad/inyeccion.py`, puesto 4, issue-402): sus avisos se añaden a
+    `motivos` y un verde pasa a ámbar (nunca cambia un rojo). Busca órdenes a la IA y Unicode oculto en el texto ya
+    extraído (requisitos de la caché o, si no hay, los del grafo de ese código; y OCR) y, con INYECCION_LEER_PDF, texto oculto en el PDF (color, tamaño, posición). Solo
+    informa, como el resto del semáforo: no cambia el CSV. Un fallo del detector nunca tumba la salud."""
+    try:
+        from src.seguridad.inyeccion import motivos_salud
+
+        textos = [r.texto for r in e.requisitos] if e is not None else list(textos_grafo or [])
+        if m := medidas_ocr(ocr):
+            textos.append(m["texto"])
+        if motivos := motivos_salud(p, textos, leer_pdf=INYECCION_LEER_PDF):
+            resultado["motivos"] = list(resultado.get("motivos") or []) + motivos
+            if resultado.get("estado") == VERDE:
+                resultado["estado"] = AMBAR
+    except Exception as err:  # noqa: BLE001
+        _log.warning("salud: detector de inyección no disponible (%s)", type(err).__name__)
 
 
 def resumen(resultados: list[dict]) -> dict[str, int]:

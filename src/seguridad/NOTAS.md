@@ -14,6 +14,15 @@ Respuesta a «Veld · Riesgos de seguridad para revisar» (Paco, 26/11). Tres pi
 - Pendiente: `/api/entrega` (Paco, en web-datos, con `sanear_fila`) y el detector en el semáforo (MR aparte con
   Hugo, después de la integración de las 22:00).
 
+**Detector en el semáforo (issue-402, MR aparte con el OK de Hugo):** `salud.evaluar` llama a `_inyeccion()` tras
+cada documento: los avisos van a `motivos` («posible inyección para la IA: …») y un verde pasa a ámbar (un rojo sigue
+rojo), dentro de un try. Busca órdenes a la IA y Unicode oculto en el texto ya extraído (requisitos de la caché o del
+grafo, y el OCR de los escaneados, que es lo único que ve el texto dentro de la imagen) y, con
+`INYECCION_LEER_PDF = True`, el texto oculto en el PDF (color, tamaño, posición, que la caché no guarda). Medido con el
+grafo solo de reglas (`--sin-auditor --sin-figuras`, sin Azure) sobre los 75 PDF, sin y con detector: CSV y entrega
+idénticos byte a byte, semáforo idéntico (74 verdes, 1 ámbar previo), 0 avisos de inyección; salud 0,4 s → 13,6 s.
+Con `INYECCION_LEER_PDF = False`, coste ~0 pero sin texto oculto.
+
 ## Estado (26/11, medido)
 
 | Pieza | Riesgo | Medida |
