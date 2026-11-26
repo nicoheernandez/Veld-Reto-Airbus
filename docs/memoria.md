@@ -165,7 +165,13 @@ cruces tabla ↔ requisito; el auditor solo juzga prosa.
 **Coste y tiempo.** Los 75 PDF en frío tardan 404 s (extractor 66 s, auditor 250 s, figuras 70 s, reglas 4 s),
 muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
 por llamada. Cuota del despliegue: 4 875 peticiones y 4,9 M tokens por minuto, lejos de ser el límite.
-[PENDIENTE: tokens por documento y coste estimado.]
+Medido con `evaluacion/coste.py` en una ejecución en frío de los 75 PDF (main `9cf3548`): 365 llamadas a Azure
+OpenAI, 2,80 M tokens de entrada (el 94 % los cachea Azure: la normativa y el estándar van como prefijo fijo del
+prompt del auditor), 94 000 de salida y 50 páginas de OCR. Por documento, unos 37 000 tokens de entrada y 1 300 de
+salida. Con los precios que hemos encontrado (no hay tarifa oficial visible para el modelo: 2 $/M de entrada y 10 $/M
+de salida según un comparador; la entrada cacheada se cobra aparte y más barata), sale entre **1,8 y 2,6 $ por
+ejecución**, con una cota alta de 6,5 $ si la entrada cacheada se cobrara entera: **de 3 a 10 céntimos por
+documento**. Ese día, en frío, la ejecución tardó 17 min, 14 de ellos del auditor.
 
 ## 8. Trazabilidad y explicabilidad
 
