@@ -1930,6 +1930,7 @@ def test_seguimiento_cerrada_sin_evidencia_es_defecto():
     hs = reglas.seguimiento_accion_incoherente([FILA_SEG_EVIDENCIA_VACIA], [DOC_AUD_DEMO])
     assert len(hs) == 1
     assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.260"
     assert "evidencia" in hs[0].traza[0] or "evidencia" in hs[0].justificacion.lower()
 
 
@@ -1937,6 +1938,7 @@ def test_seguimiento_verificado_igual_responsable_es_defecto():
     hs = reglas.seguimiento_accion_incoherente([FILA_SEG_VERIFICADO_IGUAL_RESPONSABLE], [DOC_AUD_DEMO])
     assert len(hs) == 1
     assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.260"
     assert "N. Beltrán" in hs[0].justificacion
 
 
@@ -1988,6 +1990,66 @@ def test_seguimiento_accion_incoherente_cita_texto_real():
     for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# H-01-07 (issue-36, caso real): el plazo de corrección asignado supera el máximo que el propio
+# documento declara en prosa para esa categoría (NC mayor: 30 días desde la fecha del informe, NO
+# la de corte de seguimiento), sin que importe si la fila sigue abierta o ya se cerró.
+PROSA_SEG_FECHA_INFORME = Requisito(
+    id="§1", canal="prosa", documento="AUD-2026-DEMO",
+    texto="Fecha del informe: 2026-01-26. Fecha de corte de seguimiento de acciones: 2026-05-26.",
+)
+PROSA_SEG_PLAZOS_CORRECCION = Requisito(
+    id="§4", canal="prosa", documento="AUD-2026-DEMO",
+    texto="Los plazos máximos de corrección son de 30 días para una no conformidad mayor y de 90 "
+          "días para una menor, contados desde la fecha del informe. Un hallazgo se cierra con "
+          "evidencia verificada por una persona distinta del responsable de la acción.",
+)
+FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO = Requisito(
+    id="H-01-07", texto="ID: H-01-07 · Cláusula: IS.I.OR.255 · Tipo: NC mayor · Fecha límite: "
+                        "2026-09-14 · Cierre: Abierto",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-07", tabla="Tabla 3",
+    columnas={"Cláusula": "IS.I.OR.255", "Tipo": "NC mayor", "Fecha límite": "2026-09-14", "Cierre": "Abierto"},
+)
+FILA_SEG_NC_MENOR_PLAZO_DENTRO = Requisito(
+    id="H-01-04", texto="ID: H-01-04 · Cláusula: IS.I.OR.245 · Tipo: NC menor · Fecha límite: "
+                        "2026-04-26 · Cierre: 2026-03-06",
+    canal="tabla", documento="AUD-2026-DEMO", ubicacion="Tabla 3 (§4), H-01-04", tabla="Tabla 3",
+    columnas={"Cláusula": "IS.I.OR.245", "Tipo": "NC menor", "Fecha límite": "2026-04-26", "Cierre": "2026-03-06"},
+)
+
+
+def test_seguimiento_plazo_correccion_excesivo_es_defecto():
+    """H-01-07: Fecha límite 2026-09-14 son 231 días desde la fecha del informe (2026-01-26); el
+
+    máximo declarado para "NC mayor" es 30 días — con independencia de que siga abierta (no la
+    atrapa el chequeo de "vencida a fecha de corte": su límite es posterior a la fecha de corte).
+    """
+    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
+    hs = reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO])
+    assert len(hs) == 1
+    assert hs[0].tipo == "No cumple"
+    assert hs[0].clausula == "IS.I.OR.260"
+    assert "231" in hs[0].justificacion and "30" in hs[0].justificacion
+
+
+def test_seguimiento_plazo_correccion_dentro_del_maximo_no_es_defecto():
+    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MENOR_PLAZO_DENTRO]
+    assert reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_plazo_correccion_sin_prosa_del_documento_no_hace_nada():
+    """Sin el §4 (plazos por tipo) ni el §1 (fecha del informe) en el lote, no hay con qué
+
+    comparar: no se adivina.
+    """
+    assert reglas.seguimiento_accion_incoherente([FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO], [DOC_AUD_DEMO]) == []
+
+
+def test_seguimiento_plazo_correccion_cita_texto_real():
+    filas = [PROSA_SEG_FECHA_INFORME, PROSA_SEG_PLAZOS_CORRECCION, FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO]
+    for h in reglas.seguimiento_accion_incoherente(filas, [DOC_AUD_DEMO]):
+        assert h.citas[0].texto_literal in FILA_SEG_NC_MAYOR_PLAZO_EXCESIVO.texto
 
 
 # EVR-C2L/EVR-IAM (issue-35): periodicidad de la evaluación de riesgos frente a STD-SEC-001.

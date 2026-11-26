@@ -1485,6 +1485,17 @@ _RESPONSABLE_PALABRAS = {"responsable"}
 _VERIFICADO_PALABRAS = {"verificado"}
 _CERRADA_RAICES = ("cerrad",)
 _VENCIDO_RAICES = ("vencid",)
+# Plazos máximos de corrección por tipo de no conformidad, declarados en prosa por el propio
+# documento (p. ej. "Los plazos máximos de corrección son de 30 días para una no conformidad
+# mayor y de 90 días para una menor, contados desde la fecha del informe"), nunca fijos en el
+# código: si el documento cambia los días o el texto exacto, esta regla los sigue.
+RE_PLAZO_CORRECCION_TIPO = re.compile(
+    r"(\d+)\s*d[ií]as?\s+para\s+(?:una?\s+)?(?:no\s+conformidad\s+)?(mayor|menor)", re.IGNORECASE,
+)
+# "Fecha del informe" (distinta de "fecha de corte de seguimiento": son dos fechas del mismo
+# documento con significados distintos — el plazo de corrección de un hallazgo cuenta desde la
+# primera, el "¿sigue vencido hoy?" desde la segunda).
+RE_FECHA_INFORME = re.compile(r"informe\D{0,15}?(\d{4}-\d{1,2}-\d{1,2})", re.IGNORECASE)
 
 
 def _fila_cerrada(cierre: tuple[str, str] | None, estado: tuple[str, str] | None) -> bool | None:
