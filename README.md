@@ -15,7 +15,8 @@ flowchart LR
     PDF[("PDF")] --> EX["Extractor<br/>prosa, tablas, figuras"]
     NORMA[("Part-IS")] --> TR
     EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM + búsqueda"]
-    AU --> RE["Reglas<br/>código"]
+    AU --> FI["Figuras<br/>visión"]
+    FI --> RE["Reglas<br/>código"]
     RE --> TR["Trazabilidad<br/>verifica las citas"]
     TR --> CR["Crítico<br/>filtro de precisión"]
     CR -.->|"dudosos, 2 vueltas como máximo"| AU
@@ -65,13 +66,15 @@ datos/normativa.json   python -m src.normativa.cargar <xml de las Easy Access Ru
 
 `datos/normativa.json` es obligatoria fuera de la demo: sin ella no se puede verificar ninguna cita y el grafo no arranca. Los textos de `fixtures/` son de ejemplo; no son la norma real.
 
+Las claves salen siempre de `.env`, aunque la terminal tenga otras `AZURE_*` de antes (`load_dotenv(override=True)`). Al empezar, la CLI escribe qué servicios tienen configuración (chat, visión y OCR) y si conectan, sin ningún valor: `Servicios de Azure: chat configurado · … / chat: conecta (6.8 s)`. Si alguno falla, lo dice y sigue.
+
 ## Cómo se ejecuta
 
 ```bash
 python -m src.grafo datos/corpus                 # una carpeta = todos sus PDF
 python -m src.grafo doc1.pdf doc2.pdf --salida salidas/prueba
 python -m src.grafo datos/corpus --revisar       # se para a preguntar por cada hallazgo
-python -m src.grafo datos/corpus --sin-auditor   # solo reglas, para comparar con «reglas + auditor»
+python -m src.grafo datos/corpus --sin-auditor --sin-figuras   # solo reglas; cada opción se salta su etapa, para medir
 python -m evaluacion.evaluar --sin-nucleo        # P, R, F1 y fallos con el puntuador oficial
 ```
 
@@ -101,7 +104,8 @@ Qué sale en el CSV: solo los «No cumple» que no estén rechazados. Un «Requi
 - **Los requisitos se identifican por (documento, ID).** Con 75 documentos, «§3» o «Tabla 1» se repiten.
 - **Lo que no se ha podido leer se dice.** Un documento sin requisitos sale «sin auditar» en el panel y en el informe; callarlo parecería que cumple.
 - **Un PDF ajeno no se audita:** lo que llega sin código de documento se descarta con un aviso.
-- **Un PDF dañado no para la auditoría:** se salta con un aviso y sale «sin auditar».
+- **Un PDF dañado no para la auditoría:** se salta con un aviso y sale «sin auditar». Si no se puede leer ninguno, es un error grave (código 1), nunca un CSV vacío que parezca bueno.
+- **La visión solo suma:** una figura descrita sustituye a la del extractor; el resto de requisitos y hallazgos no se toca.
 
 El resto, con su motivo, en `docs/decisiones.md`.
 

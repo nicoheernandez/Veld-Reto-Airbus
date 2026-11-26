@@ -1,0 +1,18 @@
+[
+  {
+    "documento": "SRS-SEC-DEMO",
+    "pagina": 4,
+    "pie": "Figura 1. Arquitectura de red del sistema demo",
+    "apartado": "§2.3",
+    "ubicacion": "Figura 1 (§2.3)",
+    "sha256": "bf82a15f18d71021c067218a8593c395dd0d33db6601094060930b02214ff140"
+  },
+  {
+    "documento": "SRS-SEC-DEMO",
+    "pagina": 7,
+    "pie": "Figura 2. Flujo de alta y aprobación de accesos",
+    "apartado": "§3.1",
+    "ubicacion": "Figura 2 (§3.1)",
+    "sha256": "f5635e076a36f4d895ab7d8974f7ea59f418cb362a1b2be4070934f41179379a"
+  }
+]
