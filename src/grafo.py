@@ -1,6 +1,7 @@
 """Grafo de agentes en LangGraph · puesto 5.
 
-Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
+Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código, y detrás las de proveedores) →
+Trazabilidad → Crítico ⇄ Auditor
 (reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
@@ -18,6 +19,8 @@ que había (ver `_cerrar`).
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import logging
 import operator
 import os
@@ -52,6 +55,7 @@ SIN_FIGURAS = "figuras desactivadas por opción"
 NO_LEGIBLE = "NO LEGIBLE"  # en un aviso del extractor: falta el estándar corporativo o la lista maestra
 RESERVA_CIERRE = 120.0  # segundos para cerrar sin LLM tras --tiempo-max; en los 75 PDF tarda unos 4
 HILO = "auditoria-"  # nombre de los hilos de una ejecución con límite de tiempo
+PROVEEDORES = "src.agentes.proveedores"  # reglas de declaraciones de proveedores (puesto 1); van en la etapa de reglas
 log = logging.getLogger("auditoria")
 
 
@@ -276,10 +280,55 @@ def paso_figuras(estado: Estado) -> dict:
             "errores": list(res.get("errores", [])), "avisos": avisos}
 
 
+def modulo_proveedores():
+    """Las reglas de declaraciones de proveedores (puesto 1), o None si esta rama aún no las tiene.
+
+    Se importa al usarlo, no al cargar el grafo: si el módulo está roto, falla esta parte de la etapa y no el grafo.
+    """
+    if importlib.util.find_spec(PROVEEDORES) is None:
+        return None
+    return importlib.import_module(PROVEEDORES)
+
+
+def con_proveedores(estado: dict, hallazgos: list[Hallazgo]) -> tuple[list[Hallazgo], list[str]]:
+    """`hallazgos` más los de proveedores (su `nodo`, o si no `aplicar`) y los errores.
+
+    No se añade un No cumple donde ya hay otro en el mismo documento y ubicación (sería un duplicado en el CSV). Red de
+    seguridad: si falla, se apunta el error y quedan los hallazgos de las reglas tal cual.
+    """
+    try:
+        modulo = modulo_proveedores()
+        nodo, aplicar = getattr(modulo, "nodo", None), getattr(modulo, "aplicar", None)
+        if callable(nodo):
+            devueltos = (nodo({**estado, "hallazgos": list(hallazgos)}) or {}).get("hallazgos", hallazgos)
+            candidatos = [h for h in devueltos if h not in hallazgos]  # su `nodo` devuelve también los que había
+        elif callable(aplicar):
+            candidatos = list(aplicar(estado.get("requisitos", []), estado.get("parametros"),
+                                      estado.get("documentos_info")))
+        else:
+            return hallazgos, []
+        ya = {(h.documento, h.ubicacion) for h in hallazgos if h.veredicto == Veredicto.NO_CUMPLE}
+        nuevos = []
+        for h in (Hallazgo.model_validate(h) for h in candidatos):
+            if h.veredicto == Veredicto.NO_CUMPLE:
+                if (h.documento, h.ubicacion) in ya:
+                    continue
+                ya.add((h.documento, h.ubicacion))
+            nuevos.append(h)
+    except Exception as e:  # noqa: BLE001 - las reglas ya están hechas: se quedan
+        log.warning("proveedores: %s: %s · siguen los hallazgos de las reglas", type(e).__name__, e)
+        log.debug("proveedores: detalle del fallo", exc_info=True)
+        return hallazgos, [f"proveedores: {type(e).__name__}: {e}"]
+    return [*hallazgos, *nuevos], []
+
+
 def paso_reglas(estado: Estado) -> dict:
+    """Reglas en código y, detrás, las de declaraciones de proveedores (ver `con_proveedores`)."""
     entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", [])}
-    res = reglas.nodo(entrada)
-    return {**res, "hallazgos": ids_unicos(res.get("hallazgos", entrada["hallazgos"])), "reglas_hechas": True}
+    res = dict(reglas.nodo(entrada))
+    hallazgos, errores = con_proveedores({**entrada, **res}, res.get("hallazgos", entrada["hallazgos"]))
+    return {**res, "hallazgos": ids_unicos(hallazgos), "reglas_hechas": True,
+            "errores": [*res.get("errores", []), *errores]}
 
 
 def paso_critico(estado: Estado) -> dict:
