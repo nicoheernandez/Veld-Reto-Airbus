@@ -8,18 +8,23 @@
    degradada sin etapa caída: un servicio de Azure sin configurar o que no conecta (lo escribe la CLI en la consola,
    que aquí se capta sin dejar de verse) o figuras que la visión no ha revisado (avisos del log).
 4. Evalúa con el puntuador oficial con y sin núcleo, igual que `evaluacion.evaluar`.
-5. Imprime la línea para `evaluacion/NOTAS.md` y, con --anotar, la añade en «Referencia en main». Si cayó
+5. El grafo se lanza con PYTHONHASHSEED fija (--semilla, 0 por defecto): el orden de los `set` cambia con la
+   semilla y, con él, qué hallazgo gana en algún empate; sin fijarla, dos medidas del mismo código pueden diferir y
+   una rama parecería mejor o peor por azar. La línea anota la semilla.
+6. Imprime la línea para `evaluacion/NOTAS.md` y, con --anotar, la añade en «Referencia en main». Si cayó
    alguna etapa no la anota (sería una referencia falsa), salvo con --aunque-falle, y entonces lo marca.
 
 Uso:
   python -m evaluacion.medir datos/corpus --version main-2130 --anotar
   python -m evaluacion.medir --solo-evaluar --version auditor-v2
-  python -m evaluacion.medir datos/corpus --args-grafo "--parte IS.I.OR"   # argumentos extra para src.grafo
+  python -m evaluacion.medir datos/corpus --args-grafo=--sin-figuras       # argumentos extra para src.grafo
+  (con «=»: si el valor empieza por «--» y va solo, argparse lo toma por otra opción de medir)
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shlex
 import subprocess
@@ -62,16 +67,17 @@ def csv_de_esta_ejecucion(inicio: float, respuestas: Path = RESPUESTAS) -> Path 
     """El CSV que ha escrito esta ejecución: `respuestas.csv` o, si estaba bloqueado, el `respuestas_HHMMSS.csv`
     más reciente. None si ninguno es posterior a `inicio`."""
     candidatos = [respuestas, *respuestas.parent.glob(f"{respuestas.stem}_*{respuestas.suffix}")]
-    nuevos = [c for c in candidatos if c.exists() and c.stat().st_mtime >= inicio]
+    nuevos = [c for c in candidatos if c.exists() and c.stat().st_mtime >= inicio - 1]  # 1 s: resolución del disco
     return max(nuevos, key=lambda c: c.stat().st_mtime) if nuevos else None
 
 
-def ejecutar_grafo(carpeta: str, extra: list[str]) -> tuple[float, Path, str]:
+def ejecutar_grafo(carpeta: str, extra: list[str], semilla: str = "0") -> tuple[float, Path, str]:
     """Lanza `python -m src.grafo <carpeta>` y devuelve los segundos, el CSV escrito y lo que escribió en la consola
     (se sigue viendo en directo). Si falla, aborta sin evaluar."""
     inicio = time.time()
+    entorno = {**os.environ, "PYTHONHASHSEED": semilla}
     proc = subprocess.Popen([sys.executable, "-m", "src.grafo", carpeta, *extra], cwd=RAIZ, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=entorno)
     consola = []
     for linea in proc.stdout:
         print(linea, end="", flush=True)
@@ -80,7 +86,7 @@ def ejecutar_grafo(carpeta: str, extra: list[str]) -> tuple[float, Path, str]:
     duracion = time.time() - inicio
     if proc.returncode != 0:
         raise SystemExit(f"El grafo terminó con error (código {proc.returncode}) tras {duracion:.0f} s: no se mide.")
-    ruta = csv_de_esta_ejecucion(inicio)
+    ruta = csv_de_esta_ejecucion(inicio, RESPUESTAS)
     if ruta is None:
         raise SystemExit(f"El grafo no ha escrito {RESPUESTAS} en esta ejecución: no se mide un CSV viejo.")
     if ruta != RESPUESTAS:
@@ -130,7 +136,8 @@ def leer_log(ruta: Path = LOG) -> dict:
 
 
 def linea_notas(version: str, commit: str, con: dict, sin: dict, segundos: float | None,
-                etapas_caidas: list[str] | None = None, degradada: list[str] | None = None) -> str:
+                etapas_caidas: list[str] | None = None, degradada: list[str] | None = None,
+                semilla: str | None = None) -> str:
     def m(r: dict) -> str:
         return (f"F1 {r['f1']:.3f} · P {r['precision']:.3f} · R {r['recall']:.3f} · "
                 f"cláusula {r['clausula_correcta']:.0%} · {r['aciertos']}/{r['defectos_clave']}")
@@ -139,6 +146,8 @@ def linea_notas(version: str, commit: str, con: dict, sin: dict, segundos: float
               f"con núcleo: {m(con)}", f"fuera de clave {f['hallazgos']} hallazgos en {f['documentos']} docs"]
     if segundos is not None:
         partes.append(f"grafo {segundos:.0f} s")
+    if semilla is not None:
+        partes.append(f"semilla {semilla}")
     if etapas_caidas:
         partes.append(f"⚠ cayeron: {', '.join(etapas_caidas)}")
     if degradada:
@@ -167,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--solo-evaluar", action="store_true", help="No ejecuta el grafo: mide el respuestas.csv que haya")
     p.add_argument("--args-grafo", default="", help="Argumentos extra para src.grafo, entre comillas")
     p.add_argument("--anotar", action="store_true", help="Añade la línea a evaluacion/NOTAS.md")
+    p.add_argument("--semilla", default="0", help="PYTHONHASHSEED del grafo (por defecto 0: medidas comparables)")
     p.add_argument("--aunque-falle", action="store_true",
                    help="Con --anotar: anota aunque haya caído o se haya degradado alguna etapa (la línea lo marca)")
     args = p.parse_args(argv)
@@ -174,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.solo_evaluar:
         segundos, respuestas, ejecucion, consola = None, RESPUESTAS, None, ""
     else:
-        segundos, respuestas, consola = ejecutar_grafo(args.carpeta, shlex.split(args.args_grafo))
+        segundos, respuestas, consola = ejecutar_grafo(args.carpeta, shlex.split(args.args_grafo), args.semilla)
         ejecucion = leer_log()
     if not respuestas.exists():
         print(f"No está {respuestas}: ejecuta antes el grafo.")
@@ -197,7 +207,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"AVISO: ejecución degradada: {d}.")
         if ejecucion["errores"]:
             print(f"{len(ejecucion['errores'])} errores más en el log, p. ej.: {ejecucion['errores'][0]}")
-    linea = linea_notas(args.version, version_git(), resultados[False], resultados[True], segundos, caidas, degradada)
+    linea = linea_notas(args.version, version_git(), resultados[False], resultados[True], segundos, caidas, degradada,
+                        None if args.solo_evaluar else args.semilla)
     print(linea)
     print("\nFallos para repartir por puesto: python -m evaluacion.evaluar --sin-nucleo")
     if args.anotar:

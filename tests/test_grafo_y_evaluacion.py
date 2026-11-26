@@ -7,20 +7,22 @@ import uuid
 import pytest
 
 from evaluacion.evaluar import KIT, evaluar, leer_salida
-from src.config import FIXTURES, SALIDAS
+from src.config import FIXTURES
 from src.grafo import construir, reanudar
 
 
-def _demo(auto=True):
+def _demo(salida, auto=True):
+    """Demo en una carpeta temporal: nunca en salidas/, que puede tener una ejecución real a medias (el hook Stop
+    lanza pytest al acabar cada respuesta de Claude Code y pisaba respuestas.csv en mitad de una medición)."""
     grafo = construir()
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 60}
-    return grafo, config, grafo.invoke({"demo": True, "auto_aprobar": auto}, config)
+    return grafo, config, grafo.invoke({"demo": True, "auto_aprobar": auto, "salida": str(salida)}, config)
 
 
-def test_grafo_demo_de_principio_a_fin():
-    _, _, final = _demo()
+def test_grafo_demo_de_principio_a_fin(tmp_path):
+    _, _, final = _demo(tmp_path)
     assert final["informe"]["resumen"]
-    assert (SALIDAS / "informe.html").exists()
+    assert (tmp_path / "informe.html").exists()
     hallazgos = {h.id: h for h in final["hallazgos"]}
     assert "H-101" in hallazgos  # crítico
     assert any(h.origen == "regla" for h in final["hallazgos"])  # reglas deterministas
@@ -29,13 +31,13 @@ def test_grafo_demo_de_principio_a_fin():
     assert hallazgos["H-003"].veredicto == "Requiere revisión"
     assert all(c.verificada for h in final["hallazgos"] for c in h.citas)
     assert all(h.revision_humana == "pendiente" for h in final["hallazgos"])
-    filas = list(csv.DictReader(open(SALIDAS / "respuestas.csv", encoding="utf-8")))
+    filas = list(csv.DictReader(open(tmp_path / "respuestas.csv", encoding="utf-8")))
     assert {f["ubicacion"] for f in filas} == {
         "DEM-SEC-002 (§6.5)", "DEM-SEC-005 (§6.3)", "DEM-SEC-006 (§6.13)", "DEM-SEC-007 (§6.4)", "Tabla 8 (§9), RSK-DEM-01"}
 
 
-def test_revision_humana_con_interrupt():
-    grafo, config, parcial = _demo(auto=False)
+def test_revision_humana_con_interrupt(tmp_path):
+    grafo, config, parcial = _demo(tmp_path, auto=False)
     assert "__interrupt__" in parcial  # el grafo espera al humano
     final = reanudar(grafo, config, {"H-002": {"estado": "rechazado", "comentario": "falso positivo"}})
     h = {x.id: x for x in final["hallazgos"]}
@@ -54,14 +56,14 @@ def test_leer_salida_de_puntuar():
 
 @pytest.mark.skipif(not (KIT / "puntuar.py").exists(), reason="puntuar.py oficial no está en datos/kit/")
 def test_demo_contra_clave_de_ejemplo_con_puntuador_oficial(tmp_path):
-    _demo()
+    _demo(tmp_path)
     clave = json.loads((FIXTURES / "clave_ejemplo.json").read_text(encoding="utf-8"))
     ruta = tmp_path / "clave.csv"
     with open(ruta, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(clave[0]))
         w.writeheader()
         w.writerows(clave)
-    r = evaluar(ruta, SALIDAS / "respuestas.csv")
+    r = evaluar(ruta, tmp_path / "respuestas.csv", hallazgos=tmp_path / "hallazgos.json")
     # 5 hallazgos: aciertan X01, X02, X03, X04 y X05; X06 (DEM-SEC-003) quedó en Requiere revisión
     assert (r["aciertos"], r["presentados"], r["defectos_clave"]) == (5, 5, 6)
     assert r["no_detectados"] and not r["falsos_positivos"]
@@ -233,3 +235,25 @@ def test_degradada_por_servicio_que_no_conecta_o_figuras_sin_revisar(tmp_path):
          "fuera_de_clave": {"hallazgos": 0, "documentos": 0}}
     assert linea_notas("v", "abc", r, r, 10, [], d).endswith("⚠ degradada: OCR sin servicio; visión sin servicio; "
                                                              "figuras: 12 de 59 figuras sin revisar")
+
+
+def test_la_linea_anota_la_semilla_y_el_grafo_la_recibe(monkeypatch, tmp_path):
+    from evaluacion import medir
+    r = {"f1": 0.5, "precision": 0.5, "recall": 0.5, "clausula_correcta": 0.8, "aciertos": 1, "defectos_clave": 2,
+         "fuera_de_clave": {"hallazgos": 0, "documentos": 0}}
+    assert "· semilla 0" in medir.linea_notas("v", "abc", r, r, 10, semilla="0")
+    visto = {}
+
+    class Proceso:  # sustituye al grafo: guarda el entorno y escribe un CSV «de esta ejecución»
+        def __init__(self, orden, env, **_):
+            visto["semilla"] = env["PYTHONHASHSEED"]
+            (tmp_path / "respuestas.csv").write_text("documento\n", encoding="utf-8")
+            self.stdout, self.returncode = iter(["Servicios de Azure: chat configurado\n"]), 0
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(medir.subprocess, "Popen", Proceso)
+    monkeypatch.setattr(medir, "RESPUESTAS", tmp_path / "respuestas.csv")
+    _, ruta, consola = medir.ejecutar_grafo("datos/corpus", [], "7")
+    assert visto["semilla"] == "7" and ruta == tmp_path / "respuestas.csv" and "Servicios" in consola
