@@ -92,6 +92,7 @@ Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El
 | En `salidas/` | Contenido |
 | --- | --- |
 | `respuestas.csv` | La entrega: `documento, ubicacion, tipo, clausula, justificacion`, y al final `confianza, pagina, evidencia`. Se reescribe válida tras cada etapa |
+| `respuestas_entrega.csv` | **El fichero que se entrega**: las 5 columnas, cada celda en una línea (espacios y saltos reducidos a un espacio), UTF-8 sin BOM, fin de línea `\n`. Se escribe junto a `respuestas.csv` |
 | `informe.html` | Informe para leer o imprimir, en un solo archivo y sin conexión |
 | `informe.json`, `documentos_info.json`, `hallazgos.json` | Lo que lee el panel |
 | `revision.json` | Decisiones del revisor. Sobrevive a otra ejecución |
@@ -120,7 +121,7 @@ El resto, con su motivo, en `docs/decisiones.md`.
 
 ## Entrega desatendida
 
-El corpus oculto se audita con un solo comando, sin intervención y sin la clave:
+El corpus oculto se audita con un solo comando, sin intervención y sin la clave. **El fichero que se entrega es `respuestas_entrega.csv`** (la CLI lo imprime al final como «FICHERO A ENTREGAR»): solo las 5 columnas, una línea por fila, UTF-8 sin BOM. Se entrega **comprimido en un zip** y **nunca se abre con Excel** (al guardar cambia separadores, codificación y fechas). `respuestas.csv` sigue siendo el que mide `evaluar`.
 
 ```bash
 PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
