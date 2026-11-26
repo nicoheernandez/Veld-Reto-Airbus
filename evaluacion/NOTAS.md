@@ -10,6 +10,8 @@ La que cuenta para la nota es la de **sin núcleo**; objetivo de la organizació
   - Recall por canal: cruzado 17/47 · tabla 15/82 · prosa 11/35 · figura 0/7. Familias a 0: 04_proveedores, 09_auditorías (sin OCR), 06_verificacion, 07_interfaces.
   - Sobreajuste: 4,55 hallazgos por documento sin clave frente a 7,12 en los de la clave; no hay señal de que las reglas solo funcionen en los documentos con clave.
 - 2026-11-26 08:59 · main-88a9ced completo en frío (ensayo) (88a9ced) · sin núcleo: F1 0.682 · P 0.948 · R 0.532 · cláusula 97% · 91/171 · con núcleo: F1 0.642 · P 0.954 · R 0.484 · cláusula 96% · 103/213 · fuera de clave 222 hallazgos en 45 docs · grafo 404 s
+- 2026-11-26 11:25 · main-0861b20 completo en frío (candidato 13h) (0861b20) · sin núcleo: F1 0.884 · P 0.986 · R 0.801 · cláusula 98% · 137/171 · con núcleo: F1 0.832 · P 0.981 · R 0.723 · cláusula 97% · 154/213 · fuera de clave 273 hallazgos en 48 docs · grafo 622 s · **sin semilla fija** (medida del puesto 5; las siguientes, con `evaluacion.medir` y semilla 0)
+  - Auditor 441 s, extractor 111 s, figuras 63 s, reglas 5,5 s. Sobreajuste: 5,69 hallazgos por documento sin clave frente a 8,72 con clave (anoche 4,55 frente a 7,12).
 
 ## Evolución de la referencia (puntuador oficial, 75 PDF)
 La que cuenta es **sin núcleo** (171 defectos). Desde el 26/11 09:30 se mide con `PYTHONHASHSEED=0` (`medir --semilla`):
@@ -23,6 +25,7 @@ antes, el orden de un `set` en la regla de recuento movía el F1 ±0,005 entre e
 | 26/11 09:30 | main `88a9ced` | Lo mismo con semilla 0 (base comparable) | 0,677 | 0,929 | 0,532 | 97 % | 91/171 | 0,638 | 10 s con caché |
 | 26/11 10:04 | main `9cf3548` | + issue-32 `4ab3e84` (registros), 22 (cobertura y no verificable), 12 (OCR), 53, 42 | 0,818 | 0,992 | 0,696 | 98 % | 119/171 | 0,764 | 205 s (auditor con caché parcial) |
 | 26/11 10:05 | `9cf3548` + issue-23 `01b9955` (rama local) | + Trazabilidad incorrecta del auditor | 0,833 | 1,000 | 0,713 | 98 % | 122/171 | 0,777 | 12 s con caché |
+| 26/11 11:25 | main `0861b20` | + proveedores (issue-7, issue-56); CSV de prueba de las 13:00 · sin semilla fija, medida del puesto 5 | 0,884 | 0,986 | 0,801 | 98 % | 137/171 | 0,832 | **622 s en frío** (auditor 441 · extractor 111 · figuras 63 · reglas 5,5) |
 | (final) | | Tras la tanda de las 14:00 | | | | | | | |
 
 Contribución de cada pieza sobre main `88a9ced` (26/11 09:02, con caché, sin semilla; `--sin-auditor` y `--sin-figuras`):
