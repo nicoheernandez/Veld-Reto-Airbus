@@ -107,6 +107,39 @@ def test_solo_reglas_en_codigo_y_solo_la_regla_de_la_rafaga():
     assert res[-1].veredicto == Veredicto.NO_CUMPLE and res[0].veredicto == Veredicto.REVISAR
 
 
+# ---------------------------------------------------------------- ID no encontrado en un escaneado poco fiable
+
+
+def _id_roto(regla="regla referencia", documento="SRS-X", documentos=(), tipo="Trazabilidad incorrecta"):
+    return _h("R-1", documento=documento, documentos=list(documentos), tipo=tipo, traza=[regla])
+
+
+def _nodo_salud(hallazgos, salud):
+    return critico.nodo({"hallazgos": hallazgos, "requisitos": [], "salud": salud})["hallazgos"]
+
+
+def test_referencia_rota_en_un_escaneado_poco_fiable_pasa_a_revision():
+    [h] = _nodo_salud([_id_roto()], [_s(0.82, codigo="SRS-X")])
+    assert h.veredicto == Veredicto.REVISAR
+    assert h.traza[-1] == ("crítico: ID no encontrado en un escaneado con OCR poco fiable (SRS-X: confianza 82 % < 85 %); "
+                           "puede estar mal leído → Requiere revisión")
+
+
+def test_cruce_que_no_encuentra_el_id_en_el_documento_citado_escaneado():
+    h = _id_roto("cruces: matriz", documento="IVS-X", documentos=["SRS-X"])
+    assert _nodo_salud([h], [_s(0.82, codigo="SRS-X")])[0].veredicto == Veredicto.REVISAR
+    assert _nodo_salud([h], [_s(0.87, codigo="SRS-X")])[0].veredicto == Veredicto.NO_CUMPLE  # como los del corpus real
+
+
+@pytest.mark.parametrize("h", [
+    _id_roto("regla plazo"),  # otra regla
+    _id_roto("cruces: matriz", tipo="Inconsistencia"),  # método distinto, no ID no encontrado
+    _id_roto(documento="NATIVO"),  # sin confianza: no es escaneado
+])
+def test_otras_reglas_otros_tipos_o_nativos_no_cambian(h):
+    assert _nodo_salud([h], [_s(0.82, codigo="SRS-X")]) == [h]
+
+
 def test_cruces_y_proveedores_cuentan_por_su_patron():
     hs = [_marca(i, regla="cruces: matriz") for i in range(5)] + [_marca(i, regla="cruces: evidencia") for i in range(5, 10)]
     assert {h.veredicto for h in _nodo(hs, _filas(12))} == {Veredicto.NO_CUMPLE}  # 5 y 5 de 12: no es ráfaga
