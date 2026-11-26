@@ -2815,6 +2815,9 @@ class Extraccion:
     requisitos: list[Requisito]
     figuras: list[tuple[dict, bytes]] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    # Caracteres (sin espacios) del texto de cada página: lo usa `salud.py` para las páginas sin texto sin releer el PDF.
+    # None en las cachés de antes de que existiera.
+    caracteres_pagina: list[int] | None = None
 
 
 @lru_cache(maxsize=1)
@@ -2864,7 +2867,8 @@ def _calcular(ruta: Path) -> tuple[Extraccion, bool]:
             + etapa("las tablas", _tablas, pdf, doc, apartados, pies)
             + etapa("las figuras", _figuras_requisitos, doc, pies))
     figuras = etapa("el recorte de las figuras", _figuras_de, pdf, doc, pies)
-    return Extraccion(doc, reqs, figuras, avisos), not (pdf.escaneado and not pdf.ocr)
+    caracteres = [len("".join(t.split())) for t in pdf.textos]
+    return Extraccion(doc, reqs, figuras, avisos, caracteres), not (pdf.escaneado and not pdf.ocr)
 
 
 def _guardar_cache(f: Path, ext: Extraccion) -> None:
@@ -2877,7 +2881,8 @@ def _guardar_cache(f: Path, ext: Extraccion) -> None:
         (pngs / f"{meta['sha256']}.png").write_bytes(png)
     datos = {"documento": ext.documento.model_dump(mode="json"),
              "requisitos": [r.model_dump(mode="json") for r in ext.requisitos],
-             "figuras": [meta for meta, _ in ext.figuras], "avisos": ext.avisos}
+             "figuras": [meta for meta, _ in ext.figuras], "avisos": ext.avisos,
+             "caracteres_pagina": ext.caracteres_pagina}
     tmp = f.with_suffix(f".{os.getpid()}.tmp")  # escritura atómica: varios procesos pueden coincidir
     tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, f)
@@ -2894,7 +2899,8 @@ def _cargar_cache(f: Path, ruta: Path) -> Extraccion | None:
     doc = Documento.model_validate(datos["documento"])
     # Lo que depende de dónde está el fichero, no de su contenido, se recalcula.
     doc.ruta, doc.familia, doc.vigente = str(ruta), _familia(ruta), None
-    return Extraccion(doc, [Requisito.model_validate(r) for r in datos["requisitos"]], figuras, datos.get("avisos", []))
+    return Extraccion(doc, [Requisito.model_validate(r) for r in datos["requisitos"]], figuras, datos.get("avisos", []),
+                      datos.get("caracteres_pagina"))
 
 
 _memoria: dict[tuple[str, str, bool], Extraccion] = {}
@@ -2930,6 +2936,24 @@ def extraer_pdf(ruta: str | Path) -> Extraccion:
                 _log.warning("No se pudo guardar la caché de %s: %s", ruta.name, motivo_error(e, ruta))
     _memoria[clave] = ext
     return ext
+
+
+def extraccion_en_cache(ruta: str | Path) -> Extraccion | None:
+    """La extracción de un PDF si ya está hecha (en memoria o en la caché de disco); nunca lee ni extrae el PDF y nunca
+    lanza. La usa `salud.py`."""
+    try:
+        ruta = Path(ruta)
+        sha = _sha(ruta)
+        clave = (sha, str(ruta.resolve()), OCR_ACTIVO)
+        if clave in _memoria:
+            return _memoria[clave]
+        f = _cache_extraccion(sha)
+        if not (CACHE_ACTIVA and f.exists()) or (ext := _cargar_cache(f, ruta)) is None:
+            return None
+        _memoria[clave] = ext
+        return ext
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def extraer_o_aviso(ruta: Path) -> tuple[Extraccion | None, str | None]:

@@ -201,3 +201,6 @@ Propuesta: **comparar con los documentos hermanos de la misma familia**.
 - Cláusula: la que declara el requisito de la plantilla.
 Generaliza al corpus oculto (misma estructura, 10 SRS) y no añade llamadas, porque los candidatos van en la llamada de
 cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de 1 de 3 a 3 de 3.
+
+## Salud de la extracción (issue-12, puesto 1)
+`salud.evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]` da `{archivo, codigo, estado, motivos}` por PDF, en orden. No relee los PDF: usa los argumentos del grafo y, si falta alguno, `extractor.extraccion_en_cache()` (memoria o disco; nunca extrae) y `cache/ocr`. Nunca lanza. Tarda 0,13 s en los 75 PDF dentro del proceso y 0,56 s en un proceso nuevo con la caché. Para ver la tabla: `python -m src.agentes.salud datos/corpus`. Umbrales en `docs/decisiones.md`.
