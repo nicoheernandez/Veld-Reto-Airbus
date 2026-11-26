@@ -7,7 +7,7 @@ Somos 5 personas trabajando a la vez en el mismo repo. Para no romperlo, Claude 
 1. **Puesto:** lee `CLAUDE.local.md`. Si no existe, pregunta qué puesto es (1–5) y no edites nada hasta saberlo.
 2. **Rama:** ejecuta `git branch --show-current`. Si es `main`, no edites: crea la rama de la tarea con `git checkout -b issue-<n>-<tarea>` (por ejemplo `issue-11-extractor`). Cada persona trabaja en su propia rama, con una rama por tarea.
 3. **Tareas:** trabaja solo en las tareas de tu puesto (`docs/puestos/puesto-N.md` y el plan del MVP) y solo en los archivos que lista tu ficha. Si hace falta tocar un archivo de otro puesto, para y pregunta.
-4. **Nunca** se hace commit, push ni merge directo a `main`, ni `push --force`. Lo tuyo llega a `main` solo por merge request, que acepta el puesto 5.
+4. **Nunca** se hace commit, push ni merge directo a `main`, ni `push --force`. Lo tuyo llega a `main` solo por merge request, que aceptan el puesto 5 o el puesto 2 (revisor).
 
 ## El reto (dataset del 25/11 tarde, "Dataset-airbus-NUEVA")
 - Se audita contra, de mayor a menor rango: **Part-IS** (IS.I.OR, Reg. 2023/203) → **STD-SEC-001** (estándar corporativo: plazos y valores; no tiene defectos) → **LISTA-DOC** (qué versión está en vigor) → políticas, manual, procedimientos y especificaciones → registros, informes y declaraciones.
@@ -57,7 +57,7 @@ Somos 5 personas trabajando a la vez en el mismo repo. Para no romperlo, Claude 
 - Una rama por issue (`issue-12`). Nunca se hace commit ni push directo a `main` y nunca `push --force`.
 - Commits: `issue-<n>: qué cambia`, en presente y pequeños.
 - Antes del merge request: `git fetch && git merge origin/main`, tests en verde y, si tocas agentes, prompts o búsqueda, métricas antes y después en la descripción.
-- Merge request a `main` cada 1–2 h; lo acepta el puesto 5 con `/integrar`. `main` siempre funciona.
+- Merge request a `main` cada 1–2 h; lo revisa y acepta el puesto 5 o el 2 con `/integrar`. El puesto 2 no revisa MR que toquen el auditor o sus prompts: esos los revisa el puesto 3 y los acepta el 5. `main` siempre funciona.
 - Referencia de F1 y enlazado: la última medición de `main` anotada en `evaluacion/NOTAS.md` (el `registro.jsonl` es local de cada uno).
 - Al terminar una tarea, actualiza `NOTAS.md` de la carpeta y, si se tomó una decisión, añade una línea en `docs/decisiones.md` (siempre al final).
 
