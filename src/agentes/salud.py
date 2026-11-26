@@ -1,0 +1,261 @@
+"""Semáforo de salud de la extracción · puesto 1 (issue-12).
+
+Por cada PDF, ¿se ha podido leer bien? Solo informa: no cambia qué se audita ni el CSV. Sin LLM ni Azure y sin releer
+los PDF: usa lo que ya da el extractor (documentos, requisitos, avisos, su caché de extracción y la del OCR).
+
+Salida por documento, en el orden de `rutas_pdf`: {"archivo", "codigo", "estado": verde|ambar|rojo, "motivos": [...]}.
+- rojo: hoy no se puede auditar (no se puede leer, sin código, sin requisitos).
+- ámbar: se audita, pero la lectura está degradada (páginas sin texto, OCR poco fiable, caracteres basura, pocos
+  requisitos, avisos del extractor). Confianza y basura solo se miden en los escaneados (texto del OCR).
+- verde: nada de lo anterior; `motivos` vacío.
+Los umbrales son genéricos (ver `docs/decisiones.md`); ninguno está ajustado a un documento.
+
+Uso: python -m src.agentes.salud datos/corpus [--json salida.json]
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import Counter
+from pathlib import Path
+
+_log = logging.getLogger(__name__)
+
+VERDE, AMBAR, ROJO = "verde", "ambar", "rojo"
+_ORDEN = {VERDE: 0, AMBAR: 1, ROJO: 2}
+
+# ---------------------------------------------------------------- Umbrales (genéricos; documentados en decisiones.md)
+REQUISITOS_MIN = 1  # menos requisitos que esto → rojo (no hay nada que auditar)
+REQUISITOS_POCOS = 3  # menos que esto (pero alguno) → ámbar
+CARACTERES_MIN_PAGINA = 40  # una página con menos caracteres (sin espacios) cuenta como «sin texto»
+PAGINAS_SIN_TEXTO_AMBAR = 0.25  # proporción de páginas sin texto a partir de la cual → ámbar
+CONFIANZA_OCR_AMBAR = 0.80  # confianza media de las palabras de Document Intelligence por debajo → ámbar
+CONFIANZA_PALABRA_BAJA = 0.50  # una palabra con confianza menor es «poco fiable»
+PALABRAS_BAJAS_AMBAR = 0.10  # proporción de palabras poco fiables a partir de la cual → ámbar
+BASURA_AMBAR = 0.05  # proporción de caracteres basura en el texto del OCR a partir de la cual → ámbar
+LARGO_AVISO = 90  # el primer aviso se cita recortado a este largo
+
+ES_ILEGIBLE = "no se puede leer"  # el aviso del extractor y del grafo para un PDF que no se audita
+SIN_CODIGO = ("sin código", "codigo vacío")  # avisos de código vacío (ya cuentan como rojo)
+
+# Lo que no es basura además de letras (con tildes y ñ), cifras y espacios: puntuación habitual, símbolos de las
+# plantillas (§ € ° «») y los de los documentos nativos (flechas, ≥ ≤, ✓ y viñetas).
+_NO_BASURA = set(".,;:¿?¡!()[]{}\"'«»‘’“”-‐‑–—_/\\%&@#+*=<>§€$°ºª·•◦▪●○■□…→←↑↓↔⇒≥≤≠±×✓✔✗✘")
+
+
+def _pct(x: float) -> str:
+    return f"{round(x * 100)} %"
+
+
+def es_basura(c: str) -> bool:
+    return not (c.isalnum() or c.isspace() or c in _NO_BASURA)
+
+
+def proporcion_basura(texto: str) -> float:
+    chars = [c for c in texto if not c.isspace()]
+    return sum(map(es_basura, chars)) / len(chars) if chars else 0.0
+
+
+def medidas_ocr(resultado: dict | None) -> dict | None:
+    """Confianza de las palabras y texto de un resultado de Document Intelligence (el de `cache/ocr`). Las páginas
+    transcritas con visión no traen palabras: no cuentan para la confianza, sí para la basura."""
+    if not isinstance(resultado, dict):
+        return None
+    confianzas: list[float] = []
+    textos: list[str] = []
+    for p in resultado.get("pages") or []:
+        if not isinstance(p, dict):
+            continue
+        confianzas += [float(w["confidence"]) for w in p.get("words") or []
+                       if isinstance(w, dict) and isinstance(w.get("confidence"), (int, float))]
+        textos += [str(l.get("content", "")) for l in p.get("lines") or [] if isinstance(l, dict)]
+    return {"confianzas": confianzas, "texto": "\n".join(textos)}
+
+
+def estado_documento(archivo: str, codigo: str = "", n_requisitos: int | None = None,
+                     caracteres_pagina: list[int] | None = None, avisos: list[str] | None = None,
+                     escaneado: bool = False, ocr: dict | None = None, legible: bool = True) -> dict:
+    """Estado de un documento a partir de sus datos ya extraídos (función pura). `legible=False`: el extractor no lo
+    pudo leer (el motivo, si lo hay, en `avisos`). Un dato que falta (None) no se evalúa."""
+    avisos = [str(a) for a in avisos or []]
+    ilegible = [a for a in avisos if ES_ILEGIBLE in a]
+    if not legible or ilegible:
+        motivo = ilegible[0].split(ES_ILEGIBLE, 1)[-1] if ilegible else ""
+        motivo = re.sub(r"^[\s,;]*(no se audita)?\s*", "", motivo).strip(" ()")
+        return {"archivo": archivo, "codigo": codigo or "", "estado": ROJO,
+                "motivos": [f"no se puede leer ({motivo})" if motivo else "no se puede leer"]}
+    rojos: list[str] = []
+    ambar: list[str] = []
+    if not codigo:
+        rojos.append("sin código en la portada")
+    if n_requisitos is not None:
+        if n_requisitos < REQUISITOS_MIN:
+            rojos.append(f"{n_requisitos} requisitos extraídos")
+        elif n_requisitos < REQUISITOS_POCOS:
+            ambar.append(f"{n_requisitos} requisitos extraídos (< {REQUISITOS_POCOS})")
+    if caracteres_pagina:
+        sin = sum(c < CARACTERES_MIN_PAGINA for c in caracteres_pagina)
+        if sin / len(caracteres_pagina) >= PAGINAS_SIN_TEXTO_AMBAR:
+            ambar.append(f"{sin} de {len(caracteres_pagina)} páginas sin texto ({_pct(sin / len(caracteres_pagina))})")
+    if escaneado and (m := medidas_ocr(ocr)):
+        if conf := m["confianzas"]:
+            media = sum(conf) / len(conf)
+            if media < CONFIANZA_OCR_AMBAR:
+                ambar.append(f"confianza media del OCR {_pct(media)} (< {_pct(CONFIANZA_OCR_AMBAR)})")
+            bajas = sum(c < CONFIANZA_PALABRA_BAJA for c in conf) / len(conf)
+            if bajas >= PALABRAS_BAJAS_AMBAR:
+                ambar.append(f"{_pct(bajas)} de palabras con confianza < {_pct(CONFIANZA_PALABRA_BAJA)}")
+        if (basura := proporcion_basura(m["texto"])) >= BASURA_AMBAR:
+            ambar.append(f"{_pct(basura)} de caracteres basura en el OCR (≥ {_pct(BASURA_AMBAR)})")
+    resto = [a for a in avisos if not any(x in a for x in SIN_CODIGO)]  # el de código vacío ya es rojo
+    if resto:
+        primero = resto[0] if len(resto[0]) <= LARGO_AVISO else resto[0][:LARGO_AVISO - 1] + "…"
+        ambar.append(f"{len(resto)} aviso{'s' if len(resto) > 1 else ''} del extractor: {primero}")
+    estado = ROJO if rojos else AMBAR if ambar else VERDE
+    return {"archivo": archivo, "codigo": codigo or "", "estado": estado, "motivos": rojos + ambar}
+
+
+def _ocr_de_cache(ruta: Path) -> dict | None:
+    """Resultado de Document Intelligence de `cache/ocr` (por hash del PDF); None si no está."""
+    from src.agentes import extractor as ex
+
+    try:
+        f = ex._cache_ocr(ex._sha(ruta))
+        return json.loads(f.read_text(encoding="utf-8"))["resultado"] if f.exists() else None
+    except Exception:  # noqa: BLE001 - sin OCR en caché, sin esas medidas
+        return None
+
+
+def _clave(ruta) -> str:
+    try:
+        return str(Path(ruta).resolve()).lower()
+    except Exception:  # noqa: BLE001
+        return str(ruta).lower()
+
+
+def asignar_avisos(avisos: list[str] | None, pdfs: list[Path], codigos: dict[Path, str]) -> dict[Path, list[str]]:
+    """Cada aviso a su PDF por lo que lleva delante del primer «: » (nombre de archivo, ruta o código). Los generales
+    del corpus («ESTÁNDAR CORPORATIVO NO LEGIBLE: …») no casan con ninguno y no van a ningún documento."""
+    por_nombre: dict[str, list[Path]] = {}
+    for p in pdfs:
+        por_nombre.setdefault(p.name.lower(), []).append(p)
+        if c := codigos.get(p):
+            por_nombre.setdefault(c.lower(), []).append(p)
+    out: dict[Path, list[str]] = {p: [] for p in pdfs}
+    for a in avisos or []:
+        a = str(a)
+        if ": " not in a:
+            continue
+        cabeza = a.split(": ", 1)[0].strip().lower()
+        destino = por_nombre.get(cabeza) or por_nombre.get(Path(cabeza).name) or []
+        for p in dict.fromkeys(destino):
+            out[p].append(a)
+    return out
+
+
+def evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]:
+    """Un semáforo por PDF de `rutas` (carpetas incluidas), en el orden de `rutas_pdf`. Nunca relee los PDF ni lanza.
+
+    - documentos: `Documento` del extractor (código definitivo). Si se da y un PDF no tiene el suyo, ese PDF no se
+      audita (rojo). None: el código sale de la caché de extracción.
+    - requisitos: recuento por documento (`Requisito.documento`). None: de la caché.
+    - avisos: los del extractor y del grafo; cada uno a su PDF por archivo o código. None: los de la caché.
+    Páginas sin texto: de la caché de extracción; confianza y basura: de `cache/ocr` (solo escaneados)."""
+    try:
+        from src.agentes import extractor as ex
+
+        pdfs = ex.rutas_pdf(rutas)
+    except Exception as e:  # noqa: BLE001 - solo informa: nunca rompe la ejecución
+        _log.warning("salud no disponible: %s", e)
+        return []
+    exts = {}
+    for p in pdfs:
+        try:
+            exts[p] = ex.extraccion_en_cache(p)
+        except Exception:  # noqa: BLE001
+            exts[p] = None
+    try:
+        por_ruta = {_clave(d.ruta): d for d in documentos or [] if getattr(d, "ruta", None)}
+    except Exception:  # noqa: BLE001
+        por_ruta = {}
+    docs = {p: (por_ruta.get(_clave(p)) if documentos is not None
+                else exts[p].documento if exts[p] is not None else None) for p in pdfs}
+    codigos = {p: (getattr(d, "codigo", "") or "") if d is not None else "" for p, d in docs.items()}
+    leidos = {p: e.documento.codigo for p, e in exts.items() if e is not None and e.documento.codigo}
+    try:
+        if avisos is None:
+            avisos = [a for e in exts.values() if e is not None for a in e.avisos]
+        # Por código definitivo y por el leído en la portada (los avisos de la extracción llevan el leído).
+        suyos = asignar_avisos(avisos, pdfs, codigos)
+        for p, extra in asignar_avisos([a for a in avisos if a not in sum(suyos.values(), [])], pdfs, leidos).items():
+            suyos[p] += extra
+    except Exception:  # noqa: BLE001
+        suyos = {p: [] for p in pdfs}
+    try:
+        cuenta = Counter(r.documento for r in requisitos) if requisitos is not None else None
+    except Exception:  # noqa: BLE001
+        cuenta = None
+    repetidos = {c for c, n in Counter(codigos.values()).items() if c and n > 1}
+
+    out = []
+    for p in pdfs:
+        d, e, codigo = docs[p], exts[p], codigos[p]
+        try:
+            avs = suyos.get(p, [])
+            sin_codigo = any(x in a for a in avs for x in SIN_CODIGO) or (e is not None and not e.documento.codigo)
+            legible = d is not None or sin_codigo or (documentos is None and e is not None)
+            if cuenta is not None and codigo and not (codigo in repetidos and e is not None):
+                n = cuenta.get(codigo, 0)  # PDF con el mismo código que otro: mejor su recuento propio (caché)
+            else:
+                n = len(e.requisitos) if e is not None else None
+            escaneado = bool(getattr(d, "escaneado", False) or (e is not None and e.documento.escaneado))
+            out.append(estado_documento(p.name, codigo, n, e.caracteres_pagina if e is not None else None, avs,
+                                        escaneado, _ocr_de_cache(p) if escaneado else None, legible))
+        except Exception as err:  # noqa: BLE001
+            out.append({"archivo": p.name, "codigo": codigo, "estado": AMBAR,
+                        "motivos": [f"salud no calculable ({type(err).__name__})"]})
+    return out
+
+
+def resumen(resultados: list[dict]) -> dict[str, int]:
+    return {e: sum(r.get("estado") == e for r in resultados) for e in (VERDE, AMBAR, ROJO)}
+
+
+def tabla(resultados: list[dict]) -> str:
+    """Tabla markdown documento → estado (peor primero)."""
+    filas = sorted(resultados, key=lambda r: (-_ORDEN.get(r.get("estado"), 0), r.get("archivo", "")))
+    lineas = ["| Archivo | Código | Estado | Motivos |", "|---|---|---|---|"]
+    lineas += [f"| {r['archivo']} | {r['codigo'] or '—'} | {r['estado']} | {'; '.join(r['motivos']) or '—'} |"
+               for r in filas]
+    return "\n".join(lineas)
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    import sys
+    import time
+
+    from src.agentes import extractor as ex
+
+    a = argparse.ArgumentParser(description="Semáforo de salud de la extracción por documento")
+    a.add_argument("rutas", nargs="+")
+    a.add_argument("--json", type=Path, help="guarda los resultados en JSON")
+    args = a.parse_args(argv)
+    docs = ex.documentos(args.rutas)  # como en el grafo: extrae lo que no esté en caché (una vez)
+    reqs = ex.extraer(args.rutas)
+    avs = ex.avisos(args.rutas)
+    t = time.perf_counter()
+    res = evaluar(args.rutas, docs, reqs, avs)
+    seg = time.perf_counter() - t
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    print(tabla(res))
+    print(f"\n{resumen(res)} · {len(res)} documentos en {seg:.2f} s")
+    if args.json:
+        args.json.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

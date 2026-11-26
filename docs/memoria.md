@@ -138,18 +138,61 @@ de `src/esquemas.py`; integración en `main` en ventanas fijas, con los tests en
 
 ## 7. Resultados
 
-| Versión | Fecha | F1 sin núcleo | Precisión | Recall | Cláusula correcta | F1 con núcleo | Tiempo (75 PDF) |
+Puntuador oficial sobre los 75 PDF. Detalle de cada medida (aciertos, tiempo por etapa, semilla) en
+`evaluacion/NOTAS.md`, sección «Evolución de la referencia».
+
+| Versión | Fecha · commit | F1 sin núcleo | Precisión | Recall | Cláusula correcta | F1 con núcleo | Tiempo (75 PDF) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Solo reglas, nivel 1 | [PENDIENTE] | | | | | | |
-| Fase A (75 PDF) | [PENDIENTE] | | | | | | |
-| Fase B (MVP cerrado) | [PENDIENTE] | | | | | | |
-| Entrega final | [PENDIENTE] | | | | | | |
+| Fase A: solo reglas | 25/11 23:21 · `0da0181` | 0,386 | 0,827 | 0,251 | 93 % | 0,356 | 231 s en frío |
+| Fase B: auditor, OCR, figuras y cruces | 26/11 08:59 · `88a9ced` | 0,682 | 0,948 | 0,532 | 97 % | 0,642 | 404 s en frío |
+| Integración de las 11:00 (registros, cobertura, OCR) | 26/11 10:04 · `9cf3548` | 0,818 | 0,992 | 0,696 | 98 % | 0,764 | — |
+| + Trazabilidad incorrecta del auditor | 26/11 10:05 · `9cf3548` + issue-23 | 0,833 | 1,000 | 0,713 | 98 % | 0,777 | — |
+| + Declaraciones de proveedores (CSV de prueba de las 13:00) | 26/11 11:25 · `0861b20` | 0,884 | 0,986 | 0,801 | 98 % | 0,832 | 622 s en frío |
+| + Cruces tabla ↔ requisito y verificación ↔ especificación | 26/11 12:01 · `0941670` | 0,925 | 1,000 | 0,860 | 98 % | 0,874 | 658 s en frío |
+| + Robustez del OCR y auditor en paralelo (8 llamadas a la vez) | 26/11 12:57 · `d586646` | 0,925 | 1,000 | 0,860 | 98 % | 0,871 | 430 s en frío |
+| Entrega final | [PENDIENTE: tras la tanda de las 14:00] | | | | | | |
 
-Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido».
-[PENDIENTE: recall por canal y por familia de la versión final, y qué falta para llegar.]
+Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido»; lo superamos desde la
+fase B. Desde el jueves a las 09:30 medimos con `PYTHONHASHSEED=0`: sin fijarla, el orden de un `set` movía el F1
+±0,005 entre ejecuciones del mismo código y una rama parecía mejor o peor por azar.
 
-**Coste y tiempo.** [PENDIENTE: latencia y tokens por llamada (`evaluacion/latencia.py`), TPM/RPM del despliegue,
-tokens y segundos por documento y por familia, coste estimado por documento.]
+**Qué aporta cada pieza** (main `88a9ced`, sin núcleo): solo reglas 0,557 · reglas + auditor 0,641 · reglas +
+visión 0,593 · todo 0,682. El auditor suma 16 aciertos y la visión 7 (las 7 figuras con defecto, 0 falsos positivos).
+
+**Dónde estamos y qué falta** (última medida, sin núcleo). Por canal: prosa 33/35 · cruzado 41/47 · figura 7/7 ·
+tabla 41/82. Por familia: registros 61/61 · especificaciones 49/58 · riesgos 9/15 · proveedores 0/18 · verificación
+1/7 · interfaces 1/5 · auditorías 1/7. Lo que falta está en las tablas: la extracción las lee bien (cobertura 85 %
+sin OCR y el resto con OCR), pero faltan reglas para las respuestas de las declaraciones de proveedores y para los
+cruces tabla ↔ requisito; el auditor solo juzga prosa.
+
+**Generalización.** La nota se calcula sobre otro corpus, así que no basta con acertar en el nuestro. Cada fila
+indica de dónde sale su cifra:
+
+| Prueba | Qué mide | Resultado | Fuente |
+| --- | --- | --- | --- |
+| Patrones sin IDs | Códigos de documento o IDs del corpus escritos a mano en el código de detección (`reglas.py`, `proveedores.py`, `cruces.py`, `auditor.py`, `figuras.py`) | **0**: los 5 que aparecen son ejemplos en comentarios | búsqueda en main `d586646` |
+| Densidad fuera de la clave | Hallazgos por documento en los 56 documentos sin clave frente a los 19 con clave, en total y por familia (contando los documentos sin hallazgos) | total 6,1 frente a 9,3 (0,66) · especificaciones 17,7 frente a 17,7 · proveedores 7,7 frente a 9,0 · riesgos 4,7 frente a 4,5 · verificación 3,3 frente a 4,0 · **registros 2,9 frente a 15,2 (0,19)** | `evaluacion.evaluar --sin-nucleo` sobre main `0941670` (sobreajuste, issue-47) |
+| Hallazgos fuera de la clave | Cuántos salen en documentos que la clave no cubre | 296 hallazgos en 48 documentos | medida en frío de main `d586646` (`4a44689`, puesto 5) |
+| Variantes de estructura | Copias de SUP-SEC-DAT, SRS-SEC-XIG e IVS-SEC-IAM + SRS-SEC-IAM con otra tabla, otro prefijo de ID y otra redacción: ¿salen los mismos hallazgos de proveedores y cruces? | **17/17** | `python -m src.agentes.diagnostico_extraccion --variantes`, commit `ada29bf` (puesto 1) |
+| Escaneados degradados | Los 14 documentos de la clave rasterizados y degradados por niveles, con el OCR real: hallazgos de proveedores y cruces que se mantienen | limpio, n1 (giro de 1°) y n2 (150 ppp, 2°, ruido): **25/25** · n3 (+ JPEG y sello): 19/25 · n4 (100 ppp): 0/25, ilegible para el OCR | `python -m src.agentes.diagnostico_extraccion --niveles`, commit `12aa8a4`, `src/agentes/NOTAS.md` (puesto 1) |
+
+Lectura: las especificaciones, los proveedores, los riesgos y la verificación generalizan, porque dan la misma
+densidad con clave y sin ella. Los registros no: 9 o 10 reglas solo disparan en tipos de registro que únicamente
+existen en los documentos con clave (ACC, FOR, VUL, BKP), y REG-PER, REG-CAM y REG-NOT salen a cero. Si en el corpus
+oculto los defectos de registros caen en tipos que no cubrimos, el F1 bajará. Es una estimación, no una medida: hacia
+~0,70 en ese caso y ~0,90 si son los mismos tipos. Por eso el equipo acordó que un origen que solo dispara con clave no
+entra sin una regla general, y que en el pitch el F1 de desarrollo va siempre junto a esta tabla.
+
+**Coste y tiempo.** Los 75 PDF en frío tardan 404 s (extractor 66 s, auditor 250 s, figuras 70 s, reglas 4 s),
+muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
+por llamada. Cuota del despliegue: 4 875 peticiones y 4,9 M tokens por minuto, lejos de ser el límite.
+Medido con `evaluacion/coste.py` en una ejecución en frío de los 75 PDF (main `9cf3548`): 365 llamadas a Azure
+OpenAI, 2,80 M tokens de entrada (el 94 % los cachea Azure: la normativa y el estándar van como prefijo fijo del
+prompt del auditor), 94 000 de salida y 50 páginas de OCR. Por documento, unos 37 000 tokens de entrada y 1 300 de
+salida. Con los precios que hemos encontrado (no hay tarifa oficial visible para el modelo: 2 $/M de entrada y 10 $/M
+de salida según un comparador; la entrada cacheada se cobra aparte y más barata), sale entre **1,8 y 2,6 $ por
+ejecución**, con una cota alta de 6,5 $ si la entrada cacheada se cobrara entera: **de 3 a 10 céntimos por
+documento**. Ese día, en frío, la ejecución tardó 17 min, 14 de ellos del auditor.
 
 ## 8. Trazabilidad y explicabilidad
 
@@ -171,7 +214,18 @@ y cuándo, resumen por familia y tipo, cláusulas más incumplidas, métricas, e
   en nombre de nadie. Ante la duda, «Requiere revisión».
 - **Privacidad:** todo dentro del Azure de la plataforma; documentos sintéticos; claves solo en `.env`.
 - **Juego limpio:** la clave de desarrollo solo se usa para medir; no entra en el código ni en los prompts.
-- **Límites conocidos:** [PENDIENTE: qué tipos de defecto o familias se nos escapan y por qué.]
+- **Límites conocidos:**
+  - **La visión de figuras no es determinista.** El modelo no admite temperatura 0 y en el corpus oculto no hay
+    caché. En 4 pasadas sin caché, la Figura 3 (§2.5) de SRS-SEC-MDR, defecto real de la clave, sale 1 de 4 veces
+    (6–7 de las 7 figuras con defecto por pasada, 0 falsos positivos). Un prompt más estricto, que obliga a listar
+    cada afirmación de la prosa antes de comparar, la deja estable en 7/7, pero mete unos 6 falsos positivos fuera
+    de la clave; unir dos pasadas tampoco compensa. Nos quedamos con el prompt actual.
+  - Tres figuras del núcleo no se detectan porque la prosa de su apartado no enumera lo que falta (p. ej. un ciclo
+    PDCA sin «Actuar»): señalarlas exigiría que el modelo opinara sin texto que lo respalde.
+  - Declaraciones de proveedores (0 de 18 en la clave) y buena parte de los defectos de tablas (41 de 82): la
+    extracción los tiene, pero falta la regla o el cruce que los detecte.
+  - La precisión medida (1,000) solo vale para los 14 documentos con clave; fuera salen 5,4 hallazgos por
+    documento frente a 9,1 dentro. [PENDIENTE: precisión estimada con la revisión de 30 filas sin clave.]
 
 ## 11. Siguientes pasos
 
