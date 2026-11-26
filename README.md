@@ -13,8 +13,9 @@ Tres ideas mandan en el diseño:
 ```mermaid
 flowchart LR
     PDF[("PDF")] --> EX["Extractor<br/>prosa, tablas, figuras"]
-    NORMA[("Part-IS")] --> TR
-    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM + búsqueda"]
+    NORMA[("Part-IS y<br/>STD-SEC-001")] --> TR
+    NORMA --> AU
+    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
     AU --> FI["Figuras<br/>visión"]
     FI --> RE["Reglas<br/>código"]
     RE --> TR["Trazabilidad<br/>verifica las citas"]
@@ -34,7 +35,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Pieza | Qué hace | Dónde | Estado |
 | --- | --- | --- | --- |
 | Extractor | PDF → `Requisito` con ubicación exacta (prosa, filas de tabla, pies de figura), `Parametro` de STD-SEC-001 y cabeceras. Caché por hash | `src/agentes/extractor.py` | Hecho, con OCR de escaneados |
-| Auditor | Contrasta cada requisito con la norma (LLM + búsqueda) | `src/agentes/auditor.py` | Hecho |
+| Auditor | Contrasta cada requisito con la norma: LLM con los 13 puntos IS.I.OR.200-260 y STD-SEC-001 por apartados en el prompt; citas verificadas en código | `src/agentes/auditor.py` | Hecho |
 | Reglas | Recomendaciones, referencias rotas, duplicados, P × I, plazos, valores frente al estándar, cruce de personal y cuentas | `src/agentes/reglas.py` | Hecho; faltan cruces entre otros registros |
 | Proveedores | Declaraciones de proveedores (cuestionario): respuestas que no son un «Sí», subcontratas sin autorizar, certificados caducados, formación vencida. Va en la etapa de reglas, detrás de ellas, sin repetir documento y ubicación; si falla, siguen las reglas | `src/agentes/proveedores.py` | Hecho (!19) |
 | Cruces | Valor de una tabla frente a su requisito, matriz de verificación e informe de verificación frente a la especificación. Igual que proveedores: en la etapa de reglas, detrás de proveedores (`REGLAS_EXTRA` en `src/grafo.py`) | `src/agentes/cruces.py` | Hecho (!20, !23) |
