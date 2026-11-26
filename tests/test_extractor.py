@@ -1477,6 +1477,9 @@ def test_cobertura_no_baja(monkeypatch):
     ("Part-IS.I.OR.235", "Part-IS.I.OR.235"), ("IS.D.OR.200", "IS.D.OR.200"),  # IS.D.OR no se toca
     ("Part-IS.I.OR", "Part-IS.I.OR"), ("¿Aplica MFA en todos los accesos à sistemas?", "¿Aplica MFA en todos los accesos a sistemas?"),
     ("Tipo®", "Tipo"),
+    ("ISOAEC 27001", "ISO/IEC 27001"), ("ISO/1EC 27001", "ISO/IEC 27001"), ("ISO IEC 27001", "ISO/IEC 27001"),
+    ("ISO/lEC 27001", "ISO/IEC 27001"), ("ISO|IEC 27002", "ISO/IEC 27002"), ("IS0/IEC 27001", "ISO/IEC 27001"),
+    ("ISO/IEC 27001", "ISO/IEC 27001"), ("ISO 22301", "ISO 22301"), ("ISOLATED", "ISOLATED"),
 ])
 def test_normalizar_ocr_clausulas_acentos_y_simbolos(leido, esperado):
     assert ex.normalizar_ocr(leido) == esperado
@@ -1561,3 +1564,17 @@ def test_sin_clave_alineado_con_las_correcciones_por_columna_del_ocr(tmp_path, m
     fila = next(r for r in reqs if r.ubicacion == "Tabla 5 (§3), H-01-04")
     assert fila.columnas["Tipo"] == "NC menor"
     assert [c for c in dg.candidatos_documento(ex.leer(ruta), doc, reqs, {doc.codigo}) if not c.cubierto] == []
+
+
+def test_quitar_filas_fragmento_que_repite_el_ocr():
+    filas = [["P-21", "¿Copias?", "Sí", "Informe"],
+             ["P-22", "¿Plan de continuidad?", "Sí; probado.", "Informe de la prueba"],
+             ["P-22", "¿Plan de continuidad?", "", "Informe de la prueba"],  # fragmento detrás
+             ["P-23", "", "", "Procedimiento"], ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],  # delante
+             ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],  # exacta: se queda
+             ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]  # otra respuesta: se queda
+    assert ex.quitar_filas_fragmento(filas) == [
+        ["P-21", "¿Copias?", "Sí", "Informe"], ["P-22", "¿Plan de continuidad?", "Sí; probado.", "Informe de la prueba"],
+        ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],
+        ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],
+        ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]

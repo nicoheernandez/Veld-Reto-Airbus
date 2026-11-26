@@ -65,6 +65,28 @@
   subapartado más cercano, el del apartado padre y, si nadie cita, el tema (`CLAUSULA_POR_TEMA`). `parametros_con_origen`
   dice de dónde sale cada una. Restauración y copia fallida → IS.I.OR.220; tener la copia → IS.I.OR.210.
 
+- **Proveedores (issue-7)**: `src/agentes/proveedores.py`, `aplicar(requisitos, parametros, documentos)` sin red ni LLM.
+  Una declaración es un documento con tabla «Pregunta» + «Respuesta…». Patrones: respuesta que no es un «Sí» limpio
+  («Sí, salvo/aunque/pero…» cuenta como parcial; «No aplica» y vacía no se emiten), subcontrata sin autorización ↔ la
+  pregunta que la exige (por su texto), certificado caducado en `Documento.fecha` y formación más antigua que el
+  `Parametro` de formación. Medido sobre la salida de main + el módulo: 18/18 en HAL y AER, 0 FP, F1 sin núcleo 0,679 →
+  0,762. En las 6 declaraciones sin clave, 7–10 filas por documento (HAL 10, AER 8). Lo engancha el puesto 5.
+
+- **Cruces (issue-8)**: `src/agentes/cruces.py`, misma interfaz. Fila con «Requisito» + «Valor/Plazo…» cuyos números no
+  están en el requisito citado → «Tabla N (§x) ↔ ID»; matriz con «Requisito» + «Método» frente al documento verificado
+  (el que tiene la mayoría de sus IDs): ID inexistente, método «N/A» o método de catálogo distinto del «Verif.»; informe
+  que verifica otro documento y deja fuera requisitos (cubre ≥ 75 %) → «Tabla N (§x), documento completo». Cláusula del
+  requisito citado o IS.I.OR.210. Sin núcleo, sobre main + proveedores: 0,868 → 0,893 (+7, P 1,000); con núcleo, 0 FP.
+
+## Coste de Azure del extractor por ejecución (26/11, 75 PDF en frío, sin caché)
+- **Document Intelligence ('prebuilt-layout')**: 13 llamadas, una por escaneado: 8 SUP-SEC (4 páginas cada uno),
+  AUD-2026-01/02/03 (4) y ACT-RD-2025/2026 (3). **50 páginas en total.** Los otros 62 PDF tienen texto y no se envían.
+- **Visión (plan B)**: **0 llamadas.** Solo se usa si Document Intelligence falla en un documento o en una página. En
+  el peor caso (DI caído entero) serían 50 llamadas, una por página. Las figuras (59 llamadas de visión) son del
+  puesto 4, no del extractor.
+- Con la caché (`cache/ocr/`, por hash del PDF), la segunda ejecución hace 0 llamadas. Los diagnósticos
+  (`--escaneados-sinteticos`) no forman parte de la ejecución: su coste va aparte.
+
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
 - 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**; con el OCR en caché y sin caché de extracción, 53 s
   (26/11; una pasada de 429 s el mismo día fue la máquina, no el código: medido documento a documento). Con caché caliente: ~4 s. Diagnóstico: ~18 s.
@@ -77,6 +99,8 @@
   hilos). **Sin medir en frío**: la medición se paró a propósito porque 2 min 49 s sobra para los 45 min del jueves.
 
 ## Pendiente
+- OCR de SUP-SEC-FOR: P-22 sale dos veces (fila partida, una con la respuesta vacía) y por eso todas sus filas llevan la
+  respuesta en la ubicación; SUP-SEC-VIG: el pie de la Tabla 4 no se lee y la tabla sale como «§5». SUP-SEC-VIG «r 14».
 - Ver docstrings de cada archivo: plan de la versión real.
 - Rendimiento (si hiciera falta): medir en frío el solape del OCR; `find_tables` solo en páginas con pie «Tabla N.» o
   con rejilla; cargar el modelo ONNX una vez fuera del primer documento.
@@ -120,6 +144,22 @@
 - Medición (C2L/MPS/MDR, extractor de main): auditor solo 14/14, P 1,00 · R 0,24 · F1 0,39, cláusula 100 %;
   combinado con reglas F1 0,69. Corpus completo: 1 635 unidades → 259 llamadas, ~8 min.
 - Pendiente: No verificable, Trazabilidad incorrecta (cláusula declarada que no corresponde) y Cobertura faltante.
+- Trazabilidad incorrecta (issue-23), en los mismos lotes y sin llamadas de más: el LLM compara el contenido con la
+  cláusula declarada (cola «Tipo · IS.I.OR.2xx · Verif.») y propone la correcta; el lote lleva también la que
+  declara el apartado como pista. Filtros en código: se descarta si el requisito no declara un punto, si la
+  propuesta coincide con una declarada o si la cola coincide con la de su apartado y la propuesta no es de ese
+  apartado. Ese último quita los «revisar logs → 220» de §6.5 y «detectar interferencias → 220» de §6.16: el
+  documento los clasifica así de forma coherente, y en la clave no son defecto. Dentro del auditor, Trazabilidad
+  cede ante cualquier otro defecto del requisito. Frente a las reglas manda la confianza (0,95 con citas
+  literales > 0,9).
+  Medición (C2L/MPS/MDR, `datos/medir_todo.py`): combinado F1 0,759 → 0,782 (P 0,82 → 0,83, R 0,71 → 0,74,
+  cláusula 90 → 93 %); auditor solo 0,513 → 0,568 con P 1,00. Mismas 37 llamadas; en frío, +15 s de reloj
+  (86 → 100 s) y +5 % de entrada. En OPC/TLM (fuera de la clave) salen OPC-SEC-039 (recuperación declarada 245 → 220)
+  y TLM-SEC-057 (registro de cambios declarado 240 → 255).
+  Umbral propio de 0,8 para Trazabilidad (`UMBRAL_TRAZABILIDAD`): en los 56 documentos sin clave, 13 → 11 filas (los
+  dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
+  Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
+  R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
