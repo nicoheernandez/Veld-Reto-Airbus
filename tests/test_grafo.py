@@ -16,7 +16,7 @@ import src.grafo as grafo
 import src.informe as informe
 from src.agentes import auditor, critico, extractor, figuras, reglas
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito
+from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento
 from src.grafo import construir, ejecutar, reanudar, revisar_en_consola, supervisor
 from src.informe import validar_csv
 
@@ -42,10 +42,16 @@ def sin_vision(monkeypatch):
 MODULO_EXTRA = grafo.modulo_extra  # el de verdad, para los tests que usan los módulos si existen
 
 
+SALUD_VACIA = types.SimpleNamespace(evaluar=lambda rutas, **kw: [])  # stub de src/agentes/salud.py (puesto 1)
+
+
 @pytest.fixture(autouse=True)
 def sin_reglas_extra(monkeypatch):
-    """El grafo no depende de los módulos de reglas extra (puesto 1): cada test pone los que necesita."""
-    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: None)
+    """El grafo no depende de los módulos del puesto 1 (reglas extra y salud): cada test pone los que necesita.
+
+    Salud es un stub que no da semáforo: sin el módulo, el grafo deja un error y los tests que miran `errores` fallarían.
+    """
+    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: SALUD_VACIA if nombre == grafo.SALUD else None)
 
 
 @pytest.fixture
@@ -118,7 +124,7 @@ def leer_csv(ruta):
 def test_supervisor_solo_mira_banderas():
     estado = {}
     orden = []
-    banderas = {"extractor": "extraccion_hecha", "auditor": "auditor_hecho", "figuras": "figuras_hechas",
+    banderas = {"extractor": "extraccion_hecha", "salud": "salud_hecha", "auditor": "auditor_hecho", "figuras": "figuras_hechas",
                 "reglas": "reglas_hechas", "trazabilidad": "trazabilidad_hecha", "critico": "critica_hecha",
                 "revision_humana": "revision_hecha"}
     for _ in banderas:
@@ -343,7 +349,10 @@ def pasa(estado):
 
 
 def modulos(**por_nombre):
-    """`modulo_extra` de mentira: el módulo de cada nombre, o una función que lo «importa» (y puede fallar)."""
+    """`modulo_extra` de mentira: el módulo de cada nombre, o una función que lo «importa» (y puede fallar).
+
+    Salud, si no se dice otra cosa, es el stub sin semáforo (ver `sin_reglas_extra`)."""
+    por_nombre = {grafo.SALUD: SALUD_VACIA, **por_nombre}
     return lambda nombre: (v() if callable(v := por_nombre.get(nombre)) else v)
 
 
@@ -507,6 +516,117 @@ def test_dos_etapas_con_el_mismo_id_no_se_pisan(simular, salida, monkeypatch):
         ("H-101", "auditor"), ("H-101-2", "regla"), ("H-101-3", "critico")]
 
 
+# ---------------------------------------------------------------- Salud por documento (semáforo, detrás del extractor)
+
+TRES = [{"archivo": "SRS-SEC-DEMO.pdf", "codigo": "SRS-SEC-DEMO", "estado": "verde", "motivos": []},
+        {"archivo": "REG-DEMO.pdf", "codigo": "REG-DEMO", "estado": "Ámbar", "motivos": ["3 de 12 filas sin fecha"]},
+        {"archivo": "ESCANEO.pdf", "codigo": "", "estado": "rojo", "motivos": ["0 requisitos en 4 páginas"]}]
+
+
+def salud_con(evaluar):
+    """`modulo_extra` con un salud.py de mentira (la firma del puesto 1); lo demás, sin módulo."""
+    return modulos(salud=types.SimpleNamespace(evaluar=evaluar))
+
+
+def tres_estados(vistos=None):
+    """`evaluar` de mentira que da un documento de cada color y apunta con qué se le llama."""
+    def evaluar(rutas, documentos=None, requisitos=None, avisos=None):
+        if vistos is not None:
+            vistos.append({"rutas": rutas, "documentos": documentos, "requisitos": requisitos, "avisos": avisos})
+        return [dict(s) for s in TRES]
+    return evaluar
+
+
+def test_la_salud_va_justo_detras_del_extractor_y_llega_al_informe(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(extractor, "documentos", lambda rutas: [DOC], raising=False)
+    monkeypatch.setattr(extractor, "avisos", lambda rutas: ["ESCANEO.pdf: escaneado, se lee con OCR"], raising=False)
+    vistos = []
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(tres_estados(vistos)))
+    (pdf := salida.parent / "SRS-SEC-DEMO.pdf").write_bytes(b"%PDF-1.4")  # el informe calcula su sha256
+    final = correr(documentos=[str(pdf)])
+    assert list(final["tiempos"])[:3] == ["extractor", "salud", "auditor"] and final["errores"] == []
+    [v] = vistos  # lo que dejó el extractor, antes del auditor
+    assert v["rutas"] == [str(pdf)] and v["documentos"] == [DOC] and v["requisitos"] == [REQ]
+    assert "ESCANEO.pdf: escaneado, se lee con OCR" in v["avisos"]
+    assert [(s.codigo, s.estado, s.motivos) for s in final["salud"]] == [
+        ("SRS-SEC-DEMO", "verde", []), ("REG-DEMO", "ambar", ["3 de 12 filas sin fecha"]),
+        ("", "rojo", ["0 requisitos en 4 páginas"])]
+    guardado = json.loads((salida / "informe.json").read_text(encoding="utf-8"))["salud"]
+    assert [s["estado"] for s in guardado] == ["verde", "ambar", "rojo"]
+    html = (salida / "informe.html").read_text(encoding="utf-8").split("Salud de los documentos", 1)[1]
+    assert "1 rojo" in html and "1 ámbar" in html and "1 verde" in html
+    assert "ESCANEO.pdf" in html and "3 de 12 filas sin fecha" in html
+
+
+def test_la_salud_no_cambia_lo_que_se_audita_ni_el_csv(simular, salida, monkeypatch):
+    """Aunque toque lo que recibe, el grafo solo se queda con el semáforo."""
+    simular([REQ], [hallazgo()])
+    final_sin = correr()
+    antes = (salida / "respuestas.csv").read_bytes()
+
+    def destrozar(rutas, documentos=None, requisitos=None, avisos=None):
+        for lista in (rutas, documentos, requisitos, avisos):
+            lista.clear()
+        return [dict(s) for s in TRES]
+
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(destrozar))
+    final = correr()
+    assert final["requisitos"] == final_sin["requisitos"] == [REQ]
+    assert [h.id for h in final["hallazgos"]] == [h.id for h in final_sin["hallazgos"]] == ["H-1"]
+    assert (salida / "respuestas.csv").read_bytes() == antes and len(final["salud"]) == 3
+
+
+def test_sin_modulo_de_salud_queda_un_error_y_se_sigue(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: None)
+    final = correr()
+    assert final["errores"] == [grafo.SIN_SALUD] and final["salud"] == []
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+    assert not re.match(r"^(\w+): ([A-Za-z_][\w.]*): ", grafo.SIN_SALUD)  # evaluacion.medir no la cuenta como etapa caída
+
+
+def test_un_modulo_de_salud_sin_evaluar_es_como_si_no_estuviera(monkeypatch):
+    monkeypatch.setattr(grafo, "modulo_extra", modulos(salud=types.SimpleNamespace(nodo=lambda estado: {})))
+    assert grafo.paso_salud({})["errores"] == [grafo.SIN_SALUD]
+
+
+def test_si_la_salud_lanza_queda_un_error_y_se_sigue(simular, salida, monkeypatch):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(lambda rutas, **kw: (_ for _ in ()).throw(RuntimeError("roto"))))
+    final = correr()
+    assert final["errores"] == ["salud: RuntimeError: roto"] and final["salud"] == []
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"} and final["auditor_hecho"]
+
+
+def test_un_semaforo_que_no_valida_se_quita_y_los_demas_se_quedan(monkeypatch):
+    raros = [*TRES, {"archivo": "MAL.pdf", "estado": "morado"}, {"estado": "verde"}, "no es un dict"]
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(lambda rutas, **kw: raros))
+    res = grafo.paso_salud({})
+    assert [s.estado for s in res["salud"]] == ["verde", "ambar", "rojo"]
+    [error] = res["errores"]
+    assert error.startswith("salud: 3 semáforos no validan") and "MAL.pdf" in error
+    assert not re.match(r"^(\w+): ([A-Za-z_][\w.]*): ", error)  # no es una etapa caída
+
+
+@pytest.mark.parametrize("devuelve", [[], None])
+def test_si_la_salud_no_da_nada_no_hay_semaforo_ni_error(monkeypatch, devuelve):
+    monkeypatch.setattr(grafo, "modulo_extra", salud_con(lambda rutas, **kw: devuelve))
+    assert grafo.paso_salud({}) == {"salud": [], "salud_hecha": True, "errores": []}
+
+
+def test_si_no_se_puede_importar_salud_queda_un_error(monkeypatch):
+    monkeypatch.setattr(grafo, "modulo_extra", modulos(salud=lambda: (_ for _ in ()).throw(SyntaxError("mal"))))
+    res = grafo.paso_salud({"requisitos": [REQ]})
+    assert res["errores"] == ["salud: SyntaxError: mal"] and res["salud_hecha"]
+
+
+def test_en_demo_sin_modulo_la_salud_sale_del_fixture(monkeypatch):
+    monkeypatch.setattr(grafo, "modulo_extra", lambda nombre: None)
+    res = grafo.paso_salud({"demo": True})
+    assert res["salud"] == cargar_fixture("salud_ejemplo", SaludDocumento) and "errores" not in res
+
+
 # ---------------------------------------------------------------- Figuras (visión)
 
 PROSA = Requisito(id="§2.2", texto="Todo el tráfico exterior termina en la DMZ antes de llegar a la zona operativa.",
@@ -556,7 +676,7 @@ def test_las_figuras_van_despues_del_auditor_y_antes_de_las_reglas(simular, sali
     de_vision, de_reglas = ver(monkeypatch, requisitos=[COMPLETADA], hallazgos=[de_figura()]), []
     monkeypatch.setattr(reglas, "nodo", lambda e: de_reglas.append(e) or {"hallazgos": e["hallazgos"]})
     final = correr()
-    assert list(final["tiempos"])[:5] == ["extractor", "auditor", "figuras", "reglas", "trazabilidad"]
+    assert list(final["tiempos"])[:6] == ["extractor", "salud", "auditor", "figuras", "reglas", "trazabilidad"]
     assert [[h.id for h in e["hallazgos"]] for e in (*de_vision, *de_reglas)] == [["H-1"], ["H-1", "VLM-001"]]
     assert [e["requisitos"] for e in (*de_vision, *de_reglas)] == [[FIGURA], [COMPLETADA]]
 

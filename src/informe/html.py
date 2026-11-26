@@ -111,7 +111,7 @@ def a_html(inf: InformeAuditoria, documentos: Sequence[Documento] = ()) -> str:
     orden = sorted(codigos, key=lambda c: (-defectos[c], c)) + ([""] if por_documento.get("") else [])
     ancla = {c: f"d{n}" for n, c in enumerate(orden)}
     cuerpo = [
-        _cabecera(inf, codigos, sin_auditar), _cifras(inf, filas, codigos),
+        _cabecera(inf, codigos, sin_auditar), _cifras(inf, filas, codigos), _salud(inf),
         _por_familia(filas.values(), familia, sin_auditar),
         '<div class="dos">',
         _barras("Tipos de defecto", "Tipo", [(t.value, sum(f.tipo == t for f in filas.values()), QUE_ES[t]) for t in TipoHallazgo]),
@@ -152,6 +152,27 @@ def _cifras(inf: InformeAuditoria, filas: dict[int, FilaSalida], codigos: list[s
     cobertura = (f"<details><summary>{len(sin_cita)} cláusulas de la norma sin ninguna cita en los hallazgos</summary>"
                  f'<p class="gris">{escape(", ".join(sin_cita))}</p></details>' if sin_cita else "")
     return f'<div class="cifras">{cajas}</div>{cobertura}'
+
+
+SEMAFORO = {"rojo": ("Rojo", "#dc3c3d"), "ambar": ("Ámbar", "#fbb315"), "verde": ("Verde", "#0aac23")}
+
+
+def _salud(inf: InformeAuditoria) -> str:
+    """Semáforo por documento: cuántos hay de cada color y por qué los que no están en verde. No son defectos."""
+    if not inf.salud:
+        return ""
+    cuenta = Counter(s.estado for s in inf.salud)
+    resumen = " · ".join(f'<span style="color:{color}">●</span> {cuenta[e]} {nombre.lower()}'
+                         for e, (nombre, color) in SEMAFORO.items())
+    orden = sorted((s for s in inf.salud if s.estado != "verde"), key=lambda s: (s.estado != "rojo", s.codigo or s.archivo))
+    cuerpo = "".join(
+        f'<tr><th scope="row">{escape(s.codigo or s.archivo)}</th>'
+        f'<td><span style="color:{SEMAFORO[s.estado][1]}">●</span> {SEMAFORO[s.estado][0]}</td>'
+        f'<td>{"<br>".join(escape(m) for m in s.motivos) or "<span class=gris>sin motivo</span>"}</td></tr>' for s in orden)
+    tabla = ('<table><thead><tr><th scope="col">Documento</th><th scope="col">Estado</th><th scope="col">Motivos</th></tr>'
+             f"</thead><tbody>{cuerpo}</tbody></table>" if cuerpo else '<p class="gris">Todos en verde.</p>')
+    return (f'<section><h2>Salud de los documentos</h2><p>{resumen} <small class="gris">(semáforo sin LLM; no son '
+            f"defectos ni salen en el CSV)</small></p>{tabla}</section>")
 
 
 def _por_familia(filas: Iterable[FilaSalida], familia: dict[str, str], sin_auditar: list[str]) -> str:
