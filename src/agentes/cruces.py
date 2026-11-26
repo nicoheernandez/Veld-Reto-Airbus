@@ -14,6 +14,15 @@ Todo se reconoce por las cabeceras y por los IDs, nunca por el nombre del docume
 - **cobertura**: un informe que verifica otro documento y deja fuera algunos de sus requisitos (cubre al menos el 75 %,
   así que pretende cubrirlos todos) → Cobertura faltante, una fila por tabla, en «Tabla N (§x), documento completo».
 
+- **clasificacion**: una fila con una columna «Clasificación» (Confidencial, Restringido…) y columnas de control
+  (cifrado, firma) cuyo valor es una negación seca («No», «Ninguno», no «No requerido») cuando el propio documento (una
+  frase con ese nivel, ese control y una obligación) o la tabla de clasificación del estándar vigente (fila de ese nivel
+  con el control a «Sí») lo exige → No cumple, en la ubicación de la fila. Una cabecera genérica («Cifrado») solo se
+  da por exigida si se exigen a la vez en reposo y en tránsito (o la frase no distingue).
+- **evidencia**: fila de una matriz de resultados con «Resultado» Conforme y «Evidencia» vacía o «—» → No verificable.
+- **fecha_plan**: fila con «Fecha» anterior a la aprobación del plan que declara el propio informe («El plan … se aprobó
+  el AAAA-MM-DD») → Inconsistencia. Las fechas se comparan en código.
+
 La cláusula es la que declara el requisito citado y, si no hay requisito (o para la cobertura), la del patrón
 (`CLAUSULA_POR_PATRON`). Cada hallazgo cita literalmente los dos lados: la fila y el requisito (o, si el requisito no
 existe, la frase del informe que nombra el documento verificado).
@@ -24,10 +33,20 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from src.agentes.reglas import CONFIANZA_REGLA, _punto, _sin_acentos, _sin_metadato_requisito
+from src.agentes.reglas import CONFIANZA_REGLA, _fecha, _punto, _sin_acentos, _sin_metadato_requisito
 from src.esquemas import Cita, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo, Veredicto
 
-CLAUSULA_POR_PATRON = {"valor": "IS.I.OR.210", "matriz": "IS.I.OR.210", "cobertura": "IS.I.OR.210"}
+CLAUSULA_POR_PATRON = {"valor": "IS.I.OR.210", "matriz": "IS.I.OR.210", "cobertura": "IS.I.OR.210",
+                       "clasificacion": "IS.I.OR.210", "evidencia": "IS.I.OR.210", "fecha_plan": "IS.I.OR.210"}
+# Niveles de clasificación que piden protección (los bajos, «Público» e «Interno», no entran: el estándar no exige
+# cifrado en reposo para ellos y una fila «Interno · No» no es un defecto).
+NIVELES_PROTEGIDOS = ("confidencial", "restringid", "secret", "reservad")
+NEGACION = {"no", "ninguno", "ninguna", "sin cifrar", "sin cifrado", "sin firma", "no cifrado", "no firmado"}
+AFIRMACION = re.compile(r"^(si|obligatori|requerid|exigid|aes|tls)")
+OBLIGACION = re.compile(r"\b(debe\w*|deber\w*|han de|ha de|van|iran|se exige|obligatori\w*|requier\w*|se cifra\w*)\b")
+SIN_EVIDENCIA = {"", "—", "-", "–", "n/a", "ninguna", "ninguno", "sin evidencia"}
+RE_APROBACION_PLAN = re.compile(r"\bplan\b[^.]{0,80}?\baprob\w*\s+(?:el\s+|en\s+|con fecha\s+)?"
+                                r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})")
 RE_ID_REQ = re.compile(r"[A-Z][A-Z0-9]{1,5}(?:-[A-Z0-9]{2,5})*-\d{2,4}")
 RE_NUMERO = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])")
 RE_VERIF = re.compile(r"Verif\.:\s*([^.·]+)")
@@ -217,6 +236,134 @@ def _cobertura(filas: list[Requisito], destino: str, ind: _Indice) -> list[Halla
         citas, "cobertura", ubicacion=f"{ind.ubic_tabla(filas[0])}, documento completo", otros=[frase, *reqs])]
 
 
+def _control(cabecera: str) -> tuple[str, str | None] | None:
+    """('cifrado', 'reposo' | 'transito' | None) o ('firma', None) según la cabecera; None si no es un control."""
+    h = _n(cabecera)
+    if "firm" in h:
+        return "firma", None
+    if "cifr" in h:
+        return "cifrado", "reposo" if "reposo" in h else "transito" if "transito" in h else None
+    return None
+
+
+def _nivel(valor: str | None) -> str | None:
+    v = _n(valor)
+    return next((n for n in NIVELES_PROTEGIDOS if v.startswith(n)), None)
+
+
+def _frases(texto: str) -> list[str]:
+    return [f.strip() for f in re.split(r"(?<=[.;])\s+|\n+", texto or "") if f.strip()]
+
+
+class _Exigencias:
+    """Qué controles se exigen a cada nivel: la tabla de clasificación del estándar vigente (filas con una columna
+    «Nivel»/«Clasificación» y controles a «Sí») y las frases de obligación del propio documento o del estándar."""
+
+    def __init__(self, requisitos: list[Requisito], documentos: list[Documento] | None):
+        self.estandar = {d.codigo for d in documentos or [] if d.nivel == "estandar" and d.vigente is not False}
+        self.tabla: dict[tuple[str, str, str | None], Requisito] = {}
+        self.frases: dict[str, list[tuple[Requisito, str]]] = {}
+        for r in requisitos:
+            if r.documento in self.estandar and r.canal == "tabla" and r.columnas:
+                col = _columna(r, "nivel", "clasific")
+                nivel = _nivel(col[1]) if col else None
+                for k, v in r.columnas.items():
+                    if nivel and (c := _control(k)) and AFIRMACION.match(_n(v)):
+                        self.tabla.setdefault((nivel, *c), r)
+            elif r.canal == "prosa" and r.documento:
+                for f in _frases(r.texto):
+                    nf = _n(f)
+                    if ("cifr" in nf or "firm" in nf) and _nivel_en(nf) and OBLIGACION.search(nf):
+                        self.frases.setdefault(r.documento, []).append((r, f))
+
+    def exige(self, documento: str, nivel: str, control: tuple[str, str | None]) -> list[tuple[Requisito, str]]:
+        """Las citas que exigen ese control a ese nivel (vacío si nada lo exige)."""
+        tipo, sub = control
+        raiz = "firm" if tipo == "firma" else "cifr"
+        out = []
+        for d in [documento, *sorted(self.estandar - {documento})]:
+            for r, f in self.frases.get(d, []):
+                nf = _n(f)
+                subs = {s for s in ("reposo", "transito") if s in nf}
+                if raiz in nf and nivel in nf and (not subs or (sub in subs if sub else len(subs) == 2)):
+                    out.append((r, f))
+        filas = [self.tabla.get((nivel, tipo, sub))] if sub or tipo == "firma" else (
+            [self.tabla.get((nivel, tipo, None))] if (nivel, tipo, None) in self.tabla else
+            [self.tabla.get((nivel, tipo, "reposo")), self.tabla.get((nivel, tipo, "transito"))])
+        if all(filas):
+            out += [(f, f.texto) for i, f in enumerate(filas) if f not in filas[:i]]
+        return out
+
+
+def _nivel_en(texto_n: str) -> bool:
+    return any(n in texto_n for n in NIVELES_PROTEGIDOS)
+
+
+def _clasificacion(requisitos: list[Requisito], exig: _Exigencias) -> list[Hallazgo]:
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas or not r.documento or r.documento in exig.estandar:
+            continue
+        col = _columna(r, "clasific")
+        nivel = _nivel(col[1]) if col else None
+        if not nivel:
+            continue
+        fallos = [(k, v, c) for k, v in r.columnas.items() if (c := _control(k)) and _n(v) in NEGACION]
+        citas_exig: list[tuple[Requisito, str]] = []
+        negados = []
+        for k, v, c in fallos:
+            if ex := exig.exige(r.documento, nivel, c):
+                negados.append(f"{k}: {v}")
+                citas_exig += [e for e in ex if e not in citas_exig]
+        if not negados:
+            continue
+        literal = f"{col[0]}: {col[1]} · " + " · ".join(negados)
+        fuentes = [e for e in citas_exig if e[0].documento == r.documento][:2] + [
+            e for e in citas_exig if e[0].documento != r.documento][:1]
+        out.append(_hallazgo(
+            r, TipoHallazgo.NO_CUMPLE, CLAUSULA_POR_PATRON["clasificacion"],
+            f"Información «{col[1]}» con «{' · '.join(negados)}», pero se exige ese control para ese nivel: "
+            + "; ".join(f"{e[0].documento}: «{e[1][:200]}»" for e in fuentes) + ".",
+            [_cita(r, literal), *[_cita(e[0], e[1]) for e in fuentes]], "clasificacion",
+            otros=[e[0] for e in fuentes]))
+    return out
+
+
+def _evidencia_y_fecha(requisitos: list[Requisito], ind: _Indice) -> list[Hallazgo]:
+    """Matriz de resultados: «Conforme» sin evidencia; prueba fechada antes de aprobarse el plan del propio informe."""
+    aprobado: dict[str, tuple[Requisito, str, object]] = {}
+    for doc, prosa in ind.prosa_doc.items():
+        for p in prosa:
+            for f in _frases(p.texto):
+                if (m := RE_APROBACION_PLAN.search(f)) and (d := _fecha(m.group(1))) and doc not in aprobado:
+                    aprobado[doc] = (p, f, d)
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas or not r.documento:
+            continue
+        res = _columna(r, "resultado")
+        if not res or not _n(res[1]).startswith("conforme"):
+            continue
+        ev = _columna(r, "evidencia")
+        if ev and _n(ev[1]) in SIN_EVIDENCIA:
+            lit = f"{res[0]}: {res[1]} · {ev[0]}: {ev[1] or 'vacía'}"
+            out.append(_hallazgo(
+                r, TipoHallazgo.NO_VERIFICABLE, CLAUSULA_POR_PATRON["evidencia"],
+                f"Resultado «{res[1]}» sin evidencia asociada («{ev[0]}: {ev[1] or 'vacía'}»): no se puede comprobar.",
+                [_cita(r, lit)], "evidencia"))
+            continue
+        fecha = next(((k, v) for k, v in r.columnas.items() if _n(k) == "fecha" or _n(k).startswith("fecha de ej")
+                      or _n(k).startswith("fecha de prueba")), None)
+        if fecha and r.documento in aprobado and (d := _fecha(fecha[1])) and d < aprobado[r.documento][2]:
+            p, frase, d_plan = aprobado[r.documento]
+            out.append(_hallazgo(
+                r, TipoHallazgo.INCONSISTENCIA, CLAUSULA_POR_PATRON["fecha_plan"],
+                f"Prueba fechada el {d.isoformat()}, {(d_plan - d).days} días antes de la aprobación del plan de "
+                f"verificación ({d_plan.isoformat()}): «{frase}».",
+                [_cita(r, f"{fecha[0]}: {fecha[1]}"), _cita(p, frase)], "fecha_plan", otros=[p]))
+    return out
+
+
 def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
             documentos: list[Documento] | None = None) -> list[Hallazgo]:
     """Hallazgos de los cruces, ordenados por (documento, ubicación) y sin duplicados."""
@@ -230,6 +377,7 @@ def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
         out += _valor(filas, ind)
         if any(_columna(f, "metodo") for f in filas) and (destino := ind.verificado(filas)):
             out += _matriz(filas, destino, ind) + _cobertura(filas, destino, ind)
+    out += _clasificacion(requisitos, _Exigencias(requisitos, documentos)) + _evidencia_y_fecha(requisitos, ind)
     vistos: set[tuple[str | None, str | None]] = set()
     unicos = []
     for h in sorted(out, key=lambda h: (h.documento or "", h.ubicacion or "")):

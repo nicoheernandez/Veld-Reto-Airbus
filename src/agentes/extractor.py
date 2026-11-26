@@ -1360,6 +1360,85 @@ def enderezar(poligono: list[float], angulo: float, ancho: float, alto: float) -
     return out
 
 
+RE_VALOR_Y_MARCA = re.compile(r"^(.+?)\s+(\S{1,3})$")
+FUSION_MIN_CELDAS, FUSION_MAX_MARCAS = 2, 3
+
+
+def _cabecera_conocida(cabecera: str, otras: list[list[str]]) -> tuple[str, str] | None:
+    """Dos cabeceras seguidas de otra tabla del mismo documento que juntas dan exactamente el texto fundido
+    («Corregida» + «Copia repetida»). El extractor no tiene un vocabulario de cabeceras propio: solo el documento."""
+    clave = " ".join(cabecera.split()).casefold()
+    for cab in otras:
+        for a, b in zip(cab, cab[1:]):
+            if a.strip() and b.strip() and " ".join(f"{a} {b}".split()).casefold() == clave:
+                return a.strip(), b.strip()
+    return None
+
+
+def _forma_doble(cabecera: str, celdas: list[str]) -> bool:
+    """TODAS las celdas no vacías (y al menos 2: nunca por una sola) son «<valor> <marca>» con el valor de la misma
+    forma (cifras → 9, letras → a) y la marca de ≤ 3 caracteres con ≤ 3 valores distintos (Sí/No), y la cabecera
+    tiene ≥ 2 palabras. «Fallo de verificación» no lo es: su última palabra es larga y varía."""
+    llenas = [c.strip() for c in celdas if c.strip()]
+    if len(cabecera.split()) < 2 or len(llenas) < FUSION_MIN_CELDAS:
+        return False
+    partes = [m.groups() for c in llenas if (m := RE_VALOR_Y_MARCA.match(c))]
+    return (len(partes) == len(llenas) and len({m for _, m in partes}) <= FUSION_MAX_MARCAS
+            and len({_forma(v) for v, _ in partes}) == 1)
+
+
+def partir_columnas_fundidas(tablas: list[Tabla]) -> int:
+    """Parte en dos las columnas que el OCR ha fundido (Document Intelligence a veces da 4 columnas donde hay 5, sin
+    columnSpan: cabecera «Corregida Copia repetida» y celdas «2026-01-06 08:43 Sí»). Solo tablas de OCR; cambia las
+    filas en su sitio y devuelve cuántas columnas ha partido. Se parte si (a) la cabecera es exactamente la unión de
+    dos cabeceras seguidas de otra tabla del documento, o (b) todas las celdas no vacías tienen la misma forma doble;
+    en (b) sin cabeceras conocidas, la primera palabra va al valor y el resto a la marca (`docs/decisiones.md`).
+    Las celdas sin la forma doble se quedan enteras en la primera columna."""
+    partidas = 0
+    for t in tablas:
+        if len(t.filas) < 2:
+            continue
+        otras = [o.filas[0] for o in tablas if o is not t and o.filas]
+        cab = t.filas[0]
+        j = 0
+        while j < len(cab):
+            # Dos columnas seguidas con la misma cabecera son una celda con columnSpan = 2 que el HTML repite: se
+            # reparte en ese mismo par (solo las filas repetidas), sin añadir columnas.
+            doble = j + 1 < len(cab) and " ".join(cab[j].split()).casefold() == " ".join(cab[j + 1].split()).casefold()
+            if doble:
+                celdas = [f[j] for f in t.filas[1:] if j + 1 < len(f) and f[j] == f[j + 1]]
+            else:
+                celdas = [f[j] if j < len(f) else "" for f in t.filas[1:]]
+            par = _cabecera_conocida(cab[j], otras)
+            if (par or _forma_doble(cab[j], celdas)) and doble:
+                a, b = par or tuple(cab[j].split(maxsplit=1))
+                partidas += 1
+                nuevas = [cab[:j] + [a, b] + cab[j + 2:]]
+                for f in t.filas[1:]:
+                    m = RE_VALOR_Y_MARCA.match(f[j].strip()) if j + 1 < len(f) and f[j] == f[j + 1] else None
+                    nuevas.append(f[:j] + list(m.groups()) + f[j + 2:] if m else f)
+                t.filas = nuevas
+                cab = t.filas[0]
+                j += 2
+                continue
+            if par or _forma_doble(cab[j], celdas):
+                a, b = par or tuple(cab[j].split(maxsplit=1))
+                partidas += 1
+                nuevas = [cab[:j] + [a, b] + cab[j + 1:]]
+                for f in t.filas[1:]:
+                    if j >= len(f):
+                        nuevas.append(f)
+                        continue
+                    m = RE_VALOR_Y_MARCA.match(f[j].strip())
+                    valor, marca = m.groups() if m else (f[j], "")
+                    nuevas.append(f[:j] + [valor, marca] + f[j + 1:])
+                t.filas = nuevas
+                cab = t.filas[0]
+                j += 1
+            j += 1
+    return partidas
+
+
 def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     """Convierte el resultado de Document Intelligence en la misma estructura `Pdf` que sale de PyMuPDF, para que
     cabecera, prosa, tablas y figuras de los escaneados pasen por el mismo código.
@@ -1392,6 +1471,8 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
             continue
         if tabla:
             tablas.append(tabla)
+    if partidas := partir_columnas_fundidas(tablas):
+        _log.info("%s: %d columnas fundidas por el OCR partidas en dos", ruta.name, partidas)
     textos, lineas, de_margen = [], [], set()
     for p in paginas:
         try:
@@ -2815,6 +2896,9 @@ class Extraccion:
     requisitos: list[Requisito]
     figuras: list[tuple[dict, bytes]] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    # Caracteres (sin espacios) del texto de cada página: lo usa `salud.py` para las páginas sin texto sin releer el PDF.
+    # None en las cachés de antes de que existiera.
+    caracteres_pagina: list[int] | None = None
 
 
 @lru_cache(maxsize=1)
@@ -2864,7 +2948,8 @@ def _calcular(ruta: Path) -> tuple[Extraccion, bool]:
             + etapa("las tablas", _tablas, pdf, doc, apartados, pies)
             + etapa("las figuras", _figuras_requisitos, doc, pies))
     figuras = etapa("el recorte de las figuras", _figuras_de, pdf, doc, pies)
-    return Extraccion(doc, reqs, figuras, avisos), not (pdf.escaneado and not pdf.ocr)
+    caracteres = [len("".join(t.split())) for t in pdf.textos]
+    return Extraccion(doc, reqs, figuras, avisos, caracteres), not (pdf.escaneado and not pdf.ocr)
 
 
 def _guardar_cache(f: Path, ext: Extraccion) -> None:
@@ -2877,7 +2962,8 @@ def _guardar_cache(f: Path, ext: Extraccion) -> None:
         (pngs / f"{meta['sha256']}.png").write_bytes(png)
     datos = {"documento": ext.documento.model_dump(mode="json"),
              "requisitos": [r.model_dump(mode="json") for r in ext.requisitos],
-             "figuras": [meta for meta, _ in ext.figuras], "avisos": ext.avisos}
+             "figuras": [meta for meta, _ in ext.figuras], "avisos": ext.avisos,
+             "caracteres_pagina": ext.caracteres_pagina}
     tmp = f.with_suffix(f".{os.getpid()}.tmp")  # escritura atómica: varios procesos pueden coincidir
     tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, f)
@@ -2894,7 +2980,8 @@ def _cargar_cache(f: Path, ruta: Path) -> Extraccion | None:
     doc = Documento.model_validate(datos["documento"])
     # Lo que depende de dónde está el fichero, no de su contenido, se recalcula.
     doc.ruta, doc.familia, doc.vigente = str(ruta), _familia(ruta), None
-    return Extraccion(doc, [Requisito.model_validate(r) for r in datos["requisitos"]], figuras, datos.get("avisos", []))
+    return Extraccion(doc, [Requisito.model_validate(r) for r in datos["requisitos"]], figuras, datos.get("avisos", []),
+                      datos.get("caracteres_pagina"))
 
 
 _memoria: dict[tuple[str, str, bool], Extraccion] = {}
@@ -2930,6 +3017,24 @@ def extraer_pdf(ruta: str | Path) -> Extraccion:
                 _log.warning("No se pudo guardar la caché de %s: %s", ruta.name, motivo_error(e, ruta))
     _memoria[clave] = ext
     return ext
+
+
+def extraccion_en_cache(ruta: str | Path) -> Extraccion | None:
+    """La extracción de un PDF si ya está hecha (en memoria o en la caché de disco); nunca lee ni extrae el PDF y nunca
+    lanza. La usa `salud.py`."""
+    try:
+        ruta = Path(ruta)
+        sha = _sha(ruta)
+        clave = (sha, str(ruta.resolve()), OCR_ACTIVO)
+        if clave in _memoria:
+            return _memoria[clave]
+        f = _cache_extraccion(sha)
+        if not (CACHE_ACTIVA and f.exists()) or (ext := _cargar_cache(f, ruta)) is None:
+            return None
+        _memoria[clave] = ext
+        return ext
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def extraer_o_aviso(ruta: Path) -> tuple[Extraccion | None, str | None]:

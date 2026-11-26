@@ -1,6 +1,7 @@
 """Tests del auditor (puesto 2). Sin red: el LLM se sustituye por un doble."""
 
 import json
+import time
 
 from src.agentes import auditor
 from src.agentes.comun import cargar_fixture
@@ -82,6 +83,12 @@ def llm(monkeypatch):
     return instalar
 
 
+def _llamada_lote(falso, ubicacion):
+    """La llamada de lote que lleva esa ubicación. Las llamadas van en paralelo: el orden de `falso.llamadas` no es fijo."""
+    return next(m for m in falso.llamadas
+                if m[0]["content"].startswith(auditor.PROMPT_SISTEMA[:40]) and f"«{ubicacion}»" in m[1]["content"])
+
+
 def _auditar(reqs, **kw):
     return auditor.auditar(reqs, PARAMETROS, DOCUMENTOS, normas=NORMAS, cache=kw.pop("cache", None), **kw)
 
@@ -103,7 +110,7 @@ def test_lotes_por_documento_y_una_llamada_de_contradicciones(llm):
 def test_prompt_lleva_normas_parametros_y_tipo_de_documento(llm):
     falso = llm()
     _auditar([_req(1)])
-    sistema, usuario = falso.llamadas[0][0]["content"], falso.llamadas[0][1]["content"]
+    sistema, usuario = (m["content"] for m in _llamada_lote(falso, "DEM-SEC-001 (§6.1)"))
     assert all(c.id in sistema for c in NORMAS)
     assert PARAMETROS[0].texto in sistema
     assert "Especificación de ejemplo" in usuario and "«DEM-SEC-001 (§6.1)»" in usuario
@@ -208,8 +215,8 @@ def test_nodo_real_con_none_funciona(llm, monkeypatch):
     res = auditor.nodo({"requisitos": [_req(1)], "parametros": None, "documentos_info": None})
     [h] = res["hallazgos"]
     assert h.ubicacion == "DEM-SEC-001 (§6.1)" and "auditor: veredicto inicial" in h.traza
-    assert "(no disponibles)" in falso.llamadas[0][0]["content"]  # sin STD
-    assert "desconocido" in falso.llamadas[0][1]["content"]  # sin documentos_info
+    sistema, usuario = (m["content"] for m in _llamada_lote(falso, "DEM-SEC-001 (§6.1)"))
+    assert "(no disponibles)" in sistema and "desconocido" in usuario  # sin STD ni documentos_info
 
 
 # ---------------------------------------------------------------- STD por apartados (Clausula tipo estandar)
@@ -228,7 +235,7 @@ def test_estandar_por_apartados_va_al_prompt_y_su_cita_apunta_al_apartado(llm):
     literal = STD[0].texto.split(".")[0]
     falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=f"«{literal}»")})
     [h] = auditor.auditar([_req(1)], PARAMETROS, DOCUMENTOS, estandar=STD, normas=NORMAS, cache=None)
-    sistema = falso.llamadas[0][0]["content"]
+    sistema = _llamada_lote(falso, "DEM-SEC-001 (§6.1)")[0]["content"]
     assert f"### {STD[0].id}" in sistema and STD[0].texto in sistema
     assert f"- [{PARAMETROS[0].fuente}]" not in sistema  # con apartados no va la lista de parámetros
     assert h.citas[1].clausula_id == STD[0].id and h.citas[1].tipo.value == "estandar"
@@ -299,9 +306,19 @@ def test_cobertura_en_documento_con_ids_va_al_capitulo(llm):
     assert "### §6.1 (declara IS.I.OR.210)" in cob[1]["content"] and "El sistema registrará los accesos." in cob[1]["content"]
 
 
-def test_cobertura_de_un_punto_no_declarado_se_descarta(llm):
+def test_cobertura_lleva_la_clausula_de_lo_que_falta_aunque_no_este_declarada(llm):
     llm(cobertura=[_faltante(clausula="IS.I.OR.230")])  # el documento solo declara IS.I.OR.210
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.tipo.value == "Cobertura faltante" and h.clausula == "IS.I.OR.230"
+
+
+def test_cobertura_fuera_de_los_puntos_200_260_se_descarta(llm):
+    llm(cobertura=[_faltante(clausula="IS.I.OR.999")])
     assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_prompt_de_cobertura_pide_la_clausula_de_lo_que_falta():
+    assert "de la obligación que FALTA" in auditor.PROMPT_COBERTURA and "IS.I.OR.230" in auditor.PROMPT_COBERTURA
 
 
 def test_cobertura_en_documento_por_apartados_va_al_apartado(llm):
@@ -372,7 +389,7 @@ def test_lote_lleva_la_clausula_que_declara_el_apartado(llm):
     cab = Requisito(id="§6.1", texto="Introducción del apartado.", documento="SRS-SEC-DEMO", ubicacion="§6.1",
                     seccion="6.1", clausula_declarada="IS.I.OR.235")
     _auditar([cab, _req(1), _req(2)])
-    lote = falso.llamadas[0][1]["content"]
+    lote = _llamada_lote(falso, "DEM-SEC-001 (§6.1)")[1]["content"]
     assert "apartado: 6.1 (el apartado declara IS.I.OR.235) | cláusula declarada: IS.I.OR.210" in lote
     pares = next(m for m in falso.llamadas if m[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]))
     assert "el apartado declara" not in pares[1]["content"]  # contradicciones: sin cambios
@@ -410,6 +427,76 @@ def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
     assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
     assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
     assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
+
+
+# ---------------------------------------------------------------- Alcance, equivalencia con el estándar y ubicación
+
+def _param(texto, valor, unidad, comparacion="max"):
+    return Parametro(clave="p", valor=valor, unidad=unidad, texto=texto, fuente="STD-SEC-001 v3.0 §5",
+                     comparacion=comparacion)
+
+
+REVISION = _param("Revisión del inventario: Al menos cada 12 meses y ante cambios relevantes", 12, "meses")
+
+
+@pytest.mark.parametrize("texto, descarta", [
+    ("El inventario se revisará cada 9 meses y ante cambios relevantes.", True),   # más estricto, misma fórmula
+    ("El inventario se revisará cada 12 meses.", True),                             # igual
+    ("El inventario se revisará cada 18 meses.", False),                            # más laxo
+    ("El inventario se revisará cada 2 años.", False),                              # más laxo en otra unidad
+    ("El inventario se revisará periódicamente.", False),                           # sin cifra: decide el LLM
+])
+def test_igual_o_mas_estricto_que_el_estandar(texto, descarta):
+    assert bool(auditor._igual_o_mas_estricto(texto, REVISION.texto, [REVISION])) is descarta
+
+
+def test_minimo_del_estandar_y_cita_de_otro_concepto():
+    longitud = _param("Longitud mínima de contraseña: 14 caracteres", 14, "caracteres", "min")
+    assert auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 10 caracteres.", longitud.texto, [longitud])
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "otro texto de 14 caracteres", [longitud])
+    # sin cifra en la cita, la objeción no es numérica: decide el LLM
+    assert not auditor._igual_o_mas_estricto("Contraseñas de 16 caracteres.", "Longitud mínima de contraseña", [longitud])
+
+
+def test_parametro_con_varios_aspectos_solo_descarta_el_aspecto_numerico():
+    curso = _param("Curso de seguridad: Antes de operar el sistema; repetición cada 12 meses", 12, "meses")
+    tarde = "El operador hará el curso de seguridad dentro de los 12 meses siguientes a empezar a operar."
+    assert not auditor._igual_o_mas_estricto(tarde, curso.texto, [curso])  # el defecto es «antes de operar»
+    assert not auditor._igual_o_mas_estricto(tarde, "Antes de operar el sistema", [curso])
+    assert auditor._igual_o_mas_estricto("El curso se repetirá cada 9 meses.", "repetición cada 12 meses", [curso])
+
+
+def test_no_cumple_igual_o_mas_estricto_que_el_estandar_no_sale(llm):
+    req = Requisito(id="DEM-SEC-001", texto="El inventario se revisará cada 9 meses y ante cambios relevantes.",
+                    documento="SRS-SEC-DEMO", ubicacion="DEM-SEC-001 (§6.1)", seccion="6.1")
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="cada 9 meses", cita_norma=REVISION.texto)})
+    assert auditor.auditar([req], [REVISION], DOCUMENTOS, normas=NORMAS, cache=None) == []
+
+
+def test_la_ubicacion_sigue_a_la_cita_si_esta_en_otro_requisito_del_lote(llm):
+    reqs = [_req(1), _req(2, texto="Los cambios se aplicarán por el medio más ágil.")]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-002 (§6.2)" and h.requisito_ids == ["DEM-SEC-002"]
+
+
+def test_cobertura_lleva_el_alcance_declarado():
+    alcance = Requisito(id="§1", texto="Esta política regula el uso de soportes extraíbles.", documento="POL-DEMO",
+                        seccion="1. Objeto y alcance", clausula_declarada=None)
+    reqs = [alcance, _req(1, doc="POL-DEMO"), _req(2, doc="POL-DEMO")]
+    assert auditor.alcance_declarado(reqs) == "Esta política regula el uso de soportes extraíbles."
+    assert "Alcance declarado: Esta política regula" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs)
+    assert "Alcance declarado: (sin apartado" in auditor.mensaje_cobertura("POL-DEMO", "Política", reqs[1:])
+    assert "ALCANCE DECLARADO" in auditor.PROMPT_COBERTURA
+
+
+def test_la_ubicacion_no_se_mueve_si_la_cita_esta_en_varios_requisitos(llm):
+    texto = "Los cambios se aplicarán por el medio más ágil."
+    reqs = [_req(1), _req(2, texto=texto), _req(3, texto=texto)]
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_literal="por el medio más ágil", clausula="IS.I.OR.255")})
+    [h] = _auditar(reqs)
+    assert h.ubicacion == "DEM-SEC-001 (§6.1)"  # ambigua: se queda la del LLM
 
 
 # ---------------------------------------------------------------- Concurrencia, reintentos y costes (sin red)
@@ -548,3 +635,21 @@ def test_tiempo_agotado_como_mucho_2_reintentos(cliente):
     with pytest.raises(auditor.FalloTransitorio, match="tras 2 reintentos"):
         auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
     assert falso.llamadas == 1 + auditor.MAX_REINTENTOS_TIEMPO == 3 and len(esperas) == 2
+
+
+def test_hallazgos_en_orden_fijo_aunque_los_lotes_terminen_en_otro_orden(llm, monkeypatch):
+    """`pool.map` devuelve las respuestas en el orden de las tareas: el resultado no depende de cuál termina antes."""
+    import random
+
+    falso = llm(lote={f"DEM-SEC-{i:03d} (§6.{i})": _defecto(f"DEM-SEC-{i:03d}") for i in (2, 13, 25)})
+    original = falso.__call__
+
+    def lento(mensajes, esquema):
+        time.sleep(random.uniform(0, 0.02))
+        return original(mensajes, esquema)
+
+    monkeypatch.setattr(auditor, "llamar_llm", lento)
+    reqs = [_req(i) for i in range(1, 31)]
+    resultados = {tuple((h.id, h.ubicacion) for h in _auditar(reqs)) for _ in range(5)}
+    assert len(resultados) == 1
+    assert [u for _, u in next(iter(resultados))] == ["DEM-SEC-002 (§6.2)", "DEM-SEC-013 (§6.13)", "DEM-SEC-025 (§6.25)"]

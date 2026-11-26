@@ -18,7 +18,8 @@ import pandas as pd
 import streamlit as st
 
 from src.config import SALIDAS
-from src.esquemas import Canal, Documento, EstadoRevision, InformeAuditoria, TipoClausula, TipoHallazgo, Veredicto
+from src.esquemas import (Canal, Documento, EstadoRevision, InformeAuditoria, SaludDocumento, TipoClausula, TipoHallazgo,
+                          Veredicto)
 from src.informe import (SIN_FAMILIA, a_filas, a_html, clausula_principal, donde, escribir_csv, familias, indexar,
                          leer_documentos, lote, requisitos_de, validar_csv)
 from src.informe.html import fragmentos, resaltar
@@ -31,6 +32,8 @@ COLOR = {"No cumple": "red", "Requiere revisión": "orange", "Cumple": "green",
          "pendiente": "gray", "aprobado": "green", "corregido": "blue", "rechazado": "red"}
 CAMPOS = ("veredicto", "tipo", "ubicacion", "clausula", "justificacion")
 TODO, APROBADO = "Todo (lote)", "Solo lo aprobado"
+SIN_DATO = "sin dato"  # documento sin semáforo (no se calculó o salud.py no lo da)
+SEMAFORO = {"rojo": "🔴 rojo", "ambar": "🟠 ámbar", "verde": "🟢 verde", SIN_DATO: "⚪ sin dato"}
 
 
 class Datos(NamedTuple):
@@ -39,6 +42,16 @@ class Datos(NamedTuple):
     claves: list[str]  # una por hallazgo, estable entre ejecuciones
     familias: dict[str, str]
     documentos: list[Documento]
+    salud: dict[str, SaludDocumento]  # semáforo de cada código de documento
+
+
+def semaforos(salud: list[SaludDocumento], documentos: list[Documento]) -> dict[str, SaludDocumento]:
+    """Semáforo de cada código. Si el semáforo no dice el código, se busca por el nombre del PDF en las fichas."""
+    por_archivo = {Path(d.ruta).name.lower(): d.codigo for d in documentos if d.ruta}
+    de = {}
+    for s in salud:
+        de.setdefault(s.codigo or por_archivo.get(Path(s.archivo).name.lower()) or Path(s.archivo).stem, s)
+    return de
 
 
 @st.cache_resource(max_entries=4, show_spinner="Cargando el informe…")
@@ -50,7 +63,8 @@ def cargar(carpeta: str, sellos: tuple[int, ...]) -> Datos:
         documentos = leer_documentos(carpeta)
     except ValueError:  # sin familias se puede revisar igual
         documentos = []
-    return Datos(informe, indice, [clave(h, indice) for h in informe.hallazgos], familias(documentos), documentos)
+    return Datos(informe, indice, [clave(h, indice) for h in informe.hallazgos], familias(documentos), documentos,
+                 semaforos(informe.salud, documentos))
 
 
 def md(texto: str) -> str:
@@ -88,12 +102,17 @@ except ValueError as e:
 informe, indice = datos.informe, datos.indice
 hallazgos = [aplicar(h, decisiones.get(k)) for h, k in zip(informe.hallazgos, datos.claves)]
 
+
+def salud_de(codigo: str) -> str:
+    return s.estado if (s := datos.salud.get(codigo)) else SIN_DATO
+
 # Una fila por hallazgo: es la tabla y lo que miran los filtros
 filas = []
 for n, h in enumerate(hallazgos):
     documento, ubicacion, r = donde(h, indice)
     filas.append({
         "n": n, "familia": datos.familias.get(documento, SIN_FAMILIA), "documento": documento, "ubicacion": ubicacion,
+        "salud": salud_de(documento),
         "tipo": h.tipo.value, "canal": h.canal or ("cruzado" if h.documentos else r.canal if r else "prosa"),
         "clausula": clausula_principal(h), "veredicto": h.veredicto.value, "confianza": h.confianza,
         "revision": h.revision_humana,
@@ -115,9 +134,12 @@ with st.sidebar:
     f_regla = st.multiselect("Regla o cláusula", sorted({x for f in filas for x in f["reglas"]}), key="f_regla",
                              placeholder="Todas")
     f_revision = st.pills("Revisión", ESTADOS, selection_mode="multi", key="f_revision")
+    f_salud = st.pills("Salud del documento", list(SEMAFORO), selection_mode="multi", key="f_salud",
+                       format_func=SEMAFORO.get, help="Semáforo por documento, sin LLM. No son defectos ni salen en el CSV."
+                       ) if informe.salud else []
 
 filtros = {"familia": f_familia, "documento": f_documento, "veredicto": f_veredicto, "tipo": f_tipo, "canal": f_canal,
-           "revision": f_revision}
+           "revision": f_revision, "salud": f_salud}
 visibles = [f for f in filas if all(not elegido or f[campo] in elegido for campo, elegido in filtros.items())
             and (not f_regla or f["reglas"].intersection(f_regla))]
 
@@ -138,8 +160,9 @@ with st.container(horizontal=True):
     st.metric("Revisados", f"{sum(h.revision_humana != 'pendiente' for h in por_revisar)} de {len(por_revisar)}",
               border=True, help="Hallazgos con una decisión humana, sin contar los «Cumple».")
 
-tab_hallazgos, tab_entrega = st.tabs([":material/rule: Hallazgos", ":material/send: Entrega"], key="pestana",
-                                     on_change="rerun")
+tab_hallazgos, tab_documentos, tab_entrega = st.tabs(
+    [":material/rule: Hallazgos", ":material/description: Documentos", ":material/send: Entrega"], key="pestana",
+    on_change="rerun")
 
 # ---------------------------------------------------------------- Hallazgos
 
@@ -178,15 +201,18 @@ if tab_hallazgos.open:
             st.session_state.posicion = posicion = ns.index(n)
             if st.session_state.get("tabla", {}).get("selection", {}).get("rows") != [posicion]:
                 st.session_state.tabla = {"selection": {"rows": [posicion], "columns": [], "cells": []}}
+            tabla = pd.DataFrame(visibles).drop(columns=["n", "reglas"])
+            tabla["salud"] = tabla["salud"].map(SEMAFORO.get)
             st.dataframe(
-                pd.DataFrame(visibles).drop(columns=["n", "reglas"]), key="tabla", hide_index=True, height=285,
+                tabla, key="tabla", hide_index=True, height=285,
                 on_select=lambda: elegir(ns), selection_mode="single-row-required", alt="Hallazgos de la auditoría",
-                column_order=["documento", "ubicacion", "tipo", "clausula", "veredicto", "confianza", "revision", "canal", "familia"],
+                column_order=["documento", "ubicacion", "tipo", "clausula", "veredicto", "confianza", "revision", "canal",
+                              "familia", *(["salud"] if informe.salud else [])],
                 column_config={
                     "documento": st.column_config.TextColumn("Documento", pinned=True), "ubicacion": "Ubicación",
                     "tipo": "Tipo", "clausula": "Cláusula", "veredicto": "Veredicto",
                     "confianza": st.column_config.NumberColumn("Confianza", format="percent"), "revision": "Revisión",
-                    "canal": "Canal", "familia": "Familia"})
+                    "canal": "Canal", "familia": "Familia", "salud": "Salud del documento"})
             with st.container(horizontal=True, vertical_alignment="center"):
                 st.button("Anterior", icon=":material/arrow_back:", key="anterior", on_click=mover, args=(ns, -1))
                 st.button("Siguiente", icon=":material/arrow_forward:", key="siguiente", on_click=mover, args=(ns, 1))
@@ -198,6 +224,10 @@ if tab_hallazgos.open:
                 insignia(fila["veredicto"], COLOR[fila["veredicto"]]), insignia(fila["tipo"]), insignia(fila["clausula"], "blue"),
                 insignia(f"canal: {fila['canal']}"), insignia(f"origen: {h.origen}"), insignia(f"confianza {h.confianza:.0%}"),
                 insignia(fila["revision"], COLOR[fila["revision"]])]))
+            if (s := datos.salud.get(fila["documento"])) and s.estado != "verde":
+                aviso = st.error if s.estado == "rojo" else st.warning
+                aviso(md(f"Salud del documento: {SEMAFORO[s.estado]}. {'; '.join(s.motivos) or 'Sin motivo indicado.'}"),
+                      icon=":material/traffic:")
             evidencia, revision = st.columns([3, 2], gap="large")
 
             with evidencia:
@@ -257,6 +287,39 @@ if tab_hallazgos.open:
                     st.caption("Escribe tu nombre en «Revisor» (barra lateral) para decidir.")
                 if fila["veredicto"] == Veredicto.REVISAR.value:
                     st.caption("Así no sale en el CSV. Si es un defecto, cambia el veredicto a «No cumple» y aprueba.")
+
+# ---------------------------------------------------------------- Documentos
+
+if tab_documentos.open:
+    with tab_documentos:
+        defectos = Counter(f["documento"] for f in filas
+                           if f["veredicto"] == Veredicto.NO_CUMPLE.value and f["revision"] != "rechazado")
+        documentos = [
+            {"documento": c, "familia": datos.familias.get(c, SIN_FAMILIA), "salud": salud_de(c),
+             "motivos": " · ".join(s.motivos) if (s := datos.salud.get(c)) else "",
+             "no_cumple": defectos[c], "auditado": c not in sin_auditar}
+            for c in sorted(set(codigos) | set(datos.salud))]
+        vistos = [d for d in documentos if (not f_familia or d["familia"] in f_familia)
+                  and (not f_documento or d["documento"] in f_documento) and (not f_salud or d["salud"] in f_salud)]
+        if informe.salud:
+            cuenta_salud = Counter(d["salud"] for d in documentos)
+            st.caption(" · ".join(f"{SEMAFORO[e]}: {cuenta_salud[e]}" for e in SEMAFORO if cuenta_salud[e])
+                       + " · El semáforo no son defectos ni sale en el CSV.")
+        else:
+            st.caption("Esta ejecución no trae semáforo de salud por documento.")
+        if not vistos:
+            st.info("Ningún documento con estos filtros.")
+        else:
+            lista = pd.DataFrame(vistos)
+            lista["salud"] = lista["salud"].map(SEMAFORO.get)
+            st.dataframe(
+                lista, key="tabla_documentos", hide_index=True, alt="Documentos auditados y su salud",
+                column_order=["documento", "salud", "familia", "no_cumple", "auditado", "motivos"],
+                column_config={"documento": st.column_config.TextColumn("Documento", pinned=True),
+                               "salud": "Salud", "familia": "Familia",
+                               "no_cumple": st.column_config.NumberColumn("«No cumple»"),
+                               "auditado": st.column_config.CheckboxColumn("Auditado"),
+                               "motivos": st.column_config.TextColumn("Motivos", width="large")})
 
 # ---------------------------------------------------------------- Entrega
 

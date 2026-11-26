@@ -4,7 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from src.agentes.comun import cargar_fixture
-from src.esquemas import Clausula, Documento, FilaSalida, Hallazgo, Parametro, Requisito, TipoHallazgo
+from src.esquemas import (Clausula, Documento, FilaSalida, Hallazgo, InformeAuditoria, Parametro, Requisito,
+                          SaludDocumento, TipoHallazgo)
 
 
 def test_fixtures_validan_contra_esquemas():
@@ -13,6 +14,42 @@ def test_fixtures_validan_contra_esquemas():
     assert cargar_fixture("hallazgos_ejemplo", Hallazgo)
     assert cargar_fixture("parametros_ejemplo", Parametro)
     assert cargar_fixture("documentos_ejemplo", Documento)
+    assert cargar_fixture("salud_ejemplo", SaludDocumento)
+
+
+@pytest.mark.parametrize("escrito", ["ambar", "Ámbar", "ÁMBAR", " ámbar "])
+def test_salud_ambar_con_o_sin_tilde(escrito):
+    assert SaludDocumento(archivo="a.pdf", estado=escrito).estado == "ambar"
+
+
+@pytest.mark.parametrize("campos", [{"archivo": "a.pdf", "estado": "morado"}, {"archivo": "a.pdf"}, {"estado": "verde"}])
+def test_salud_sin_archivo_o_con_un_estado_que_no_es_del_semaforo_no_vale(campos):
+    with pytest.raises(ValidationError):
+        SaludDocumento(**campos)
+
+
+def test_salud_codigo_y_motivos_son_opcionales():
+    s = SaludDocumento(archivo="a.pdf", estado="rojo")
+    assert (s.codigo, s.motivos, s.confianza_ocr) == ("", [], None)
+
+
+def test_un_campo_nuevo_de_salud_se_ignora_y_no_tumba_el_semaforo():
+    """salud.py puede añadir campos antes de que el contrato los conozca: el semáforo sigue valiendo."""
+    s = SaludDocumento.model_validate({"archivo": "a.pdf", "estado": "verde", "paginas_sin_texto": 0})
+    assert s.estado == "verde" and "paginas_sin_texto" not in s.model_dump()
+
+
+@pytest.mark.parametrize("confianza", [-0.1, 1.5])
+def test_la_confianza_del_ocr_va_de_0_a_1(confianza):
+    with pytest.raises(ValidationError):
+        SaludDocumento(archivo="a.pdf", estado="ambar", confianza_ocr=confianza)
+
+
+def test_un_informe_sin_salud_sigue_valiendo():
+    """Los informe.json de antes de la salud se abren igual en el panel."""
+    inf = InformeAuditoria.model_validate({"documento": "d", "sha256_documento": "", "normativa": "n",
+                                          "requisitos": [], "hallazgos": []})
+    assert inf.salud == []
 
 
 def test_sin_cita_no_hay_veredicto():
