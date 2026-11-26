@@ -707,6 +707,30 @@ def normalizar_categorias_columna(valores: list[str]) -> list[str]:
     return out
 
 
+def quitar_filas_fragmento(filas: list[list[str]]) -> list[list[str]]:
+    """Filas que el OCR repite al partir una celda (en la misma página o entre páginas): una fila contigua con la misma
+    clave cuyas celdas llenas son todas iguales a las de su vecina y que tiene menos celdas llenas no añade nada y se
+    quita ('P. 22 · ¿Plan…? · Sí; probado… · Informe' seguida de 'P. 22 · ¿Plan…? ·  · Informe'). Un duplicado exacto
+    se queda: puede ser un ID repetido de verdad."""
+    def llenas(f: list[str]) -> int:
+        return sum(bool(c.strip()) for c in f)
+
+    def contenida(a: list[str], b: list[str]) -> bool:  # a no aporta nada que no esté en b
+        return all(not x.strip() or x.strip() == (b[j].strip() if j < len(b) else "") for j, x in enumerate(a))
+
+    out: list[list[str]] = []
+    for f in filas:
+        prev = out[-1] if out else None
+        if prev and f and prev and f[0].strip() and f[0].strip() == prev[0].strip():
+            if llenas(f) < llenas(prev) and contenida(f, prev):
+                continue  # el fragmento va detrás
+            if llenas(prev) < llenas(f) and contenida(prev, f):
+                out[-1] = f  # el fragmento iba delante
+                continue
+        out.append(f)
+    return out
+
+
 def corregir_columnas_ocr(filas: list[list[str]]) -> list[list[str]]:
     """IDs, fechas y categorías de cada columna de una tabla de OCR ya unida entre páginas (sin la cabecera)."""
     if len(filas) < 3:
@@ -2218,7 +2242,8 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
         sin_columnas_vacias(t)
         if pdf.ocr and t.filas:  # IDs deformados por el OCR, con la tabla ya unida entre páginas
             ids = normalizar_ids_columna([f[0] if f else "" for f in t.filas])
-            t.filas = corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)])
+            t.filas = quitar_filas_fragmento(
+                corregir_columnas_ocr([[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)]))
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None
