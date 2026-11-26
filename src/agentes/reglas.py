@@ -449,11 +449,21 @@ def plazo_registro(
         dias = (fin - inicio).days
         if dias < 0:
             continue  # fecha imposible: lo trata la regla de fase B, no esta
-        # Contexto = TODA la fila (cabeceras y valores), no solo las dos columnas de fecha: así una
-        # columna como "Severidad: Alta" desempata entre varios parámetros del mismo concepto
-        # (p. ej. corrección de vulnerabilidades críticas/altas/medias, cada una con su propio plazo).
-        contexto = " ".join(f"{k} {v}" for k, v in r.columnas.items()) + f" {r.seccion or ''}"
-        parametro = _mejor_parametro(contexto, parametros_tiempo)
+        if _col_por_palabras(r, {"exceptuado"}):
+            # Fila de excepción (p. ej. REG-EXC): la columna "Requisito exceptuado" nombra OTRO
+            # control (p. ej. "Bloqueo de sesión", "Rotación de claves") que contamina el contexto
+            # genérico y hace que _mejor_parametro empareje con el plazo de ESE control en vez de con
+            # la vigencia máxima de la propia excepción. Se busca el parámetro de "excepciones"
+            # directamente, por concepto, no por el requisito exceptuado de la fila.
+            parametro = next((p for p in parametros_tiempo if "excepcion" in _tokens(p.clave)), None)
+            if parametro is None:
+                continue
+        else:
+            # Contexto = TODA la fila (cabeceras y valores), no solo las dos columnas de fecha: así una
+            # columna como "Severidad: Alta" desempata entre varios parámetros del mismo concepto
+            # (p. ej. corrección de vulnerabilidades críticas/altas/medias, cada una con su propio plazo).
+            contexto = " ".join(f"{k} {v}" for k, v in r.columnas.items()) + f" {r.seccion or ''}"
+            parametro = _mejor_parametro(contexto, parametros_tiempo)
         if parametro is None:
             continue
         try:

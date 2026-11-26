@@ -199,6 +199,53 @@ def test_plazo_registro_sin_parametros_de_tiempo_no_hace_nada():
     assert reglas.plazo_registro(REGISTROS, None, DOCS_REGISTROS) == []
 
 
+PARAM_EXCEPCIONES = Parametro(
+    clave="excepciones", valor=6, unidad="meses",
+    texto="Excepciones: Aprobadas por el RSI; vigencia máxima de prueba de 6 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §9", clausula="IS.I.OR.210", comparacion="max",
+)
+# Mismo concepto que la columna "Requisito exceptuado" de las filas reales de EXC-024/EXC-042
+# ("Parcheo en plazo"): a propósito, para comprobar que no se confunde con el plazo de la propia
+# excepción (ese es el falso positivo real que corrigió esta regla, ver abajo).
+PARAM_PARCHEO_EN_PLAZO = Parametro(
+    clave="parcheo_en_plazo", valor=15, unidad="dias",
+    texto="El parcheo en plazo tiene un máximo de prueba de 15 días.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.220", comparacion="max",
+)
+
+
+def test_plazo_registro_excepcion_compara_con_vigencia_no_con_el_requisito_exceptuado():
+    """Falso positivo real evitado: en una fila de REG-EXC-2026 (EXC-024, real), la columna
+
+    'Requisito exceptuado' dice 'Parcheo en plazo', y antes esa palabra contaminaba el contexto
+    genérico y emparejaba con el plazo de PARCHEO (el control exceptuado) en vez de con la
+    vigencia máxima de la propia excepción. Con ambos parámetros a la vez, EXC-024 (288 días,
+    real) debe compararse con 'excepciones' (6 meses de prueba) y no con 'parcheo_en_plazo'.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_EXCEPCIONES, PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    exc = next(h for h in hs if h.ubicacion == "Tabla 1, EXC-024")
+    assert exc.clausula == "IS.I.OR.210"
+    assert "Excepciones" in exc.justificacion
+    assert "parcheo" not in exc.justificacion.lower()
+
+
+def test_plazo_registro_excepcion_dentro_de_plazo_no_es_defecto():
+    """Filas reales EXC-042 (146 días) y EXC-060 (85 días): dentro del máximo de prueba (6 meses)."""
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_EXCEPCIONES, PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    ubs = _ub(hs)
+    assert "Tabla 1, EXC-042" not in ubs
+    assert "Tabla 1, EXC-060" not in ubs
+
+
+def test_plazo_registro_excepcion_sin_parametro_de_excepciones_no_adivina():
+    """Sin un parámetro de 'excepciones' disponible, no se adivina con el del requisito
+
+    exceptuado (sería afirmar un incumplimiento sobre un concepto distinto): no debe saltar nada.
+    """
+    hs = reglas.plazo_registro(REGISTROS, [PARAM_PARCHEO_EN_PLAZO], DOCS_REGISTROS)
+    assert "Tabla 1, EXC-024" not in _ub(hs)
+
+
 def test_fecha_admite_iso_y_dd_mm_aaaa():
     assert reglas._fecha("2026-01-05") == reglas._fecha("05/01/2026")
     assert reglas._fecha("31/02/2026") is None  # fecha inválida: no revienta
