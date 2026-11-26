@@ -1,0 +1,273 @@
+"""Tests del auditor (puesto 2). Sin red: el LLM se sustituye por un doble."""
+
+import json
+
+from src.agentes import auditor
+from src.agentes.comun import cargar_fixture
+from src.esquemas import Clausula
+
+
+def _normativa(tmp_path, clausulas: list[dict]):
+    ruta = tmp_path / "normativa.json"
+    ruta.write_text(json.dumps(clausulas, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+def test_normas_isior_solo_puntos_200_260_de_tipo_norma(tmp_path):
+    base = [c.model_dump(mode="json") for c in cargar_fixture("clausulas_ejemplo", Clausula)]
+    extra = [
+        {"id": "IS.I.OR.100", "titulo": "Scope", "texto": "x", "tipo": "norma", "parte": "IS.I.OR", "fuente": "t"},
+        {"id": "IS.D.OR.205", "titulo": "Otra Part", "texto": "x", "tipo": "norma", "parte": "IS.D.OR", "fuente": "t"},
+    ]
+    normas = auditor.normas_isior(_normativa(tmp_path, base + extra))
+    ids = [c.id for c in normas]
+    assert ids == sorted(ids)
+    assert all(auditor.RE_PUNTO_ISIOR.match(i) for i in ids)
+    assert "AMC1 IS.I.OR.245" not in ids and "IS.I.OR.100" not in ids and "IS.D.OR.205" not in ids
+    assert {"IS.I.OR.205", "IS.I.OR.245"} <= set(ids)
+
+
+# ---------------------------------------------------------------- auditar() con un LLM falso
+
+import pytest
+
+from src.esquemas import Documento, Hallazgo, Parametro, Requisito, Veredicto
+
+NORMAS = [c for c in cargar_fixture("clausulas_ejemplo", Clausula) if auditor.RE_PUNTO_ISIOR.match(c.id)]
+PARAMETROS = cargar_fixture("parametros_ejemplo", Parametro)
+DOCUMENTOS = cargar_fixture("documentos_ejemplo", Documento)
+
+
+def _req(n: int, doc: str = "SRS-SEC-DEMO", texto: str = "El sistema registrará los accesos.", canal: str = "prosa"):
+    rid = f"DEM-SEC-{n:03d}"
+    return Requisito(id=rid, texto=texto, documento=doc, ubicacion=f"{rid} (§6.{n})", seccion=f"6.{n}",
+                     canal=canal, clausula_declarada="IS.I.OR.210")
+
+
+def _defecto(ubicacion, tipo="No cumple", clausula="IS.I.OR.210", confianza=0.9, **kw):
+    base = dict(ubicacion=ubicacion, tipo=tipo, clausula=clausula, justificacion="Contradice la norma.",
+                cita_literal="registrará los accesos", cita_norma="texto de la norma", confianza=confianza)
+    return auditor.DefectoLLM(**{**base, **kw})
+
+
+class LLMFalso:
+    """Responde según el mensaje de sistema: lote normal o búsqueda de contradicciones."""
+
+    def __init__(self, lote=None, pares=None, fallos=0):
+        self.lote, self.pares, self.fallos, self.llamadas = lote or {}, pares or [], fallos, []
+
+    def __call__(self, mensajes, esquema):
+        self.llamadas.append(mensajes)
+        if self.fallos:
+            self.fallos -= 1
+            raise ValueError("JSON inválido")
+        usuario = mensajes[1]["content"]
+        if mensajes[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]):
+            defectos = self.pares
+        else:
+            defectos = [d for u, d in self.lote.items() if f"«{u}»" in usuario]
+        return auditor.RespuestaLote(defectos=defectos), {"entrada": 100, "salida": 10, "razonamiento": 0, "segundos": 0.1}
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    def instalar(**kw):
+        falso = LLMFalso(**kw)
+        monkeypatch.setattr(auditor, "llamar_llm", falso)
+        return falso
+    return instalar
+
+
+def _auditar(reqs, **kw):
+    return auditor.auditar(reqs, PARAMETROS, DOCUMENTOS, normas=NORMAS, cache=kw.pop("cache", None), **kw)
+
+
+def test_demo_sigue_devolviendo_el_fixture():
+    assert auditor.auditar([], demo=True) == cargar_fixture("hallazgos_ejemplo", Hallazgo)
+
+
+def test_lotes_por_documento_y_una_llamada_de_contradicciones(llm):
+    falso = llm()
+    reqs = [_req(i) for i in range(1, 24)] + [_req(1, doc="SRS-SEC-OTRO")] + [_req(50, canal="tabla")]
+    assert _auditar(reqs) == []
+    # SRS-SEC-DEMO: 23 → 3 lotes + 1 de pares; SRS-SEC-OTRO: 1 lote y sin pares (un solo requisito); tablas fuera
+    assert len(falso.llamadas) == 5
+    assert auditor.consumo["llamadas"] == 5 and auditor.consumo["entrada"] == 500
+
+
+def test_prompt_lleva_normas_parametros_y_tipo_de_documento(llm):
+    falso = llm()
+    _auditar([_req(1)])
+    sistema, usuario = falso.llamadas[0][0]["content"], falso.llamadas[0][1]["content"]
+    assert all(c.id in sistema for c in NORMAS)
+    assert PARAMETROS[0].texto in sistema
+    assert "Especificación de ejemplo" in usuario and "«DEM-SEC-001 (§6.1)»" in usuario
+
+
+def test_defecto_se_convierte_en_hallazgo_con_dos_citas(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", cita_norma=PARAMETROS[0].texto[:30])})
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.origen == "auditor" and h.veredicto == Veredicto.NO_CUMPLE
+    assert h.documento == "SRS-SEC-DEMO" and h.ubicacion == "DEM-SEC-002 (§6.2)"  # reconstruida
+    assert h.requisito_ids == ["DEM-SEC-002"] and h.clausula == "IS.I.OR.210"
+    assert [c.tipo.value for c in h.citas] == ["documento", "estandar"]
+    assert h.citas[0].clausula_id == "SRS-SEC-DEMO DEM-SEC-002" and h.citas[1].clausula_id == PARAMETROS[0].fuente
+
+
+def test_contradiccion_con_ubicacion_de_par(llm):
+    par = _defecto("DEM-SEC-007 (§6.7) ↔ DEM-SEC-002 (§6.2)", tipo="Inconsistencia", cita_norma="otro texto")
+    llm(pares=[par])
+    [h] = _auditar([_req(i) for i in range(1, 9)])
+    assert h.tipo.value == "Inconsistencia"
+    assert h.ubicacion == "DEM-SEC-007 (§6.7) ↔ DEM-SEC-002 (§6.2)"
+    assert h.requisito_ids == ["DEM-SEC-007", "DEM-SEC-002"]
+    assert [c.clausula_id for c in h.citas] == ["SRS-SEC-DEMO DEM-SEC-007", "SRS-SEC-DEMO DEM-SEC-002"]
+
+
+def test_ubicacion_inventada_o_par_incompleto_se_descartan(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-999 (§6.1)")}, pares=[_defecto("DEM-SEC-001 ↔ DEM-SEC-999")])
+    assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_clausula_invalida_o_confianza_baja_quedan_en_revisar(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", clausula="IS.I.OR.999"),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.3)})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "—"
+    assert hs["DEM-SEC-002"].veredicto == Veredicto.REVISAR
+
+
+def test_un_reintento_y_si_vuelve_a_fallar_se_sigue(llm):
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")}, fallos=1)
+    assert len(_auditar([_req(1)])) == 1 and len(falso.llamadas) == 2
+    falso = llm(fallos=99)
+    assert _auditar([_req(1)]) == [] and len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+
+
+def test_cache_evita_repetir_la_llamada(llm, tmp_path):
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")})
+    primero = _auditar([_req(1)], cache=tmp_path)
+    segundo = _auditar([_req(1)], cache=tmp_path)
+    assert len(falso.llamadas) == 1 and auditor.consumo["cache"] == 1
+    assert [h.ubicacion for h in primero] == [h.ubicacion for h in segundo]
+
+
+def test_un_defecto_por_requisito_el_par_absorbe_al_suelto(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002")},
+        pares=[_defecto("DEM-SEC-002 (§6.2) ↔ DEM-SEC-005 (§6.5)", tipo="Inconsistencia", cita_norma="otro")])
+    [h] = _auditar([_req(i) for i in range(1, 7)])
+    assert h.ubicacion == "DEM-SEC-002 (§6.2) ↔ DEM-SEC-005 (§6.5)"
+
+
+def test_un_defecto_por_requisito_gana_la_mayor_confianza(llm):
+    llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", confianza=0.95)},
+        pares=[_defecto("DEM-SEC-002 ↔ DEM-SEC-005", tipo="Inconsistencia", confianza=0.7)])
+    [h] = _auditar([_req(i) for i in range(1, 7)])
+    assert h.ubicacion == "DEM-SEC-002 (§6.2)"
+
+
+# ---------------------------------------------------------------- nodo()
+
+
+def test_nodo_pasa_parametros_y_documentos_del_estado(monkeypatch):
+    recibido = {}
+
+    def espia(requisitos, parametros=None, documentos=None, demo=False, **kw):
+        recibido.update(requisitos=requisitos, parametros=parametros, documentos=documentos, demo=demo, **kw)
+        return []
+
+    monkeypatch.setattr(auditor, "auditar", espia)
+    reqs = [_req(1)]
+    res = auditor.nodo({"requisitos": reqs, "parametros": PARAMETROS, "documentos_info": DOCUMENTOS})
+    assert recibido == {"requisitos": reqs, "parametros": PARAMETROS, "documentos": DOCUMENTOS, "demo": False,
+                        "estandar": None}
+    assert res == {"hallazgos": [], "auditor_hecho": True}
+
+
+def test_nodo_sin_parametros_ni_documentos_pasa_none(monkeypatch):
+    recibido = {}
+    monkeypatch.setattr(auditor, "auditar", lambda r, parametros=None, documentos=None, demo=False, **kw:
+                        recibido.update(parametros=parametros, documentos=documentos) or [])
+    auditor.nodo({"requisitos": [_req(1)]})
+    assert recibido == {"parametros": None, "documentos": None}
+
+
+def test_nodo_real_con_none_funciona(llm, monkeypatch):
+    """Con parametros y documentos_info a None, el auditor real (LLM falso) sigue funcionando."""
+    import functools
+
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")})
+    monkeypatch.setattr(auditor, "auditar", functools.partial(auditor.auditar, normas=NORMAS, cache=None))
+    res = auditor.nodo({"requisitos": [_req(1)], "parametros": None, "documentos_info": None})
+    [h] = res["hallazgos"]
+    assert h.ubicacion == "DEM-SEC-001 (§6.1)" and "auditor: veredicto inicial" in h.traza
+    assert "(no disponibles)" in falso.llamadas[0][0]["content"]  # sin STD
+    assert "desconocido" in falso.llamadas[0][1]["content"]  # sin documentos_info
+
+
+# ---------------------------------------------------------------- STD por apartados (Clausula tipo estandar)
+
+STD = [c for c in cargar_fixture("clausulas_ejemplo", Clausula) if c.tipo.value == "estandar"]
+
+
+def test_nodo_pasa_solo_los_apartados_del_estandar(monkeypatch):
+    recibido = {}
+    monkeypatch.setattr(auditor, "auditar", lambda r, **kw: recibido.update(kw) or [])
+    auditor.nodo({"requisitos": [_req(1)], "clausulas": NORMAS + STD})
+    assert STD and recibido["estandar"] == STD
+
+
+def test_estandar_por_apartados_va_al_prompt_y_su_cita_apunta_al_apartado(llm):
+    literal = STD[0].texto.split(".")[0]
+    falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=f"«{literal}»")})
+    [h] = auditor.auditar([_req(1)], PARAMETROS, DOCUMENTOS, estandar=STD, normas=NORMAS, cache=None)
+    sistema = falso.llamadas[0][0]["content"]
+    assert f"### {STD[0].id}" in sistema and STD[0].texto in sistema
+    assert f"- [{PARAMETROS[0].fuente}]" not in sistema  # con apartados no va la lista de parámetros
+    assert h.citas[1].clausula_id == STD[0].id and h.citas[1].tipo.value == "estandar"
+
+
+def test_con_ids_no_se_juzgan_los_apartados_sueltos_y_sin_ids_si(llm):
+    falso = llm()
+    intro = Requisito(id="§1.1", texto="Este documento define…", documento="SRS-SEC-DEMO", ubicacion="§1.1")
+    _auditar([intro, _req(1), _req(2)])
+    assert all("§1.1" not in m[1]["content"] for m in falso.llamadas)
+    falso = llm()
+    politica = [Requisito(id=f"§{i}", texto="La organización hará X.", documento="POL-DEMO", ubicacion=f"§{i}")
+                for i in (3, 4)]
+    _auditar(politica)
+    assert any("«§3»" in m[1]["content"] for m in falso.llamadas)
+
+
+# ---------------------------------------------------------------- calibración: +BONO_CITAS con evidencia literal
+
+
+def test_bono_si_las_dos_citas_son_literales(llm):
+    literal_norma = NORMAS[0].texto.split(".")[1].strip()
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=literal_norma),
+              "DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002", cita_norma="frase que no está en la norma")})
+    hs = {h.requisito_ids[0]: h for h in _auditar([_req(1), _req(2)])}
+    assert hs["DEM-SEC-001"].confianza == pytest.approx(0.9 + auditor.BONO_CITAS)
+    assert hs["DEM-SEC-001"].confianza > 0.9  # supera a las reglas (CONFIANZA_REGLA = 0,9)
+    assert hs["DEM-SEC-002"].confianza == pytest.approx(0.9)
+
+
+def test_bono_en_pares_con_la_segunda_cita_en_el_otro_requisito(llm):
+    reqs = [_req(1), _req(2, texto="Queda prohibido registrar los accesos.")]
+    llm(pares=[_defecto("DEM-SEC-001 ↔ DEM-SEC-002", tipo="Inconsistencia", confianza=0.6,
+                        cita_norma="prohibido registrar los accesos")])
+    [h] = _auditar(reqs)
+    assert h.confianza == pytest.approx(0.6 + auditor.BONO_CITAS)  # interpretativo: sigue por debajo de las reglas
+
+
+def test_solo_entra_la_prosa_figuras_tablas_y_registros_no(llm):
+    falso = llm()
+    figura = Requisito(id="Figura 1", texto="Pasos: a → b", documento="SRS-SEC-DEMO", ubicacion="Figura 1 (§2.3)",
+                       canal="figura")
+    fila = Requisito(id="VUL-2026-001", texto="id: VUL-2026-001 · severidad: Crítica", documento="REG-DEMO",
+                     ubicacion="Tabla 1, VUL-2026-001", canal="tabla", columnas={"severidad": "Crítica"})
+    cruce = Requisito(id="CRU-SEC-001", texto="cruce", documento="REG-DEMO", canal="cruzado")
+    assert _auditar([figura, fila, cruce]) == [] and falso.llamadas == []
+    _auditar([figura, fila, cruce, _req(1)])
+    assert len(falso.llamadas) == 1 and "«DEM-SEC-001 (§6.1)»" in falso.llamadas[0][1]["content"]
+    assert all(x not in falso.llamadas[0][1]["content"] for x in ("Figura 1", "VUL-2026-001", "CRU-SEC-001"))
