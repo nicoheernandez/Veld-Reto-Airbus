@@ -607,3 +607,36 @@ def test_d_el_prompt_lleva_la_regla_de_no_atribuir_contenido(azure):
     falso = azure(RespuestaExplicar(texto="ok"))
     ayuda.llamar_llm("explicar", prueba(H_PRV, INFORME_PRV))
     assert regla in falso.vistos["messages"][0]["content"]
+
+
+def test_revision_a_en_trazabilidad_incorrecta_la_clausula_declarada_en_el_texto_no_lleva_la_marca():
+    p240 = Clausula(id="IS.I.OR.240", titulo="Personal", texto="El personal tendrá la formación necesaria.", tipo="norma",
+                    parte="IS.I.OR", fuente="prueba")
+    req = Requisito(id="PRV-007", texto="Formación del personal del proveedor (IS.I.OR.235): una vez al año.",
+                    documento="SUP-SEC-ABC", ubicacion="PRV-007 (§4)")
+    h = Hallazgo(id="H-051", tipo="Trazabilidad incorrecta", requisito_ids=["PRV-007"], veredicto="No cumple",
+                 confianza=0.9, documento="SUP-SEC-ABC", clausula="IS.I.OR.240", justificacion="Declara la cláusula equivocada.",
+                 citas=[Cita(clausula_id="SUP-SEC-ABC PRV-007", texto_literal="Formación del personal", tipo="documento",
+                             verificada=True)])
+    informe = InformeAuditoria(documento="SUP-SEC-ABC", sha256_documento="z", normativa="n", requisitos=[req], hallazgos=[h])
+    texto = "El requisito declara IS.I.OR.235, pero la formación del personal corresponde a IS.I.OR.240."
+    assert _explicar(informe, texto, [p240])["texto"] == texto
+    # también si la cláusula solo está en el fragmento señalado
+    req2 = req.model_copy(update={"texto": "Formación del personal del proveedor: una vez al año."})
+    h2 = h.model_copy(update={"texto_resaltado": "IS.I.OR.235"})
+    informe2 = informe.model_copy(update={"requisitos": [req2], "hallazgos": [h2]})
+    assert _explicar(informe2, texto, [p240])["texto"] == texto
+    # otra cláusula que no está en ningún sitio de la prueba sigue llevándola
+    assert _explicar(informe, texto + " Ver IS.I.OR.230.", [p240])["texto"].endswith(f"IS.I.OR.230 {COLETILLA}.")
+
+
+def test_revision_b_en_por_no_se_inserta_la_marca_y_el_codigo_va_a_sin_fuente():
+    por = "5 años, según IS.I.OR.230 y STD-SEC-001; IS.I.OR.230 y IS.I.OR.245 lo exigen"
+    a = Asistente(llamar=lambda modo, p: RespuestaCorregir(sustituye="2 años", por=por), clausulas=[])
+    r = a.responder(INFORME, {"id": "H-001", "modo": "corregir"})
+    assert r["por"] == por and COLETILLA not in json.dumps(r, ensure_ascii=False)  # el texto propuesto, intacto
+    assert r["sin_fuente"] == ["IS.I.OR.230", "STD-SEC-001"]  # sin duplicados; IS.I.OR.245 está verificada; ni "230" suelto
+    assert set(r) == {"modo", "fuentes", "antes", "sustituye", "por", "sin_fuente"}  # misma forma del contrato
+    # en accion la marca sigue igual
+    a = Asistente(llamar=lambda modo, p: RespuestaCorregir(accion="Ampliar según IS.I.OR.230."), clausulas=[])
+    assert a.responder(INFORME, {"id": "H-001", "modo": "corregir"})["accion"] == f"Ampliar según IS.I.OR.230 {COLETILLA}."

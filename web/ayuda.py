@@ -9,7 +9,9 @@ avisos. La respuesta se valida con Pydantic y se comprueba en código:
 - cada cita que devuelve el modelo se comprueba con `trazabilidad.verificar` (literal, en la cláusula y de la Part que
   aplica); las que no se verifican se quitan y las buenas se suman a `fuentes`;
 - el texto no atribuye contenido a normas o documentos sin verificar: un código (IS.I.OR.2xx, XXX-SEC-…) que no esté en
-  las fuentes verificadas ni en el bloque normativa lleva «(según el aviso, sin verificar)» tras su primera mención.
+  las fuentes verificadas, en el bloque normativa, en el texto del requisito ni en el fragmento señalado lleva
+  «(según el aviso, sin verificar)» tras su primera mención en `texto` y `accion`; en `por` (lo que se copia como
+  propuesta) no se toca el texto y el código va a `sin_fuente`.
 No toca el informe, la revisión ni el CSV: es solo una ayuda para leer y redactar.
 """
 
@@ -167,9 +169,16 @@ def citas_verificadas(r: BaseModel, indice: dict[str, Clausula]) -> list[str]:
 
 def permitidos(p: dict, fuentes_verificadas: list[str]) -> set[str]:
     """Códigos que el texto puede nombrar: los de las fuentes verificadas (que empiezan por el documento y la ubicación
-    del propio aviso) y las cláusulas del bloque normativa."""
-    textos = [*fuentes_verificadas, p["documento"], *(n["fuente"] for n in p.get("normativa", []))]
+    del propio aviso), las cláusulas del bloque normativa y los que están literalmente en el texto del requisito o en el
+    fragmento señalado (en una Trazabilidad incorrecta, la cláusula mal declarada está en el propio texto)."""
+    textos = [*fuentes_verificadas, p["documento"], *(n["fuente"] for n in p.get("normativa", [])),
+              p.get("texto_requisito", ""), p.get("fragmento_senalado", "")]
     return {c.upper() for t in textos for c in RE_CODIGO.findall(t)}
+
+
+def no_permitidos(texto: str, codigos: set[str]) -> list[str]:
+    """Códigos del texto que no están en `codigos`, sin repetir y en el orden en que aparecen."""
+    return list(dict.fromkeys(c for c in RE_CODIGO.findall(texto) if c.upper() not in codigos))
 
 
 def marcar_sin_verificar(texto: str, codigos: set[str]) -> str:
@@ -222,8 +231,12 @@ def componer(modo: Modo, r: BaseModel, p: dict, indice: dict[str, Clausula] | No
         return {**base, "texto": marcar_sin_verificar(r.texto.strip(), codigos)}
     antes, sustituye, por = p["texto_requisito"], r.sustituye.strip(), r.por.strip()
     if sustituye and por and sustituye in antes and sustituye != por:
-        por = marcar_sin_verificar(por, codigos)
-        return {**base, "antes": antes, "sustituye": sustituye, "por": por, "sin_fuente": sin_fuente(por, p)}
+        # `por` es lo que el revisor copia: no se le añade nada. Los códigos sin verificar van a sin_fuente («Comprueba X»),
+        # y los números que solo salen dentro de ellos no se repiten sueltos
+        fuera = no_permitidos(por, codigos)
+        sin_codigos = RE_CODIGO.sub(lambda m: m.group(0) if m.group(0).upper() in codigos else " ", por)
+        return {**base, "antes": antes, "sustituye": sustituye, "por": por,
+                "sin_fuente": list(dict.fromkeys([*sin_fuente(sin_codigos, p), *fuera]))}
     # Sin un fragmento literal no se enseña como cambio de redacción: se da como acción
     accion = r.accion.strip() or por or p["recomendacion"] or "Revisar el punto señalado con el responsable del documento."
     accion = marcar_sin_verificar(accion, codigos)
