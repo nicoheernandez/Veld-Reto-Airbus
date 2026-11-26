@@ -140,6 +140,11 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
                 return self._json(404, {"error": "No hay informe.json en la carpeta de salidas"})
             except ValueError as e:  # incluye JSON roto, revisor vacío y revision.json dañado
                 return self._json(400, {"error": str(e)})
+            except Exception as e:  # noqa: BLE001 - la ayuda nunca deja a la página sin respuesta JSON
+                if ruta != "/api/ayuda":
+                    raise
+                return self._json(503, {"error": f"El asistente no ha podido responder ahora ({type(e).__name__}). "
+                                                  "La revisión sigue funcionando."})
 
     return Manejador
 

@@ -124,6 +124,32 @@ def test_con_asistente_responde_y_un_fallo_de_azure_da_503(servidor):
     assert codigo == 503 and "asistente" in r["error"]
 
 
+@pytest.mark.parametrize("error", [RuntimeError("caído"), ValueError("Respuesta sin objeto válido"), KeyError("x")])
+def test_cualquier_fallo_de_la_ayuda_es_503_con_json_y_la_pagina_sigue(servidor, monkeypatch, error):
+    def falla(modo, p):
+        raise error
+
+    url = servidor(Asistente(llamar=falla))
+    codigo, r = _post(url, {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "La revisión sigue funcionando" in r["error"] and type(error).__name__ in r["error"]
+    assert _post(url, {"id": "H-001", "modo": "traducir"})[0] == 400  # el modo sigue siendo un 400
+    import web.ayuda as ayuda  # un fallo después del LLM (al componer) tampoco corta la conexión
+    monkeypatch.setattr(ayuda, "componer", lambda *a: {}["roto"])
+    url = servidor(Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="ok")))
+    codigo, r = _post(url, {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "KeyError" in r["error"]
+    assert _estado(url)["asistente"] is True and urllib.request.urlopen(url + "/").status == 200
+
+
+def test_el_servidor_responde_503_aunque_falle_el_propio_asistente(servidor):
+    class Roto:
+        def responder(self, informe, cuerpo):
+            raise RuntimeError("sk-SECRETO")
+
+    codigo, r = _post(servidor(Roto()), {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "RuntimeError" in r["error"] and "SECRETO" not in r["error"]
+
+
 # ---------------------------------------------------------------- Página
 
 

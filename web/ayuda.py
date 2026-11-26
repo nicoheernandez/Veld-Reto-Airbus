@@ -152,7 +152,13 @@ class Asistente:
             if k in self._memoria:
                 return self._memoria[k]
         p = prueba(h, informe)
-        respuesta = componer(modo, self.llamar(modo, p), p)
+        try:
+            respuesta = componer(modo, self.llamar(modo, p), p)
+        except AyudaNoDisponible:
+            raise
+        except Exception as e:  # noqa: BLE001 - un fallo aquí es un 503, nunca un 400 (modo) ni un 409 (KeyError es LookupError)
+            raise AyudaNoDisponible(f"El asistente no ha podido responder ahora ({type(e).__name__}). "
+                                    "La revisión sigue funcionando.") from e
         with self._cerrojo:
             self._memoria[k] = respuesta
         return respuesta
