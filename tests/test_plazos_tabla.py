@@ -204,3 +204,20 @@ def test_enganchado_en_cruces_y_sin_previos_calcula_la_regla_de_prosa():
     # sin `previos`, la prosa que ya incumple el estándar («30 días» en el apartado) evita repetir en la celda
     reqs = procedimiento("30 días", "Los cambios urgentes se revisan en 30 días.") + filas_std
     assert pt.aplicar(reqs, params, docs) == []
+
+
+def test_si_plazos_tabla_falla_los_demas_cruces_salen(monkeypatch, caplog):
+    from tests.test_cruces import ESP, especificacion, matriz
+
+    esp = especificacion()
+    reqs = esp + matriz(ESP, [(r.id, "N/A") for r in esp[:2]] + [(r.id, cruces.verif(r)) for r in esp[2:]])
+    esperado = [h.ubicacion for h in cruces.aplicar(reqs)]
+    assert esperado  # hay cruces que no son de plazos
+
+    def roto(*a, **k):
+        raise RuntimeError("fallo forzado")
+
+    monkeypatch.setattr(pt, "aplicar", roto)
+    with caplog.at_level("ERROR", logger="auditoria"):
+        assert [h.ubicacion for h in cruces.aplicar(reqs)] == esperado
+    assert "cruces.plazos_tabla: RuntimeError" in caplog.text
