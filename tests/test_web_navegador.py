@@ -1,145 +1,132 @@
 """Veld en un navegador de verdad (Playwright) · puesto 4. Se salta si Playwright no está instalado.
 
-Servidor real en un hilo sobre una copia de fixtures/veld/salida_demo; nunca toca salidas/.
-Navegador: Chromium de Playwright por defecto; VELD_NAVEGADOR=msedge (o chrome) usa el canal instalado en el equipo,
-VELD_NAVEGADOR=firefox o webkit, esos motores. Se espera a elementos concretos, nunca a «networkidle».
+Cada test tiene su propia copia de fixtures/veld/salida_demo, su servidor y su navegador: no tocan datos/ ni salidas/
+y no dependen del orden. Navegador: Chromium de Playwright por defecto; VELD_NAVEGADOR=msedge (o chrome) usa el canal
+instalado en el equipo, y VELD_NAVEGADOR=firefox o webkit, esos motores.
+Selectores por rol y nombre accesible o por id; se espera a elementos concretos, nunca a «networkidle» ni con sleep.
 """
 
 import json
 import os
+import re
 import shutil
 import threading
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("playwright")
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
 from src.config import FIXTURES  # noqa: E402
-from src.esquemas import InformeAuditoria  # noqa: E402
-from src.informe import indexar  # noqa: E402
+from src.esquemas import InformeAuditoria, Veredicto  # noqa: E402
+from src.informe import donde, indexar  # noqa: E402
 from src.informe.revision import ARCHIVO, clave  # noqa: E402
 from web.servidor import crear_manejador  # noqa: E402
 
-DEMO = FIXTURES / "veld" / "salida_demo"
-ESPERA = 15_000  # ms
-
-
-def _lanzar(p):
-    nombre = os.environ.get("VELD_NAVEGADOR", "").strip().lower()
-    if nombre in ("firefox", "webkit"):
-        return getattr(p, nombre).launch()
-    return p.chromium.launch(channel=nombre) if nombre and nombre != "chromium" else p.chromium.launch()
-
-
-@pytest.fixture(scope="module")
-def navegador():
-    with sync_playwright() as p:
-        b = _lanzar(p)
-        yield b
-        b.close()
+REVISOR = "Revisora de prueba"
 
 
 @pytest.fixture
 def veld(tmp_path):
-    """(url, carpeta): servidor en un puerto libre de 127.0.0.1 sobre una copia de la salida de demo."""
+    """Servidor en un puerto libre de 127.0.0.1 sobre una copia de la demo, una página nueva y el aviso a decidir."""
     carpeta = tmp_path / "salidas"
-    shutil.copytree(DEMO, carpeta)
+    shutil.copytree(FIXTURES / "veld" / "salida_demo", carpeta)
+    informe = InformeAuditoria.model_validate_json((carpeta / "informe.json").read_bytes())
+    indice = indexar(informe.requisitos)
+    h = next(x for x in informe.hallazgos if x.veredicto != Veredicto.CUMPLE)
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(carpeta))
     servidor.RequestHandlerClass.log_message = lambda *a: None
     hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
     hilo.start()
-    yield f"http://127.0.0.1:{servidor.server_address[1]}", carpeta
-    servidor.shutdown()
-    servidor.server_close()
-    hilo.join(5)
+    try:
+        with sync_playwright() as p:
+            nombre = os.environ.get("VELD_NAVEGADOR", "").strip().lower() or "chromium"
+            motor = getattr(p, nombre) if nombre in ("firefox", "webkit") else p.chromium
+            navegador = motor.launch(channel=None if nombre in ("chromium", "firefox", "webkit") else nombre)
+            page = navegador.new_page()
+            page.set_default_timeout(15_000)
+            errores = []
+            page.on("pageerror", lambda e: errores.append(f"pageerror: {e}"))
+            # revision.json da 404 mientras no hay decisiones y la página usa {}: es lo esperado, no un error
+            page.on("console", lambda m: errores.append(f"console: {m.text} ({m.location.get('url')})")
+                    if m.type == "error" and not (m.text.startswith("Failed to load resource")
+                                                  and m.location.get("url", "").endswith(f"/salidas/{ARCHIVO}"))
+                    else None)
+            yield SimpleNamespace(url=f"http://127.0.0.1:{servidor.server_address[1]}/", carpeta=carpeta, page=page,
+                                  errores=errores, justificacion=h.justificacion, ubicacion=donde(h, indice)[1],
+                                  clave=clave(h, indice))
+            navegador.close()
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+        hilo.join(5)
 
 
-@pytest.fixture
-def pagina(navegador):
-    """Página nueva (localStorage vacío) que apunta los errores de JavaScript y los console.error."""
-    contexto = navegador.new_context()
-    page = contexto.new_page()
-    page.set_default_timeout(ESPERA)
-    page.errores = []
-    page.on("pageerror", lambda e: page.errores.append(f"pageerror: {e}"))
-
-    def consola(m):
-        # revision.json da 404 mientras no hay decisiones y la página usa {}: es lo esperado, no un error
-        if m.type == "error" and not (m.text.startswith("Failed to load resource")
-                                       and m.location.get("url", "").endswith(f"/salidas/{ARCHIVO}")):
-            page.errores.append(f"console: {m.text} ({m.location.get('url', '')})")
-    page.on("console", consola)
-    yield page
-    contexto.close()
+def abrir(v):
+    """Carga la página con los datos del servidor y deja la vista Avisos con el filtro «Todos»."""
+    page = v.page
+    page.goto(v.url)
+    expect(page.get_by_role("main").get_by_role("heading", level=1),
+           "La página no ha pintado el resumen: no ha cargado informe.json").to_be_visible()
+    expect(page.locator("#demo-note"), "La página enseña la demo incrustada en vez de los datos del servidor").to_be_hidden()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name=re.compile(r"^Avisos")).click()
+    page.get_by_role("group", name="Estado").get_by_role("button", name="Todos", exact=True).click()
+    expect(page.get_by_role("button", name=v.justificacion), "El aviso no sale en la lista de avisos").to_be_visible()
 
 
-def _aviso(carpeta):
-    """(índice en la lista, clave en revision.json) del primer hallazgo que no es «Cumple»."""
-    informe = InformeAuditoria.model_validate_json((carpeta / "informe.json").read_bytes())
-    i, h = next((i, h) for i, h in enumerate(informe.hallazgos) if h.veredicto.value != "Cumple")
-    return i, clave(h, indexar(informe.requisitos))
-
-
-def _decisiones(carpeta) -> dict:
-    ruta = carpeta / ARCHIVO
-    return json.loads(ruta.read_text(encoding="utf-8")) if ruta.is_file() else {}
-
-
-def _abrir_aviso(page, i):
-    """Vista Avisos, filtro «Todos» y el aviso i seleccionado (el detalle enseña Aprobar o Deshacer)."""
-    page.locator('.nav [data-view="avisos"]').click()
-    page.locator('[data-est="todos"]').click()
-    page.locator(f'#items .item[data-i="{i}"]').click()
-    page.locator(f'#items .item[data-i="{i}"][aria-current="true"]').wait_for()
-
-
-def _enviar(page, boton):
-    """Pulsa el botón y espera la respuesta del POST /api/revision; devuelve su JSON."""
+def decidir(v, boton):
+    """Selecciona el aviso, pulsa «Aprobar», «Rechazar» o «Deshacer» y espera a que el servidor conteste."""
+    page = v.page
+    page.get_by_role("button", name=v.justificacion).click()
+    expect(page.get_by_role("heading", level=1, name=v.ubicacion, exact=True),
+           f"Al pulsar el aviso, el detalle no enseña {v.ubicacion}").to_be_visible()
     with page.expect_response(lambda r: r.url.endswith("/api/revision") and r.request.method == "POST") as r:
-        page.locator(boton).click()
-    assert r.value.ok, r.value.text()
-    return r.value.json()
+        page.get_by_role("button", name=re.compile(rf"^{boton}\b")).click()
+    assert r.value.ok, f"Al pulsar {boton}, POST /api/revision respondió {r.value.status}: {r.value.text()}"
 
 
-def test_la_pagina_carga_sin_errores_de_javascript(veld, pagina):
-    url, carpeta = veld
-    pagina.goto(url + "/")
-    pagina.locator("#npend:not(:empty)").wait_for()  # contador de pendientes: el informe ya está pintado
-    assert pagina.locator("#demo-note").is_hidden()  # datos del servidor, no la demo incrustada
-    i, _ = _aviso(carpeta)
-    _abrir_aviso(pagina, i)
-    pagina.locator("#aprobar").wait_for()
-    pagina.locator('.nav [data-view="cobertura"]').click()
-    pagina.locator('.nav [data-view="cobertura"][aria-current="page"]').wait_for()
-    assert pagina.errores == []
+def test_la_pagina_carga_sin_errores_de_javascript(veld):
+    page = veld.page
+    abrir(veld)
+    page.get_by_role("button", name=veld.justificacion).click()
+    expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
+           "El detalle de un aviso pendiente no ofrece Aprobar").to_be_visible()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Cobertura").click()
+    expect(page.get_by_role("heading", level=1, name="Cobertura de Part-IS"), "La vista Cobertura no se pinta").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al recorrer la página: {veld.errores}"
 
 
-def test_aprobar_con_revisor_lo_guarda_en_revision_json(veld, pagina):
-    url, carpeta = veld
-    pagina.goto(url + "/")
-    i, k = _aviso(carpeta)
-    pagina.locator("#revisor").fill("Revisora de prueba")
-    _abrir_aviso(pagina, i)
-    respuesta = _enviar(pagina, "#aprobar")
-    assert respuesta["clave"] == k
-    d = _decisiones(carpeta)[k]
-    assert d["estado"] == "aprobado" and d["revisor"] == "Revisora de prueba"
-    assert pagina.errores == []
+def test_aprobar_con_revisor_lo_guarda_en_revision_json(veld):
+    page = veld.page
+    abrir(veld)
+    page.locator("#revisor").fill(REVISOR)
+    decidir(veld, "Aprobar")
+    ruta = veld.carpeta / ARCHIVO
+    assert ruta.is_file(), "Tras aprobar no se ha creado revision.json en la carpeta de salidas"
+    decisiones = json.loads(ruta.read_text(encoding="utf-8"))
+    assert veld.clave in decisiones, f"revision.json no tiene la clave {veld.clave!r}; tiene {list(decisiones)}"
+    d = decisiones[veld.clave]
+    assert d["estado"] == "aprobado", f"Se guardó con estado {d['estado']!r} en vez de 'aprobado'"
+    assert d["revisor"] == REVISOR, f"Se guardó con revisor {d['revisor']!r} en vez de {REVISOR!r}"
+    expect(page.get_by_role("button", name=veld.justificacion),
+           "En la lista, el aviso no aparece como Aprobado").to_have_accessible_name(re.compile("Aprobado"))
+    assert veld.errores == [], f"Errores de JavaScript al aprobar: {veld.errores}"
 
 
-def test_deshacer_quita_la_decision(veld, pagina):
-    url, carpeta = veld
-    pagina.goto(url + "/")
-    i, k = _aviso(carpeta)
-    pagina.locator("#revisor").fill("Revisora de prueba")
-    _abrir_aviso(pagina, i)
-    _enviar(pagina, "#aprobar")
-    assert k in _decisiones(carpeta)
-    _abrir_aviso(pagina, i)  # tras aprobar, la selección salta al siguiente pendiente
-    assert _enviar(pagina, "#deshacer") == {"clave": k, "estado": "pendiente"}
-    assert k not in _decisiones(carpeta)
-    pagina.locator(f'#items .item[data-i="{i}"]').click()
-    pagina.locator("#aprobar").wait_for()  # vuelve a estar por revisar
-    assert pagina.errores == []
+def test_deshacer_quita_la_decision(veld):
+    page = veld.page
+    abrir(veld)
+    page.locator("#revisor").fill(REVISOR)
+    decidir(veld, "Aprobar")
+    ruta = veld.carpeta / ARCHIVO
+    assert veld.clave in json.loads(ruta.read_text(encoding="utf-8")), "Aprobar no dejó la decisión en revision.json"
+    decidir(veld, "Deshacer")
+    decisiones = json.loads(ruta.read_text(encoding="utf-8"))
+    assert veld.clave not in decisiones, f"Tras deshacer, revision.json sigue teniendo {veld.clave!r}: {decisiones}"
+    expect(page.get_by_role("button", name=veld.justificacion),
+           "En la lista, el aviso no vuelve a Por revisar").to_have_accessible_name(re.compile("Por revisar"))
+    expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
+           "Tras deshacer, el detalle no vuelve a ofrecer Aprobar").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al deshacer: {veld.errores}"
