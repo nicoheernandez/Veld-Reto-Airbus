@@ -1,8 +1,15 @@
 """Detectores deterministas · puesto 3."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from src.agentes import reglas
 from src.agentes.comun import cargar_fixture
 from src.esquemas import Documento, Parametro, Requisito
+
+RAIZ_REPO = Path(__file__).resolve().parent.parent
 
 REQS = cargar_fixture("requisitos_ejemplo", Requisito)
 REGISTROS = cargar_fixture("registros_ejemplo", Requisito)
@@ -641,6 +648,67 @@ def test_recuento_resumen_vs_detalle_cita_texto_real():
     for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
         r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# Script en subproceso, con fixture propia: cuando la cabecera del resumen comparte vocabulario
+# con DOS tablas de detalle a la vez ("Nivel de resultado" empareja tanto con "Resultado" como con
+# "Nivel") y el propio concepto de la cabecera también cabe en dos cláusulas a la vez ("resultado"
+# y "nivel" están ambas en _CLAUSULA_POR_CONCEPTO_RECUENTO), antes de esta sesión `cab_detalle` y
+# la cláusula salían de iterar un `set` -- su orden depende de PYTHONHASHSEED, así que con un
+# interprete el resumen podía "cuadrar" (si tocaba la tabla "Resultado", que coincide con lo
+# declarado) y con otro podía no cuadrar (si tocaba "Nivel", que no coincide) para los MISMOS
+# datos de entrada. Solo se puede comprobar entre procesos (el hash de las cadenas se fija al
+# arrancar el intérprete), así que se lanza dos veces con semillas distintas y se compara la salida.
+_SCRIPT_RECUENTO_AMBIGUO = """
+import sys
+sys.path.insert(0, ".")
+from src.agentes import reglas
+from src.esquemas import Requisito
+
+def fila(id_, tabla, seccion, ubicacion, columnas):
+    return Requisito(
+        id=id_, documento="AMB-DEMO", canal="tabla", tabla=tabla, seccion=seccion,
+        ubicacion=ubicacion, texto=" · ".join(f"{k}: {v}" for k, v in columnas.items()),
+        columnas=columnas,
+    )
+
+requisitos = [
+    fila("RES-ALTO", "Tabla 9 (§9)", "9", "Tabla 9 (§9), Alto",
+         {"Nivel de resultado": "Alto", "Numero de casos": "2"}),
+    fila("RES-BAJO", "Tabla 9 (§9)", "9", "Tabla 9 (§9), Bajo",
+         {"Nivel de resultado": "Bajo", "Numero de casos": "1"}),
+    # Tabla de detalle "Resultado": cuenta real Alto=2, Bajo=1 -- coincide con el resumen.
+    fila("DET-R1", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-1", {"ID": "C-1", "Resultado": "Alto"}),
+    fila("DET-R2", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-2", {"ID": "C-2", "Resultado": "Alto"}),
+    fila("DET-R3", "Tabla 1 (§2)", "2", "Tabla 1 (§2), C-3", {"ID": "C-3", "Resultado": "Bajo"}),
+    # Tabla de detalle "Nivel": cuenta real Alto=1, Bajo=2 -- NO coincide con el resumen.
+    fila("DET-N1", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-1", {"ID": "N-1", "Nivel": "Alto"}),
+    fila("DET-N2", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-2", {"ID": "N-2", "Nivel": "Bajo"}),
+    fila("DET-N3", "Tabla 2 (§3)", "3", "Tabla 2 (§3), N-3", {"ID": "N-3", "Nivel": "Bajo"}),
+]
+hs = reglas.recuento_resumen_vs_detalle(requisitos)
+print([(h.ubicacion, h.clausula, h.justificacion) for h in hs])
+"""
+
+
+def test_recuento_resumen_vs_detalle_es_determinista_entre_hashseeds():
+    """Mismos datos de entrada, dos intérpretes con PYTHONHASHSEED distinto: debe salir
+
+    exactamente lo mismo (misma tabla elegida como cab_detalle, misma cláusula). Antes de esta
+    sesión esto podía variar de una ejecución a otra porque ambas decisiones salían de iterar un
+    `set` (ver el comentario de `_SCRIPT_RECUENTO_AMBIGUO`), lo que hacía que el F1 oficial
+    cambiara entre ejecuciones sin que cambiara ni el código ni los datos.
+    """
+    salidas = set()
+    for semilla in ("0", "1"):
+        entorno = {**os.environ, "PYTHONHASHSEED": semilla}
+        resultado = subprocess.run(
+            [sys.executable, "-c", _SCRIPT_RECUENTO_AMBIGUO],
+            cwd=str(RAIZ_REPO), env=entorno, capture_output=True, text=True, timeout=30,
+        )
+        assert resultado.returncode == 0, resultado.stderr
+        salidas.add(resultado.stdout.strip())
+    assert len(salidas) == 1, f"La salida cambia según PYTHONHASHSEED: {salidas}"
 
 
 def test_cruce_acceso_formacion_cuenta_de_alta_antes_de_la_formacion():

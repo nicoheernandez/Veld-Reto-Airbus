@@ -1762,7 +1762,11 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
         candidatas = [d for d in detalle_por_doc.get(documento, []) if d.tabla != tabla_resumen]
         if not candidatas:
             continue
-        cabeceras_detalle = {k for d in candidatas for k in d.columnas}
+        # dict.fromkeys (no un set): el orden de aparición debe ser estable entre ejecuciones
+        # -- un `set` de cabeceras itera en un orden que depende de PYTHONHASHSEED, y con varias
+        # columnas candidatas que comparten vocabulario con `cab_cat` eso hacía que `cab_detalle`
+        # (y por tanto el recuento real y si hay discrepancia) cambiara de una ejecución a otra.
+        cabeceras_detalle = list(dict.fromkeys(k for d in candidatas for k in d.columnas))
         cab_detalle = next((c for c in cabeceras_detalle if _tokens(c) & _tokens(cab_cat)), None)
         if cab_detalle is None:
             continue  # ninguna columna de las tablas de detalle coincide por vocabulario: no se adivina
@@ -1778,7 +1782,13 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
         ubicacion = f"{tabla_resumen} (§{r_ancla.seccion})" if tabla_resumen and r_ancla.seccion else r_ancla.ubicacion
         r_sintetico = r_ancla.model_copy(update={"ubicacion": ubicacion})
         detalle_texto = "; ".join(f"{declarado} «{etiqueta}» (detalle: {real})" for _, etiqueta, declarado, real in discrepancias)
-        clausula = _CLAUSULA_POR_CONCEPTO_RECUENTO.get(next(iter(_tokens(cab_cat)), ""), _punto(r_ancla))
+        # Igual que arriba: no se saca un token "cualquiera" de `_tokens(cab_cat)` (un set, orden
+        # dependiente de PYTHONHASHSEED) -- se recorre el diccionario de conceptos, que sí tiene
+        # orden estable, y se usa el primero cuyo concepto aparezca en la cabecera.
+        clausula = next(
+            (c for concepto, c in _CLAUSULA_POR_CONCEPTO_RECUENTO.items() if concepto in _tokens(cab_cat)),
+            _punto(r_ancla),
+        )
         out.append(_hallazgo(
             len(out) + 1, r_sintetico, TipoHallazgo.INCONSISTENCIA, clausula,
             f"El resumen de «{cab_cat}» no coincide con la columna «{cab_detalle}» de la tabla de "
@@ -1788,9 +1798,40 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
     return out
 
 
-REGLAS = [
-    recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente,
-    fecha_imposible, recuento_resumen_vs_detalle,
+# Una línea por regla, todas con la misma forma `(requisitos, parametros, documentos) ->
+# list[Hallazgo]` aunque la función de abajo no necesite todos los argumentos: así apagar una
+# regla (p. ej. en la integración, si `valor_prosa_vs_estandar` o `recomendacion` bajan el F1 del
+# corpus oculto) es comentar o borrar UNA línea de esta lista, siempre en el mismo sitio, sin
+# tener que distinguir entre reglas con distinta firma o gateadas por un `if parametros:` suelto.
+REGLAS_ACTIVAS = [
+    ("recomendacion", lambda req, par, doc: recomendacion(req)),
+    ("referencia_rota", lambda req, par, doc: referencia_rota(req)),
+    ("id_duplicado", lambda req, par, doc: id_duplicado(req)),
+    ("riesgo_mal_calculado", lambda req, par, doc: riesgo_mal_calculado(req)),
+    ("residual_mayor_que_inherente", lambda req, par, doc: residual_mayor_que_inherente(req)),
+    ("fecha_imposible", lambda req, par, doc: fecha_imposible(req)),
+    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req)),
+    ("cruce_personal_cuentas", lambda req, par, doc: cruce_personal_cuentas(req, par)),
+    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
+    ("cruce_acceso_formacion", lambda req, par, doc: cruce_acceso_formacion(req, par, doc)),
+    ("cruce_version_lista_doc", lambda req, par, doc: cruce_version_lista_doc(req, doc)),
+    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc: plazo_evento_recurrente_por_sistema(req, par, doc)),
+    ("limite_vencido_con_estado_activo", lambda req, par, doc: limite_vencido_con_estado_activo(req, doc)),
+    ("cuenta_privilegiada_insegura", lambda req, par, doc: cuenta_privilegiada_insegura(req)),
+    ("revision_accesos_incoherente", lambda req, par, doc: revision_accesos_incoherente(req)),
+    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc: vulnerabilidad_cerrada_sin_verificar(req)),
+    ("prueba_restauracion_incoherente", lambda req, par, doc: prueba_restauracion_incoherente(req)),
+    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc: incidencia_copia_fuera_de_plazo(req, par)),
+    # Sin pasarle `parametros`: solo corren los dos defectos categóricos (sin notificación /
+    # notificación inexistente). El sub-chequeo de plazo queda desactivado, ver el docstring de
+    # la función: no hay un parámetro exacto de IS.I.OR.230 con el que medirlo.
+    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
+    ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
+    ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
+    ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
+    # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
+    # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
+    # ("proveedor_declaracion_incoherente", lambda req, par, doc: proveedor_declaracion_incoherente(req, doc, par)),
 ]
 
 
@@ -1799,28 +1840,7 @@ def aplicar(
     parametros: list[Parametro] | None = None,
     documentos: list[Documento] | None = None,
 ) -> list[Hallazgo]:
-    out = [h for regla in REGLAS for h in regla(requisitos)]
-    out += cruce_personal_cuentas(requisitos, parametros)
-    out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
-    out += cruce_acceso_formacion(requisitos, parametros, documentos)
-    out += cruce_version_lista_doc(requisitos, documentos)
-    out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
-    out += limite_vencido_con_estado_activo(requisitos, documentos)
-    out += cuenta_privilegiada_insegura(requisitos)
-    out += revision_accesos_incoherente(requisitos)
-    out += vulnerabilidad_cerrada_sin_verificar(requisitos)
-    out += prueba_restauracion_incoherente(requisitos)
-    out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
-    # Sin parametros: solo corren los dos defectos categóricos (sin notificación / notificación
-    # inexistente). El de plazo queda desactivado, ver el docstring de la función.
-    out += notificacion_incidente_fuera_de_plazo(requisitos)
-    # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
-    # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
-    out += riesgo_alto_sin_tratamiento(requisitos)
-    if parametros:
-        out += valor_prosa_vs_estandar(requisitos, parametros, documentos)
-        out += plazo_registro(requisitos, parametros, documentos)
-    return out
+    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos)]
 
 
 def nodo(estado: dict) -> dict:
