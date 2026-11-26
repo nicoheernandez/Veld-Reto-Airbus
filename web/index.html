@@ -94,7 +94,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .btn.icon { padding: 5px; width: 30px; height: 30px; }
 .btn[disabled] { opacity: .4; cursor: default; transform: none; }
 .btn[hidden] { display: none; }
-a.btn { text-decoration: none; }
+a.btn { text-decoration: none; color: var(--text); }  /* un <a> no hereda el color: sin esto sale azul de enlace */
 .btn kbd { border-color: currentColor; color: inherit; opacity: .6; }
 .wide { width: 100%; }
 main { min-width: 0; min-height: 0; overflow-y: auto; outline: none; }
