@@ -35,12 +35,20 @@ CLAUSULA_POR_PATRON = {
     "certificado": "IS.I.OR.235",
     "formacion": "IS.I.OR.240",  # formación y concienciación del personal
 }
-RE_AFIRMA = re.compile(r"^\W*si\b")
+# «Sí» también como lo deja un escaneado ('S1', '5i', 'Sl', 'Si¿'), ya sin tildes ni mayúsculas.
+RE_AFIRMA = re.compile(r"^\W*(?:si|s[1l|]|5[i1l])(?![a-z0-9])")
 RE_SALVEDAD = re.compile(r"\b(salvo|aunque|pero|excepto|excepcion(?:es)?|parcial(?:es|mente)?|en parte|sin embargo|"
                          r"no obstante|salvedad(?:es)?|pendiente)\b")
 RE_NO_APLICA = re.compile(r"^\W*(no aplica|n/?a|no procede)\b")
 RE_NEGA_AUTORIZACION = re.compile(r"^\W*(sin\b|no\b|ninguna?\b|pendiente|por (?:solicitar|tramitar)|$)")
 RE_ID_PREGUNTA = re.compile(r"\b([A-Z]{1,6})-(\d{1,4})\b")
+CIFRA_OCR = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
+
+
+def id_ocr(valor: str) -> str:
+    """ID con una O, l o I leída en lugar de una cifra en su parte numérica ('P-1O' → 'P-10'); si no, tal cual."""
+    m = re.fullmatch(r"([A-Z]{1,6})-([\dOolI]{1,4})", valor)
+    return f"{m.group(1)}-{m.group(2).translate(CIFRA_OCR)}" if m and re.search(r"\d", m.group(2)) else valor
 RE_CORRESPONDENCIA = re.compile(r"requisito\s+([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\s+del\s+mismo\s+n[uú]mero", re.IGNORECASE)
 CADUCIDAD = ("valida hasta", "valido hasta", "validez", "caducidad", "caduca", "vencimiento", "vence", "vigente hasta",
              "expira")
@@ -67,7 +75,7 @@ def _es_pregunta(r: Requisito) -> bool:
 
 def _id_pregunta(r: Requisito) -> str | None:
     for v in r.columnas.values():  # la columna de referencia: el primer valor con forma de ID
-        if m := RE_ID_PREGUNTA.fullmatch((v or "").strip()):
+        if m := RE_ID_PREGUNTA.fullmatch(id_ocr((v or "").strip())):
             return f"{m.group(1)}-{m.group(2)}"
     m = RE_ID_PREGUNTA.match(r.id or "")
     return f"{m.group(1)}-{m.group(2)}" if m else None

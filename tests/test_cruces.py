@@ -231,3 +231,8 @@ def test_sin_plan_aprobado_no_se_comparan_fechas():
         "Requisito": "QQ-REQ-001", "Método": "Inspección", "Fecha": "2020-01-01", "Resultado": "Conforme",
         "Evidencia": "EV-1"})]
     assert crz.aplicar(reqs) == []
+
+def test_id_citado_con_cifra_mal_leida_por_el_ocr():
+    r = Requisito(id="Tabla 3, x", texto="x", canal="tabla", columnas={"Requisito": "IAM-SEC-O51", "Método": "Prueba"})
+    assert crz._id_citado(r) == "IAM-SEC-051"
+    assert crz.id_ocr("LOG-INC-2025-S2") == "LOG-INC-2025-S2" and crz.id_ocr("C2L-SEC-0l5") == "C2L-SEC-015"

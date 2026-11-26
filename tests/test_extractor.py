@@ -255,6 +255,47 @@ def test_escaneado_con_codigo_corregido_avisa(tmp_path, monkeypatch):
     assert "GZZ-SEC-QQ: código de la portada corregido del OCR ('GZZ:SEC-QQ')" in ext.avisos
 
 
+def test_escaneado_con_codigo_mal_leido_manda_el_del_nombre(tmp_path, monkeypatch):
+    """Un carácter mal leído en la portada ('GZZ-SEC-QO') no cambia de documento: manda el código del nombre."""
+    res = respuesta_ocr()
+    for p in res["pages"]:
+        for l in p["lines"]:
+            if l["content"] == "GZZ-SEC-QQ":
+                l["content"] = "GZZ-SEC-QO"
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: res)
+    ext = ex.extraer_pdf(pdf_escaneado(tmp_path / "Doc_1_GZZ-SEC-QQ_escaneado.pdf"))
+    assert ext.documento.codigo == "GZZ-SEC-QQ"
+    assert {r.documento for r in ext.requisitos} <= {"GZZ-SEC-QQ"}
+    assert any("mal leído por el OCR ('GZZ-SEC-QO')" in a for a in ext.avisos)
+
+
+@pytest.mark.parametrize("leido, conocidos, esperado", [
+    ("SAS-SEC-MPS", ["SRS-SEC-MPS", "SRS-SEC-MDR"], "SRS-SEC-MPS"),
+    ("REGFOR-2026", ["REG-FOR-2026", "REG-VUL-2026"], "REG-FOR-2026"),
+    ("EVI-IAM", ["EVR-IAM", "EVR-C2L"], "EVR-IAM"),
+    ("SRS-SEC-MPS", ["SRS-SEC-MPS"], None),          # ya es válido
+    ("EVX-QQQ", ["EVR-IAM"], None),                   # demasiado lejos: es otro documento
+    ("SRS-SEC-MXS", ["SRS-SEC-MPS", "SRS-SEC-MDS"], None),  # empate: no se adivina
+])
+def test_codigo_mas_parecido(leido, conocidos, esperado):
+    assert ex.codigo_mas_parecido(leido, conocidos) == esperado
+
+
+def test_lista_doc_corrige_el_codigo_de_un_escaneado():
+    """Sin código en el nombre del archivo, el árbitro es LISTA-DOC: el código más parecido que nadie tenga ya."""
+    def ext(codigo, ruta, escaneado=True):
+        d = Documento(codigo=codigo, ruta=ruta, escaneado=escaneado)
+        return ex.Extraccion(d, [Requisito(id="P-01", texto="x", documento=codigo)], [({"documento": codigo}, b"")])
+    mal, otro, confirmado = (ext("SUPSEC-HAL", "Doc_1_declaracion.pdf"), ext("SUP-SEC-AER", "a.pdf"),
+                             ext("AUD-2026-03", "Doc_9_AUD-2026-03_x.pdf"))
+    lista = {"SUP-SEC-HAL": [{}], "SUP-SEC-AER": [{}], "AUD-2026-02": [{}]}
+    ex.corregir_codigos_con_lista([mal, otro, confirmado], lista)
+    assert mal.documento.codigo == "SUP-SEC-HAL" and mal.requisitos[0].documento == "SUP-SEC-HAL"
+    assert mal.figuras[0][0]["documento"] == "SUP-SEC-HAL" and "LISTA-DOC" in mal.avisos[-1]
+    assert confirmado.documento.codigo == "AUD-2026-03"  # lo confirma el nombre del archivo: no se toca
+
+
 @pytest.mark.parametrize("nombre, codigo", [
     ("Doc_016_STD-SEC-001_estandar_corporativo.pdf", "STD-SEC-001"),
     ("Doc_051_LOG-INC-2025-S2_registro.pdf", "LOG-INC-2025-S2"),
@@ -1210,6 +1251,9 @@ def test_sin_clave_no_cuenta_portada_ni_referencias(tmp_path):
     ("-", "—"), ("- (turno de operación)", "— (turno de operación)"),
     ("MPS-SEC-001 ... MPS-SEC-006", "MPS-SEC-001 … MPS-SEC-006"),
     ("pre- y post-proceso", "pre- y post-proceso"), ("Part-IS.I.OR", "Part-IS.I.OR"),  # esto no se toca
+    ("IS.I.OR.210 · Verif .: Prueba técnica .", "IS.I.OR.210 · Verif.: Prueba técnica."),  # espacio antes del signo
+    ("Sí , con reservas ; ver anexo", "Sí, con reservas; ver anexo"),
+    ("IS.I.OR.200 / .230", "IS.I.OR.200 / .230"),  # la lista de cláusulas de los PDF de texto se queda
 ])
 def test_normalizar_ocr(leido, esperado):
     assert ex.normalizar_ocr(leido) == esperado
@@ -1578,3 +1622,98 @@ def test_quitar_filas_fragmento_que_repite_el_ocr():
         ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],
         ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],
         ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]
+
+
+# ---------------------------------------------------------------- Robustez: escaneados degradados y variantes (issue-9)
+
+
+def test_degradacion_nombre_y_niveles():
+    from src.agentes import diagnostico_extraccion as dg
+
+    assert dg.Degradacion().nombre() == "170ppp" and dg.Degradacion().limpia  # la carpeta de siempre: caché válida
+    d = dg.Degradacion(100, rotacion=3, ruido=15, desenfoque=1, jpeg=25, sello=True)
+    assert d.nombre() == "100ppp_rot3_ruido15_blur1_jpeg25_sello" and not d.limpia
+    assert list(dg.NIVELES) == ["limpio", "n1", "n2", "n3", "n4"]
+
+
+def test_degradar_imagen_es_determinista_y_estropea():
+    import io
+
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from src.agentes import diagnostico_extraccion as dg
+
+    img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(img).text((40, 140), "Tabla 1. Cuentas adm1014 E-1014", fill=0)
+    d = dg.NIVELES["n4"]
+    a, ext = dg.degradar_imagen(img, d, 7)
+    b, _ = dg.degradar_imagen(img, d, 7)
+    assert ext == "jpeg" and a == b  # misma semilla, mismos bytes: el hash del PDF no cambia
+    sucia = np.asarray(Image.open(io.BytesIO(a)).convert("L"), dtype=float)
+    assert sucia.shape == (300, 400) and np.abs(sucia - np.asarray(img, dtype=float)).mean() > 2
+    limpia, ext = dg.degradar_imagen(img, dg.Degradacion(), 7)
+    assert ext == "png" and np.array_equal(np.asarray(Image.open(io.BytesIO(limpia))), np.asarray(img))
+
+
+def test_renombrar_cambia_todos_los_textos_del_requisito():
+    from src.agentes import diagnostico_extraccion as dg
+
+    r = Requisito(id="P-07", texto="P-07 · ¿Accede?", documento="DEC-1", canal="tabla", tabla="Tabla 5",
+                  ubicacion="Tabla 5 (§6), P-07", columnas={"Ref.": "P-07", "Respuesta": "Sí."}, referencias=["P-07"])
+    c = dg.renombrar(r, [(r"\bTabla 5\b", "Tabla 18"), (r"\bP-(\d{2})\b", r"Q-\1"), (r"^Sí\.$", "SÍ")])
+    assert (c.id, c.tabla, c.ubicacion, c.referencias) == ("Q-07", "Tabla 18", "Tabla 18 (§6), Q-07", ["Q-07"])
+    assert c.columnas == {"Ref.": "Q-07", "Respuesta": "SÍ"} and r.id == "P-07"  # el original no cambia
+
+
+def _girar(poligono, grados, ancho, alto):
+    """Lo que hace el escáner: gira el polígono `grados` (positivo = baja hacia la derecha) alrededor del centro."""
+    return ex.enderezar(poligono, -grados, ancho, alto)
+
+
+def test_enderezar_deshace_el_giro_de_la_pagina():
+    recto = [1.0, 4.0, 7.5, 4.0, 7.5, 5.0, 1.0, 5.0]
+    girado = _girar(recto, 2.0, 8.5, 11.0)
+    assert girado[3] > girado[1] + 0.2  # el borde de arriba baja hacia la derecha, como en el escaneado
+    assert ex.enderezar(girado, 2.0, 8.5, 11.0) == pytest.approx(recto)
+
+
+def test_caja_de_tabla_girada_no_se_come_el_pie_de_encima():
+    """Página girada 2°: sin enderezar, la caja de la tabla sube por encima del pie «Tabla N.» y lo deja fuera."""
+    tabla = _girar([0.6, 2.8, 7.6, 2.8, 7.6, 4.0, 0.6, 4.0], 2.0, 8.27, 11.69)
+    pie = _girar([5.0, 2.62, 7.5, 2.62, 7.5, 2.76, 5.0, 2.76], 2.0, 8.27, 11.69)
+    giro = (2.0, 8.27, 11.69)
+    sin = ex._caja(tabla, 72.0), ex._caja(pie, 72.0)
+    con = ex._caja(tabla, 72.0, giro), ex._caja(pie, 72.0, giro)
+    assert ex._dentro(sin[1], [sin[0]])  # el fallo: el pie cae dentro de la caja agrandada
+    assert not ex._dentro(con[1], [con[0]])
+    assert con[0] == pytest.approx((0.6 * 72, 2.8 * 72, 7.6 * 72, 4.0 * 72))
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("P-1O", "P-10"), ("IAM-SEC-O51", "IAM-SEC-051"), ("2O26-07-08", "2026-07-08"), ("en 3l días", "en 31 días"),
+    ("SRS-SEC-C2L", "SRS-SEC-C2L"), ("IS.I.OR.210", "IS.I.OR.210"), ("LOG-INC-2025-S2", "LOG-INC-2025-S2"),
+    ("Ol", "Ol"), ("lo de 10", "lo de 10"),  # sin cifra, o palabra con otras letras: no se toca
+])
+def test_normalizar_ocr_cifras_confundidas(leido, esperado):
+    assert ex.normalizar_ocr(leido) == esperado
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("S1; en todos los accesos", "Sí; en todos los accesos"), ("5í, probado", "Sí, probado"),
+    ("Sl: con certificado", "Sí: con certificado"), ("Sú TLS 1.2", "Sí TLS 1.2"), ("Si¿ firmado", "Sí¿ firmado"),
+    ("Se conservan 24 meses", "Se conservan 24 meses"), ("Si puede, lo hace", "Si puede, lo hace"),
+    ("Su equipo", "Su equipo"), ("S1-B", "S1-B"),
+])
+def test_limpiar_celda_ocr_si_deformado(leido, esperado):
+    assert ex.limpiar_celda_ocr(leido) == esperado
+
+
+def test_normalizar_ids_columna_sin_mayoria_canonica():
+    """Escaneado malo: casi ningún ID bien leído; la forma la da la mayoría de los deformados."""
+    col = ["P. 01", "P 02", "P: 03", "P. 04", "P-05", "P 06"]
+    assert ex.normalizar_ids_columna(col) == ["P-01", "P-02", "P-03", "P-04", "P-05", "P-06"]
+    fases = ["Fase 1", "Fase 2", "Fase 3", "Fase 4", "Fase 5"]  # no es una columna de IDs
+    assert ex.normalizar_ids_columna(fases) == fases
+    sin_separador = ["N 1", "N 2", "N 3", "N 4", "N 5"]  # nada indica que sean IDs mal leídos
+    assert ex.normalizar_ids_columna(sin_separador) == sin_separador
