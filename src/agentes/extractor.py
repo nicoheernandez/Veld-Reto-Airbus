@@ -507,6 +507,10 @@ RE_CLAUSULA_OCR = re.compile(r"(?<![\w.])[I1l][S5]\s?[.,:]?\s?[IL1lJ|]\s?[.,:]?\
 RE_ISO_IEC_OCR = re.compile(r"\bIS[O0]\s?(?:[/|\\]\s?[I1lL|]|[AI1l|])\s?EC\b")
 # En los PDF de texto no hay espacio antes de un signo de puntuación salvo en '/ .230' (listas de cláusulas).
 RE_ESPACIO_PUNTUACION = re.compile(r"(?<=[^\W_])[ \t]+(?=[.,;:](?!\d))")
+# Número con una O, l o I en lugar de una cifra ('1O', '2O26-07-08', 'IAM-SEC-O51', '3l días'): token entero de cifras y
+# esas letras, con al menos una de cada. Una palabra o un código con otras letras ('C2L', 'OR', 'S2') no casa.
+RE_CIFRA_OCR = re.compile(r"(?<![A-Za-z0-9])(?=[\dOolI]*\d)(?=[\dOolI]*[OolI])[\dOolI]{2,}(?![A-Za-z0-9])")
+CIFRA_OCR = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
 # El español no lleva acento grave ni estos símbolos: en un escaneado son ruido ('à sistemas', 'Tipo®').
 SIN_ACENTO_GRAVE = str.maketrans({"à": "a", "è": "e", "ì": "i", "ò": "o", "ù": "u", "À": "A", "È": "E", "Ì": "I",
                                   "Ò": "O", "Ù": "U", "®": None, "©": None, "™": None})
@@ -519,12 +523,16 @@ def normalizar_ocr(texto: str) -> str:
     # Ni espacio antes de un signo de puntuación ('Verif .:' → 'Verif.:'), salvo el de las listas de cláusulas
     # ('/ .230'), que va detrás de una barra y antes de una cifra.
     t = RE_ESPACIO_PUNTUACION.sub("", t)
+    t = RE_CIFRA_OCR.sub(lambda m: m.group(0).translate(CIFRA_OCR), t)
     t = RE_ISO_IEC_OCR.sub("ISO/IEC", RE_CLAUSULA_OCR.sub(r"IS.I.OR.\1", t.translate(SIN_ACENTO_GRAVE)))
     return "—" if t.strip() in ("-", "--") else t
 
 
 RE_NOMBRE_OCR = re.compile(r"([A-ZÁÉÍÓÚÑ])\s?[:.,]?\s((?:[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)(?:[ -][A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)?)")
-RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,]|\s*$)")
+RE_SI_OCR = re.compile(r"^(?:Si|SI|si)(?=\s*[;:.,¿]|\s*$)")
+# «Sí» deformado por el OCR al principio de una respuesta ('S1;', '5í', 'Sl:', 'Sú', 'Số'): S o 5 seguida de una vocal
+# con tilde, 1, l o |. 'Si', 'Se', 'Su' (palabras de verdad) no casan.
+RE_SI_DEFORMADO = re.compile(r"^(?:[S5][1l|íìúùóòốÍÚÓ]|5[iI])(?=[\s;:.,¿]|$)")
 
 
 def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
@@ -542,7 +550,7 @@ def limpiar_celda_ocr(celda: str, cabecera: bool = False) -> str:
         c = c[:-1]  # 'G. Rivas.', 'EV-AUD-478.'; una frase de varias palabras conserva su punto
     if m := RE_NOMBRE_OCR.fullmatch(c):
         c = f"{m.group(1)}. {m.group(2)}"
-    return RE_SI_OCR.sub("Sí", c)
+    return RE_SI_OCR.sub("Sí", c if cabecera else RE_SI_DEFORMADO.sub("Sí", c))
 
 
 def _forma(v: str) -> str:
@@ -619,11 +627,22 @@ def normalizar_ids_columna(valores: list[str]) -> list[str]:
     llenos = [v.strip() for v in valores if v.strip()]
     canon = [m for v in llenos if (m := RE_ID_CANONICO.fullmatch(v))]
     if len(canon) < 3:
-        return valores
-    (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
-    (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
-    if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
-        return valores
+        # Escaneado malo: casi ninguno bien leído ('P. 01', 'P 04', 'P: 06'…). La forma la da la mayoría de los
+        # deformados si son al menos 5, el 80 % de la columna con el mismo prefijo corto en mayúsculas (≤ 3 letras:
+        # 'Fase 1' o 'Tabla 2' no son IDs) y las mismas cifras, y alguno lleva separador de verdad ('.', ':', '-').
+        defo = [m for v in llenos if (m := RE_ID_DEFORMADO.fullmatch(v))]
+        if len(defo) < 5:
+            return valores
+        (pref, n_pref), = Counter(m.group(1) for m in defo).most_common(1)
+        (cifras, n_cif), = Counter(len(m.group(2)) for m in defo).most_common(1)
+        if (len(pref) > 3 or not pref.isupper() or n_pref * 10 < len(llenos) * 8 or n_cif * 10 < len(llenos) * 8
+                or not any(re.search(r"[A-Za-z]\s*[.:\-]", v) for v in llenos)):
+            return valores
+    else:
+        (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
+        (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
+        if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
+            return valores
 
     def parecido(v: str) -> bool:
         m = RE_ID_DEFORMADO.fullmatch(v)

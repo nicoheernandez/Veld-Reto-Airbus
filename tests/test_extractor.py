@@ -1688,3 +1688,32 @@ def test_caja_de_tabla_girada_no_se_come_el_pie_de_encima():
     assert ex._dentro(sin[1], [sin[0]])  # el fallo: el pie cae dentro de la caja agrandada
     assert not ex._dentro(con[1], [con[0]])
     assert con[0] == pytest.approx((0.6 * 72, 2.8 * 72, 7.6 * 72, 4.0 * 72))
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("P-1O", "P-10"), ("IAM-SEC-O51", "IAM-SEC-051"), ("2O26-07-08", "2026-07-08"), ("en 3l días", "en 31 días"),
+    ("SRS-SEC-C2L", "SRS-SEC-C2L"), ("IS.I.OR.210", "IS.I.OR.210"), ("LOG-INC-2025-S2", "LOG-INC-2025-S2"),
+    ("Ol", "Ol"), ("lo de 10", "lo de 10"),  # sin cifra, o palabra con otras letras: no se toca
+])
+def test_normalizar_ocr_cifras_confundidas(leido, esperado):
+    assert ex.normalizar_ocr(leido) == esperado
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("S1; en todos los accesos", "Sí; en todos los accesos"), ("5í, probado", "Sí, probado"),
+    ("Sl: con certificado", "Sí: con certificado"), ("Sú TLS 1.2", "Sí TLS 1.2"), ("Si¿ firmado", "Sí¿ firmado"),
+    ("Se conservan 24 meses", "Se conservan 24 meses"), ("Si puede, lo hace", "Si puede, lo hace"),
+    ("Su equipo", "Su equipo"), ("S1-B", "S1-B"),
+])
+def test_limpiar_celda_ocr_si_deformado(leido, esperado):
+    assert ex.limpiar_celda_ocr(leido) == esperado
+
+
+def test_normalizar_ids_columna_sin_mayoria_canonica():
+    """Escaneado malo: casi ningún ID bien leído; la forma la da la mayoría de los deformados."""
+    col = ["P. 01", "P 02", "P: 03", "P. 04", "P-05", "P 06"]
+    assert ex.normalizar_ids_columna(col) == ["P-01", "P-02", "P-03", "P-04", "P-05", "P-06"]
+    fases = ["Fase 1", "Fase 2", "Fase 3", "Fase 4", "Fase 5"]  # no es una columna de IDs
+    assert ex.normalizar_ids_columna(fases) == fases
+    sin_separador = ["N 1", "N 2", "N 3", "N 4", "N 5"]  # nada indica que sean IDs mal leídos
+    assert ex.normalizar_ids_columna(sin_separador) == sin_separador

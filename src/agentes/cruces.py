@@ -48,9 +48,22 @@ def _columna(r: Requisito, *palabras: str) -> tuple[str, str] | None:
     return None
 
 
+CIFRA_OCR = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
+
+
+def id_ocr(valor: str) -> str:
+    """ID con una O, l o I leída en lugar de una cifra en su último bloque ('IAM-SEC-O51' → 'IAM-SEC-051'); si no,
+    tal cual. Solo se toca un bloque final de cifras y esas letras con al menos una cifra: 'LOG-INC-S2' no cambia."""
+    m = re.fullmatch(r"(.+-)([\dOolI]{2,4})", valor)
+    return m.group(1) + m.group(2).translate(CIFRA_OCR) if m and re.search(r"\d", m.group(2)) else valor
+
+
 def _id_citado(r: Requisito) -> str | None:
     col = _columna(r, "requisito")
-    return col[1] if col and RE_ID_REQ.fullmatch(col[1]) else None
+    if not col:
+        return None
+    ident = id_ocr(col[1])
+    return ident if RE_ID_REQ.fullmatch(ident) else None
 
 
 def _prefijo(ident: str) -> str:

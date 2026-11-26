@@ -159,3 +159,9 @@ def test_salida_ordenada_sin_duplicados_y_nodo():
     assert ubicaciones(hs) == ["Tabla 7 (§9), QQ-REQ-001", "Tabla 7 (§9), QQ-REQ-002"]
     assert [h.id for h in hs] == ["CRZ-001", "CRZ-002"] and all(len(h.citas) == 2 for h in hs)
     assert crz.nodo({"hallazgos": hs, "requisitos": reqs})["hallazgos"] == hs
+
+
+def test_id_citado_con_cifra_mal_leida_por_el_ocr():
+    r = Requisito(id="Tabla 3, x", texto="x", canal="tabla", columnas={"Requisito": "IAM-SEC-O51", "Método": "Prueba"})
+    assert crz._id_citado(r) == "IAM-SEC-051"
+    assert crz.id_ocr("LOG-INC-2025-S2") == "LOG-INC-2025-S2" and crz.id_ocr("C2L-SEC-0l5") == "C2L-SEC-015"
