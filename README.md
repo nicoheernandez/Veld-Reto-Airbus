@@ -127,7 +127,7 @@ PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
 # PowerShell: $env:PYTHONHASHSEED = "0"; python -m src.grafo <carpeta del corpus> --tiempo-max 38
 ```
 
-Deja `salidas/respuestas.csv` validado (código de salida 0). En el ensayo final en frío sobre `main` [FINAL commit] tardó [FINAL tiempo] en los 75 PDF. `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
+Deja `salidas/respuestas.csv` validado (código de salida 0). En el ensayo final en frío sobre `main` (11376f2, 26/11 17:57) tardó 5 min 21 s en los 75 PDF (grafo 314 s, código de salida 0). `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
 
 ## Resultados (75 PDF, puntuador oficial)
 
@@ -140,11 +140,11 @@ Medidas con `python -m evaluacion.medir` sobre `main`, **en frío** (caché vac�
 | 26/11 11:25 | 0861b20 | Reglas de registros, cobertura y proveedores (!19, !22) | 0,884 | 0,986 | 0,801 | 137/171 | 98 % | 622 s |
 | 26/11 12:01 | 0941670 | Trazabilidad del auditor (!21) y cruces (!20, !23) | 0,925 | 1,000 | 0,860 | 147/171 | 98 % | 650 s |
 | 26/11 13:48 | 8f50f76 | Cruces 2 (!29), cobertura por alcance (!27), concurrencia del auditor (!24), robustez del OCR (!26) y salud por documento (!35, !36) | 0,944 | 1,000 | 0,895 | 153/171 | 99 % | 357 s |
-| 26/11 [FINAL hora] | **[FINAL commit]** | Salud 2 (!39), OCR dudoso (!41), valores del estándar (!42), UTF-8 en la evaluación (!40), auditor estable (!43) y salvaguardas del crítico (!44) | **[FINAL F1]** | **[FINAL P]** | **[FINAL R]** | **[FINAL]/171** | **[FINAL] %** | **[FINAL] s** |
+| 26/11 17:57 | **11376f2** | Salud 2 (!39), OCR dudoso (!41), valores del estándar (!42), UTF-8 en la evaluación (!40), auditor estable (!43) y salvaguardas del crítico (!44) | **0,991** | **0,994** | **0,988** | **169/171** | **99 %** | **314 s** |
 
-- Con núcleo (213 defectos), [FINAL commit] da F1 [FINAL] · P [FINAL] · R [FINAL] · cláusula [FINAL] % · [FINAL]/213 (8f50f76: F1 0,894 · P 1,000 · 172/213).
-- [FINAL commit] tarda [FINAL] s: extractor [FINAL] s, salud [FINAL] s, auditor [FINAL] s, figuras [FINAL] s, reglas [FINAL] s y el resto, [FINAL] s (8f50f76: 357 s, con el auditor en 167 s gracias a la concurrencia de !24; antes, 475 s).
-- Por origen, [FINAL commit] acierta [FINAL] con reglas, [FINAL] con proveedores, [FINAL] con cruces, [FINAL] con el auditor y [FINAL] con visión; [FINAL] filas en el CSV (8f50f76: 90, 18, 13, 26 y 6; 481 filas).
+- Con núcleo (213 defectos), 11376f2 da F1 0,935 · P 0,995 · R 0,883 · cláusula 98 % · 188/213 (8f50f76: F1 0,894 · P 1,000 · 172/213).
+- 11376f2 tarda 314 s: extractor 107 s, salud 0,2 s, auditor 138 s, figuras 58 s, reglas 8 s y el resto, 3 s (8f50f76: 357 s, con el auditor en 167 s gracias a la concurrencia de !24; antes, 475 s).
+- Por origen, 11376f2 acierta 137 con código (104 reglas y 33 cruces), 25 con el auditor y 7 con visión, con 1 falso positivo (regla de valor en prosa); 537 filas en el CSV, 74 documentos en verde y 1 en ámbar (SUP-SEC-VIG) (8f50f76: 90, 18, 13, 26 y 6; 481 filas).
 - La de 0861b20 se midió con `src.grafo` directamente, sin fijar `PYTHONHASHSEED`; las demás, con semilla 0.
 - La lista completa, con los aciertos por canal y por familia, está en `evaluacion/NOTAS.md`.
 
@@ -167,9 +167,9 @@ El puesto 1 generó escaneados sintéticos de los 14 documentos con clave sin n�
 
 - **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan las filas fuera de ella: en 8f50f76, 309 en 49 documentos, 6,31 por documento frente a 10,93 en los de la clave (en 0941670, 6,12 frente a 9,28).
 - **El auditor no es determinista.** Con el mismo código, sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 min a 17 min en el peor caso medido.
-- **Quedan [FINAL] defectos sin detectar sin núcleo** en [FINAL commit] (18 en 8f50f76). En 0941670 eran 24, y todos tenían su requisito extraído: 20 de tablas o cruces donde una regla no disparaba (los cruces 2 recuperaron 6), 3 del auditor y 1 de visión.
+- **Quedan 2 defectos sin detectar sin núcleo** en 11376f2 (18 en 8f50f76; los 2 son de prosa). En 0941670 eran 24, y todos tenían su requisito extraído: 20 de tablas o cruces donde una regla no disparaba (los cruces 2 recuperaron 6), 3 del auditor y 1 de visión.
 - **Un escaneado ilegible no inventa defectos, pero se pierde.** Con un sintético de REG-ACC-2026 a 100 ppp, girado, con ruido y sello (confianza media del OCR del 56 %) salían 271 filas, ninguna de las 18 del PDF limpio. Desde !41 la salvaguarda de OCR dudoso manda todo el documento a revisión: 0 filas en el CSV, y también 0 aciertos.
-- **Un escaneado medio (n3) aún da falsos positivos: 61** con los 14 documentos de la clave degradados. 51 son celdas mal leídas que una regla toma por un valor: códigos de cambio («RRE-2026-007» por «RFC-2026-007»), fechas rotas («2026883-24», «2076-03-31»), un «Sí» leído «Sf» o «SE», el texto del sello dentro de una celda. Otros 7 son defectos reales con la ubicación estropeada (la tabla pierde su «Tabla N» o el ID se lee «P. 25»), y 3 son del auditor. Por documento: REG-VUL-2026 27, SUP-SEC-HAL 7, REG-ACC-2026 7, REG-FOR-2026 6, REG-BKP-2026 5 y 9 repartidos. El semáforo deja 11 de los 14 en verde (0,767–0,968), así que las salvaguardas no los apartan. Lo trata el puesto 2 en `reglas.py`: no fiarse de un valor que no se interpreta. [FINAL n3 tras el MR del puesto 2]
+- **Un escaneado medio (n3) aún da falsos positivos: 61** con los 14 documentos de la clave degradados. 51 son celdas mal leídas que una regla toma por un valor: códigos de cambio («RRE-2026-007» por «RFC-2026-007»), fechas rotas («2026883-24», «2076-03-31»), un «Sí» leído «Sf» o «SE», el texto del sello dentro de una celda. Otros 7 son defectos reales con la ubicación estropeada (la tabla pierde su «Tabla N» o el ID se lee «P. 25»), y 3 son del auditor. Por documento: REG-VUL-2026 27, SUP-SEC-HAL 7, REG-ACC-2026 7, REG-FOR-2026 6, REG-BKP-2026 5 y 9 repartidos. El semáforo deja 11 de los 14 en verde (0,767–0,968), así que las salvaguardas no los apartan. Lo trata el puesto 2 en `reglas.py`: no fiarse de un valor que no se interpreta. El MR del puesto 2 queda fuera de la entrega: n3 sigue en 61 [viernes].
 - El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco se conserva para la siguiente ejecución).
 
 ## Cómo trabajamos
