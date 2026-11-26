@@ -61,11 +61,20 @@ Hechas (con tests):
 - `notificacion_incidente_fuera_de_plazo` (LOG-INC ↔ REG-NOT): un incidente "Notificable: Sí" sin
   ninguna notificación citada, con una que no existe, o enviada más tarde del plazo de
   STD-SEC-001 desde la detección.
+- `proveedor_declaracion_incoherente` (SUP-SEC-*, sin validar: ver "Pendiente"): certificación
+  caducada antes de la fecha de la declaración pero declarada vigente, o persona con acceso cuya
+  última formación caducó más de lo que permite STD-SEC-001 en esa misma fecha.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): sin probar contra la clave de desarrollo —
-`notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
-LOG-INC-2026, núcleo, ni REG-NOT-2026 están en los 19 documentos de la clave): validado solo con
-tests y a mano contra el corpus real (ver `notas-claude/estado.md`).
+Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
+- `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
+  LOG-INC-2026, núcleo, ni REG-NOT-2026 están en los 19 documentos de la clave): validado solo
+  con tests y a mano contra el corpus real (ver `notas-claude/estado.md`).
+- `proveedor_declaracion_incoherente`: las declaraciones de proveedor (SUP-SEC-*) están
+  escaneadas y no hay OCR en este entorno, así que no hay ninguna extracción real con la que
+  validar; los nombres de columna son los que describe la clave en prosa, no confirmados.
+  Quedan sin cubrir el resto de defectos de proveedores (subcontratista sin autorización pese a
+  una respuesta "No" en un cuestionario, y el propio cuestionario de cumplimiento): cruces entre
+  dos tablas de estructura desconocida sin extracción real con la que diseñarlos.
 """
 
 from __future__ import annotations
@@ -1500,6 +1509,80 @@ def notificacion_incidente_fuera_de_plazo(
     return out
 
 
+_CADUCIDAD_PALABRAS = {"caducidad"}
+_VIGENTE_COL_PALABRAS = {"vigente"}
+_ULTIMA_PALABRAS = {"ultima"}
+_FORMACION_PROV_PALABRAS = {"formacion"}
+
+
+def proveedor_declaracion_incoherente(
+    requisitos: list[Requisito],
+    documentos: list[Documento] | None = None,
+    parametros: list[Parametro] | None = None,
+) -> list[Hallazgo]:
+    """Declaración de seguridad de un proveedor (SUP-SEC-*): dos defectos dentro de la propia
+
+    fila, comparados contra la fecha de la propia declaración (`Documento.fecha`, nunca contra
+    una fecha de corte de otro documento — no hay "hoy" fuera de eso):
+    - una fila con "Caducidad" y "Vigente"/"Estado" donde la caducidad ya pasó pero la fila la
+      sigue declarando vigente (Inconsistencia; no hace falta ningún `Parametro`);
+    - una fila de persona con acceso ("Última formación") caducada más de lo que permite
+      STD-SEC-001 en la fecha de la propia declaración (No cumple; hace falta el `Parametro`).
+
+    **Sin validar contra el corpus real**: las declaraciones de proveedor (SUP-SEC-*) están
+    escaneadas y no hay OCR disponible en este entorno (ver `notas-claude/estado.md`), así que
+    los nombres de columna son los que describe `datos/kit/clave_desarrollo.csv` en prosa, no los
+    confirmados contra una extracción real.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    parametro_formacion = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "formacion" in _tokens(p.clave)), None,
+    )
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        doc = docs.get(r.documento)
+        fecha_declaracion = _fecha(doc.fecha) if doc else None
+        if fecha_declaracion is None:
+            continue  # sin la fecha de la propia declaración no hay con qué comparar
+
+        caducidad = _col_por_palabras(r, _CADUCIDAD_PALABRAS)
+        vigente_col = _col_por_palabras(r, _VIGENTE_COL_PALABRAS)
+        if caducidad and vigente_col and caducidad[1] and vigente_col[1]:
+            fecha_caducidad = _fecha(caducidad[1])
+            valor_vigente = _sin_acentos(vigente_col[1].strip().lower())
+            declara_vigente = valor_vigente.startswith("vigente") or valor_vigente == "si"
+            if fecha_caducidad and declara_vigente and fecha_caducidad < fecha_declaracion:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.235"),
+                    f"{caducidad[0]} el {caducidad[1].strip()}, antes de la fecha de la declaración "
+                    f"({doc.fecha}), aunque el apartado la declara vigente ({vigente_col[0]}: {vigente_col[1]}).",
+                    f"{caducidad[0]}: {caducidad[1]}", "proveedor_declaracion",
+                ))
+
+        ultima = _col_por_palabras(r, _ULTIMA_PALABRAS)
+        formacion = _col_por_palabras(r, _FORMACION_PROV_PALABRAS)
+        if ultima and formacion and ultima[0] == formacion[0] and ultima[1] and parametro_formacion:
+            fecha_formacion = _fecha(ultima[1])
+            if fecha_formacion:
+                dias = (fecha_declaracion - fecha_formacion).days
+                if dias >= 0:
+                    try:
+                        cumple = comparar_parametro(dias, "dias", parametro_formacion)
+                    except ValueError:
+                        cumple = True
+                    if not cumple:
+                        out.append(_hallazgo(
+                            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA,
+                            parametro_formacion.clausula or _punto(r, "IS.I.OR.240"),
+                            f"{ultima[0]} el {ultima[1].strip()} tiene más de {parametro_formacion.valor} "
+                            f"{parametro_formacion.unidad} en la fecha de la declaración ({doc.fecha}).",
+                            f"{ultima[0]}: {ultima[1]}", "proveedor_declaracion",
+                        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1638,6 +1721,7 @@ def aplicar(
     out += prueba_restauracion_incoherente(requisitos)
     out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
     out += notificacion_incidente_fuera_de_plazo(requisitos, parametros)
+    out += proveedor_declaracion_incoherente(requisitos, documentos, parametros)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)

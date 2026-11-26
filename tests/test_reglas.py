@@ -1254,3 +1254,83 @@ def test_notificacion_incidente_cita_texto_real():
     for h in reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]):
         r = next(x for x in filas if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
+
+
+# Proveedores (issue-32, mandatado): SUP-SEC-* están escaneados y sin OCR en este entorno, así
+# que se valida solo con fixture propio (columnas inferidas del texto de la clave, no confirmadas
+# contra una extracción real).
+DOC_SUP_DEMO = Documento(codigo="SUP-SEC-DEMO", fecha="2026-05-28", familia="04_proveedores", nivel="otro")
+PARAM_FORMACION_PROVEEDOR = Parametro(
+    clave="formacion_en_seguridad", valor=12, unidad="meses",
+    texto="Formación en seguridad: renovación de prueba cada 12 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+FILA_SUP_CERT_CADUCADA_VIGENTE = Requisito(
+    id="SUP-CERT-01", texto="Certificación: ISO/IEC 27001 · Caducidad: 2026-03-21 · Vigente: Sí",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2026-03-21", "Vigente": "Sí"},
+)
+FILA_SUP_CERT_VIGENTE_DE_VERDAD = Requisito(
+    id="SUP-CERT-02", texto="Certificación: ISO/IEC 27001 · Caducidad: 2027-01-01 · Vigente: Sí",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2027-01-01", "Vigente": "Sí"},
+)
+FILA_SUP_CERT_CADUCADA_RECONOCIDA = Requisito(
+    id="SUP-CERT-03", texto="Certificación: ISO/IEC 27001 · Caducidad: 2026-03-21 · Vigente: No",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 2 (§3), «ISO/IEC 27001»", tabla="Tabla 2",
+    columnas={"Certificación": "ISO/IEC 27001", "Caducidad": "2026-03-21", "Vigente": "No"},
+)
+FILA_SUP_FORMACION_CADUCADA = Requisito(
+    id="SUP-PER-01", texto="Nombre: L. Escudero · Última formación: 2024-10-07",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 3 (§4), L. Escudero", tabla="Tabla 3",
+    columnas={"Nombre": "L. Escudero", "Última formación": "2024-10-07"},
+)
+FILA_SUP_FORMACION_RECIENTE = Requisito(
+    id="SUP-PER-02", texto="Nombre: A. Reciente · Última formación: 2026-01-01",
+    canal="tabla", documento="SUP-SEC-DEMO", ubicacion="Tabla 3 (§4), A. Reciente", tabla="Tabla 3",
+    columnas={"Nombre": "A. Reciente", "Última formación": "2026-01-01"},
+)
+
+
+def test_proveedor_declaracion_incoherente_certificacion_caducada_declarada_vigente():
+    hs = reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_VIGENTE], [DOC_SUP_DEMO])
+    h = next(x for x in hs if x.ubicacion == 'Tabla 2 (§3), «ISO/IEC 27001»')
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.235"
+    assert "2026-03-21" in h.justificacion
+
+
+def test_proveedor_declaracion_incoherente_certificacion_vigente_de_verdad_no_es_defecto():
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_VIGENTE_DE_VERDAD], [DOC_SUP_DEMO]) == []
+
+
+def test_proveedor_declaracion_incoherente_certificacion_caducada_reconocida_no_es_defecto():
+    """Si la propia fila ya dice "Vigente: No", no hay contradicción que señalar."""
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_RECONOCIDA], [DOC_SUP_DEMO]) == []
+
+
+def test_proveedor_declaracion_incoherente_formacion_caducada():
+    hs = reglas.proveedor_declaracion_incoherente(
+        [FILA_SUP_FORMACION_CADUCADA], [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR],
+    )
+    h = next(x for x in hs if x.ubicacion == "Tabla 3 (§4), L. Escudero")
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.240"
+
+
+def test_proveedor_declaracion_incoherente_formacion_reciente_no_es_defecto():
+    hs = reglas.proveedor_declaracion_incoherente(
+        [FILA_SUP_FORMACION_RECIENTE], [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR],
+    )
+    assert hs == []
+
+
+def test_proveedor_declaracion_incoherente_sin_documentos_no_hace_nada():
+    assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_VIGENTE]) == []
+
+
+def test_proveedor_declaracion_incoherente_cita_texto_real():
+    filas = [FILA_SUP_CERT_CADUCADA_VIGENTE, FILA_SUP_FORMACION_CADUCADA]
+    for h in reglas.proveedor_declaracion_incoherente(filas, [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR]):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
