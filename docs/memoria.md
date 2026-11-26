@@ -306,7 +306,7 @@ Probado con la ejecución real (75 documentos, 480 avisos).
     caracteres Unicode invisibles; órdenes al modelo en el texto, los metadatos o las notas). Da 0 avisos en los 75
     PDF en 13 s y caza las 9 trampas de sus tests. Un **saneado del CSV** contra fórmulas de Excel, caracteres de
     control y campos enormes (OWASP), solo en `justificacion` y `evidencia`: al reescribir saneados el CSV de
-    desarrollo (467 filas) y el de entrega del corpus oculto (534) cambian 0 bytes. Un **registro de revisión encadenado** (cada línea guarda la huella SHA-256 o HMAC de la anterior;
+    desarrollo (467 filas) y el entregado del corpus oculto (529) cambian 0 bytes. Un **registro de revisión encadenado** (cada línea guarda la huella SHA-256 o HMAC de la anterior;
     deshacer es una línea nueva; lo escriben el panel y la web en `revision_registro.jsonl`): cambiar, borrar o
     mover una línea se detecta en esa línea. **Dependencias:**
     versiones fijadas y `pip-audit` sin fallos conocidos en los 85 paquetes (26/11).

@@ -6,8 +6,9 @@ Respuesta a «Veld · Riesgos de seguridad para revisar» (Paco, 26/11). Tres pi
 **Conectado (MR de issue-401, con el OK de Paco y Gonzalo):**
 - `src/informe/__init__.py`: `escribir_csv` y `escribir_entrega` sanean SOLO `justificacion` y `evidencia`;
   documento, ubicacion, tipo y clausula (la clave del puntuador) no se tocan nunca. Prueba: 0 bytes distintos al
-  reescribir saneados el `respuestas.csv` de desarrollo (467 filas) y el CSV de entrega del corpus oculto (534 filas,
-  5 columnas); CSV de `--demo` con la misma huella.
+  reescribir saneados el `respuestas.csv` de desarrollo (467 filas) y el CSV ENTREGADO del corpus oculto (529 filas,
+  SHA-256 760f7ebd…, comprobado en solo lectura por el puesto 5): columnas de la clave intactas y ninguna celda que
+  empiece por = + - @; CSV de `--demo` con la misma huella.
 - `src/informe/revision.py` `guardar()` y `web/servidor.py` `quitar()`: anotan «decidir» / «deshacer» en
   `salidas/revision_registro.jsonl`, dentro de un try (nunca rompen la decisión). `revision.json` sale idéntico con y
   sin registro y la respuesta de `/api/revision` no cambia (tests).
