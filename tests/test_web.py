@@ -164,7 +164,7 @@ def test_la_pagina_entrega_solo_con_servidor_y_tras_confirmar():
     # el botón de la barra lateral nace oculto y solo se enseña con el servidor y sus salidas
     assert re.search(r'<button[^>]*id="entregar"[^>]*\bhidden\b', html)
     assert re.search(r"conEntrega = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
-    assert '$("#entregar").hidden = !conEntrega();' in html and "if (!conEntrega()) return;" in _funcion(html, "abrirEntrega")
+    assert re.search(r'\$\("#entregar"\)\.hidden = [^;]*!conEntrega\(\);', html) and "if (!conEntrega()) return;" in _funcion(html, "abrirEntrega")
     # las filas de cada opción salen de GET /api/resumen
     assert 'fetch("api/resumen"' in _funcion(html, "abrirEntrega") and "c.filas_csv" in _funcion(html, "abrirEntrega")
 
@@ -257,6 +257,8 @@ def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
     assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
     assert "if (!conEntrega()" in _funcion(html, "abrirCorreccion")
     assert re.search(r'\$\{conEntrega\(\) \? `<button class="btn" id="corregir"', html)
+    # la tecla C no puede llegar al desplegable de tipo recién enfocado (lo cambiaría a «Cobertura faltante»)
+    assert re.search(r'e\.key === "C"\)[^\n]*\{ e\.preventDefault\(\); abrirCorreccion\(', html)
 
 
 def test_corregir_queda_en_revision_json_y_la_entrega_aprobados_sale_corregida(web):
@@ -278,6 +280,33 @@ def test_corregir_queda_en_revision_json_y_la_entrega_aprobados_sale_corregida(w
         ("DOC-A", "Inconsistencia", "IS.I.OR.205", "Otra justificación")
     assert _post(url, {"id": "H-001", "estado": "pendiente"})[0] == 200  # deshacer
     assert original not in leer(carpeta)
+
+
+def test_el_enlace_al_informe_solo_con_servidor_y_en_otra_pestana():
+    html = PAGINA.read_text(encoding="utf-8")
+    enlaces = re.findall(r'<a [^>]*href="api/informe\.html"[^>]*>', html)
+    assert len(enlaces) == 2  # barra lateral y Resumen
+    for a in enlaces:
+        assert 'target="_blank"' in a and 'rel="noopener"' in a
+    # el de la barra lateral nace oculto; los dos solo se enseñan con el servidor y sus salidas
+    assert re.search(r'<a [^>]*id="informe"[^>]*\bhidden\b', html)
+    assert '$("#entregar").hidden = $("#informe").hidden = !conEntrega();' in html
+    assert re.search(r"const entrega = avisos\.length && conEntrega\(\) \?[^;]*data-go=\"informe\"", html, re.S)
+    assert re.search(r'const TITULO_INFORME = "[^"]*guardado en el servidor', html)
+
+
+def test_el_informe_refleja_la_correccion_guardada(web):
+    url, _ = web
+    nueva = "Justificación corregida por la revisora"
+    assert _post(url, {"id": "H-001", "estado": "corregido", "revisor": "Ana",
+                       "correccion": {"clausula": "IS.I.OR.245", "justificacion": nueva}})[0] == 200
+    with urllib.request.urlopen(url + "/api/informe.html") as r:
+        assert r.status == 200 and r.headers["Content-Type"].startswith("text/html")
+        html = r.read().decode("utf-8")
+    assert nueva in html and "IS.I.OR.245" in html and "corregido" in html
+    assert _post(url, {"id": "H-001", "estado": "pendiente"})[0] == 200
+    with urllib.request.urlopen(url + "/api/informe.html") as r:
+        assert nueva not in r.read().decode("utf-8")  # deshecho: el informe vuelve a lo de Veld
 
 
 @pytest.mark.parametrize("correccion, frase", [

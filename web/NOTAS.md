@@ -49,3 +49,9 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - La lista, el detalle y los filtros pintan lo corregido con `efectivo(it)`, el equivalente de `revision.aplicar`. El detalle enseña «Corregido por…» con el valor anterior y el nuevo.
 - La clave sigue saliendo del tipo original, como en el servidor. Deshacer (U) lo devuelve a pendiente y lo quita de `revision.json`.
 - Probado en Edge con la salida del corpus oculto: el 400 por una cláusula mal escrita no guarda nada; la corrección queda en `revision.json` como «corregido»; la entrega «aprobados» da 1 fila con el tipo y la cláusula corregidos; al deshacer, `revision.json` vuelve a `{}`. Los hashes de `respuestas.csv` y `respuestas_entrega.csv` no cambian.
+
+## Informe con tus decisiones (27/11, parte 3 de la noche)
+- Enlace «Informe con tus decisiones» en el Resumen, junto a los otros dos botones, y en la barra lateral. Solo aparece con el servidor y sus salidas (`conEntrega`).
+- Abre `GET /api/informe.html` en otra pestaña (`target="_blank" rel="noopener"`). Su `title` avisa de que refleja lo guardado en el servidor (`revision.json`) y de que lo que solo está en el navegador no sale.
+- Probado en Edge: tras corregir SEC-REQ-011, el informe sale con la cláusula IS.I.OR.205, la justificación nueva y «revisión: corregido». Al deshacer, el informe vuelve a lo de Veld y `revision.json` a `{}`.
+- Arreglo de la parte 2: la tecla C llegaba al desplegable de tipo recién enfocado y lo cambiaba a «Cobertura faltante». Ahora hace `preventDefault`, y un test lo vigila.
