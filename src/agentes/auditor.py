@@ -386,7 +386,8 @@ def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict, ruta: Pat
 def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: Path | None = None,
                max_reintentos: int | None = None, max_reintentos_tiempo: int | None = None,
                tiempo_max: float | None = None, opciones: dict | None = None,
-               etiquetas: dict[str, str | int | float] | None = None) -> tuple[BaseModel, dict]:
+               etiquetas: dict[str, str | int | float] | None = None,
+               espera_max: float | None = None) -> tuple[BaseModel, dict]:
     """Una llamada con salida estructurada validada por `esquema`. Devuelve (objeto, uso).
 
     Pide temperatura 0 y `ESFUERZO_RAZONAMIENTO`; si el despliegue rechaza alguna, la omite desde entonces
@@ -397,7 +398,8 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: P
     se apunta en `RUTA_COSTES`.
 
     Los argumentos con nombre son para otros usos del mismo mecanismo (la ayuda de la web): sin ellos, todo es como
-    arriba. `opciones` sustituye a {temperature, reasoning_effort} ({} = ninguna); `etiquetas` se añaden a la línea de coste.
+    arriba. `opciones` sustituye a {temperature, reasoning_effort} ({} = ninguna); `etiquetas` se añaden a la línea de coste;
+    con `espera_max`, si el servicio pide esperar más (Retry-After), no se reintenta: `FalloTransitorio` enseguida.
     """
     import openai
 
@@ -435,6 +437,9 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: P
                 raise FalloTransitorio(f"{type(e).__name__} ({estado or 'red'}) tras {reintentos} reintentos: "
                                        f"{str(e)[:150]}") from e
             espera = _espera(e, reintentos)
+            if espera_max is not None and espera > espera_max:
+                raise FalloTransitorio(f"{type(e).__name__} ({estado or 'red'}): pide esperar {espera:.0f} s y el "
+                                       f"máximo es {espera_max:.0f} s") from e
             reintentos += 1
             _sumar(reintentos=1)
             log.info("auditor: %s (%s), reintento %d/%d en %.1f s", type(e).__name__, estado or "red", reintentos,

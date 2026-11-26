@@ -34,8 +34,10 @@ from src.informe import donde, indexar
 Modo = Literal["explicar", "corregir"]
 # La llamada es la del auditor (`auditor.llamar_llm`: Retry-After, tiempo máximo, opciones rechazadas, coste), con
 # valores de página web: alguien espera delante, así que menos tiempo y un solo reintento.
-ESPERA = 60  # segundos como mucho por intento
+ESPERA = 30  # segundos como mucho por intento
 REINTENTOS = 1  # ante 429, 5xx o red; con tiempo agotado, también 1
+ESPERA_REINTENTO = 5  # s; si el servicio pide esperar más (Retry-After), no se reintenta
+# Peor caso: ESPERA + ESPERA_REINTENTO + ESPERA = 65 s (condición del puesto 3); lo comprueba un test con reloj simulado
 RUTA_COSTES = DATOS / "costes" / "ayuda.jsonl"  # una línea por llamada real: solo números e identificadores
 MAX_TEXTO = 2500  # caracteres del requisito que se pasan como mucho
 MAX_CITAS = 6  # citas del modelo que se comprueban como mucho
@@ -170,7 +172,7 @@ def llamar_llm(modo: Modo, p: dict) -> BaseModel:
     try:
         respuesta, _ = auditor.llamar_llm(mensajes, ESQUEMA[modo], ruta_costes=RUTA_COSTES, max_reintentos=REINTENTOS,
                                           max_reintentos_tiempo=REINTENTOS, tiempo_max=ESPERA, opciones={},
-                                          etiquetas={"modo": modo, "id": _AVISO.get()})
+                                          etiquetas={"modo": modo, "id": _AVISO.get()}, espera_max=ESPERA_REINTENTO)
         return ESQUEMA[modo].model_validate(respuesta.model_dump())
     except ValidationError as e:
         raise AyudaNoDisponible("El asistente ha devuelto una respuesta que no cumple el formato. Prueba otra vez.") from e

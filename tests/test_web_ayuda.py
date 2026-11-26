@@ -343,6 +343,62 @@ def test_un_reintento_si_azure_se_cuelga_y_despues_503(azure):
     assert falso.llamadas == 2 and ayuda.ESPERA <= 60 and ayuda.REINTENTOS <= 1
 
 
+def _error_http(codigo, cabeceras=None):
+    import httpx
+    import openai
+
+    clase = {429: openai.RateLimitError, 500: openai.InternalServerError}[codigo]
+    respuesta = httpx.Response(codigo, headers=cabeceras or {}, request=httpx.Request("POST", "https://x.invalid"))
+    return clase(str(codigo), response=respuesta, body=None)
+
+
+@pytest.mark.parametrize("guion, llamadas, responde", [
+    ([("429", 5), ("cuelga",)], 2, False),     # el peor caso: 30 s + 5 s de Retry-After + 30 s colgada = 65 s
+    ([("429", 5), ("ok",)], 2, True),          # Retry-After de 5 s: se reintenta y contesta
+    ([("cuelga",), ("cuelga",)], 2, False),    # sin Retry-After: espera exponencial de 1 s como mucho
+    ([("500",), ("cuelga",)], 2, False),
+    ([("429", 10), ("ok",)], 1, False),        # pide 10 s: no se reintenta, AyudaNoDisponible enseguida
+    ([("429", 600), ("ok",)], 1, False),
+])
+def test_con_reloj_simulado_la_ayuda_nunca_pasa_de_65_segundos(azure, monkeypatch, guion, llamadas, responde):
+    """Cada intento dura lo que el tiempo máximo (lo peor), y las esperas avanzan el mismo reloj."""
+    import httpx
+    import openai
+
+    from src import config
+    from src.agentes import auditor
+    from web import ayuda
+
+    reloj = {"t": 0.0}
+    monkeypatch.setattr(auditor.time, "sleep", lambda s: reloj.__setitem__("t", reloj["t"] + s))
+    falso = azure(RespuestaExplicar(texto="ok"))
+    pendientes = list(guion)
+    original = falso.parse
+
+    def parse(**kw):
+        reloj["t"] += falso.opciones["timeout"]  # el intento agota su tiempo antes de contestar o fallar
+        paso = pendientes.pop(0)
+        if paso[0] == "cuelga":
+            falso.llamadas += 1
+            raise openai.APITimeoutError(request=httpx.Request("POST", "https://x.invalid"))
+        if paso[0] in ("429", "500"):
+            falso.llamadas += 1
+            raise _error_http(int(paso[0]), {"retry-after": str(paso[1])} if len(paso) > 1 else None)
+        return original(**kw)
+
+    falso.parse = parse
+    monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+    if responde:
+        assert ayuda.llamar_llm("explicar", prueba(H1, INFORME)).texto == "ok"
+    else:
+        with pytest.raises(AyudaNoDisponible):
+            ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.opciones["timeout"] == ayuda.ESPERA == 30 and falso.llamadas == llamadas
+    assert reloj["t"] <= 65, reloj["t"]
+    if llamadas == 1:
+        assert reloj["t"] == 30  # sin esperar el Retry-After largo
+
+
 def test_la_linea_de_coste_solo_lleva_numeros_e_identificadores(azure, monkeypatch):
     from web import ayuda
 
