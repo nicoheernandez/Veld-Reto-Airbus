@@ -1,0 +1,20 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/ayuda",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "modo": "explicar"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "modo": "explicar",
+    "fuentes": [
+      "SRS-SEC-DEMO, DEM-SEC-002 (§6.5)",
+      "IS.I.OR.245"
+    ],
+    "texto": "La especificación dice que se registrarán los accesos de administración, pero no dice cuánto tiempo se guardan esos registros. La norma obliga a fijar un periodo de conservación. Hay que añadir cuánto tiempo se conservan."
+  }
+}

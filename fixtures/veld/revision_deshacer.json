@@ -1,0 +1,16 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/revision",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "estado": "pendiente"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
+    "estado": "pendiente"
+  }
+}

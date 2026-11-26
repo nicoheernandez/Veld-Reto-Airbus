@@ -1,0 +1,955 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F3F0E8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1A" media="(prefers-color-scheme: dark)">
+<title>Veld</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTk2IDE3MzAiPjxkZWZzPjxtYXNrIGlkPSJtcy1kYXJrIiBtYXNrVW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4PSItNTAwMCIgeT0iLTUwMDAiIHdpZHRoPSIyMDAwMCIgaGVpZ2h0PSIyMDAwMCI+PHJlY3QgeD0iLTUwMDAiIHk9Ii01MDAwIiB3aWR0aD0iMjAwMDAiIGhlaWdodD0iMjAwMDAiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNMTQ1LjUgNjgyLjMgTDUyNC4yIDg3NS4zIEw1NTIuMyA4MjAuMCBMMTczLjYgNjI3LjEgWiIgZmlsbD0iIzAwMCIvPjwvbWFzaz48L2RlZnM+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIwLjAgMTYxMC4wKSBzY2FsZSgxLjAgLTEuMCkiPjxsaW5lYXJHcmFkaWVudCBpZD0iZ3MtZGFyayIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIHgxPSIwIiB5MT0iMCIgeDI9IjE3NTYiIHkyPSIxNDkwIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNDNkY0MzIiLz48c3RvcCBvZmZzZXQ9IjAuNCIgc3RvcC1jb2xvcj0iIzNERDY4QyIvPjxzdG9wIG9mZnNldD0iMC43NSIgc3RvcC1jb2xvcj0iIzE5QTlEQiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzI0NTdGNSIvPjwvbGluZWFyR3JhZGllbnQ+PHBhdGggZD0iTTAuMCAxMDU2LjAgTDM4Ny4yIDEwNTYuMCBMNjg0LjEgNDczLjMgTDEzNDQuMyAxNDkwLjAgTDE3NTUuNyAxNDkwLjAgTDc4OC4xIDAuMCBMNTM4LjEgMC4wIFoiIGZpbGw9InVybCgjZ3MtZGFyaykiIG1hc2s9InVybCgjbXMtZGFyaykiLz48L2c+PC9zdmc+">
+<style>
+:root {
+  --side: #F3F0E8; --bg: #FFFFFF; --paper: #F7F5EF; --hover: rgba(17, 17, 17, .045);
+  --line: rgba(17, 17, 17, .09); --line-strong: rgba(17, 17, 17, .17);
+  --text: #111111; --muted: #66645F; --faint: #8F8B83;
+  --accent: #2457F5; --accent-soft: rgba(36, 87, 245, .10); --on-accent: #FFFFFF;
+  --ok: #17804F; --ok-soft: rgba(30, 158, 98, .12); --on-ok: #FFFFFF;
+  --no: #B4432A; --no-soft: rgba(180, 67, 42, .10);
+  --warn: #9A6200; --warn-soft: rgba(183, 121, 31, .12);
+  --mark: rgba(255, 196, 0, .34);
+  --grad: linear-gradient(90deg, #6EAA0A, #1E9E62 40%, #0F85B5 75%, #1F4FE0);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --serif: ui-serif, "New York", "Iowan Old Style", "Charter", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --side: #1C1C1A; --bg: #141414; --paper: #1F1F1D; --hover: rgba(245, 242, 234, .06);
+    --line: rgba(245, 242, 234, .09); --line-strong: rgba(245, 242, 234, .17);
+    --text: #F5F2EA; --muted: #A3A19B; --faint: #85837D;
+    --accent: #6A93FF; --accent-soft: rgba(106, 147, 255, .16); --on-accent: #0A1430;
+    --ok: #3DD68C; --ok-soft: rgba(61, 214, 140, .14); --on-ok: #0B2417;
+    --no: #F08A68; --no-soft: rgba(240, 138, 104, .14);
+    --warn: #E6B456; --warn-soft: rgba(230, 180, 86, .14);
+    --mark: rgba(255, 196, 0, .26);
+    --grad: linear-gradient(90deg, #C6F432, #3DD68C 40%, #19A9DB 75%, #2457F5);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+html { -webkit-tap-highlight-color: transparent; }
+@media (pointer: fine) { html { overscroll-behavior: none; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { touch-action: manipulation; }
+input[type="checkbox"] { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.num { font-variant-numeric: tabular-nums; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skip:focus { position: fixed; left: 12px; top: 12px; z-index: 99; width: auto; height: auto; clip: auto; padding: 8px 12px; background: var(--bg); border-radius: 8px; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- armazón ---------- */
+.app { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100vh; }
+.sidebar { background: var(--side); display: flex; flex-direction: column; min-height: 0; padding: 18px 12px 14px; gap: 22px; }
+.logo { height: 22px; padding: 0 10px; }
+.logo svg { height: 22px; width: auto; display: block; }
+.logo .dark { display: none; }
+@media (prefers-color-scheme: dark) { .logo .light { display: none; } .logo .dark { display: block; } }
+.nav { display: grid; gap: 2px; }
+.navi { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; padding: 6px 10px; border-radius: 8px;
+  cursor: pointer; text-align: left; font-size: 14px; color: var(--text); }
+.navi:hover { background: var(--hover); }
+.navi[aria-current="page"] { background: var(--line); font-weight: 600; }
+.navi svg { color: var(--accent); }
+.navi .n { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 400; }
+.navi .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidehead { font-size: 12px; color: var(--muted); padding: 0 10px 4px; font-weight: 600; }
+.fams { overflow-y: auto; min-height: 0; flex: 1; margin: 0 -4px; padding: 0 4px; }
+.fams .navi { font-size: 13.5px; padding: 5px 10px; }
+.foot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0 4px; }
+.foot .btn.quiet { justify-content: flex-start; padding-left: 8px; }
+.demo { font-size: 12.5px; color: var(--muted); line-height: 1.45; padding: 0 6px; }
+.demo b { color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 7px; }
+.demo b::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.demo[hidden] { display: none; }
+.field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); padding: 0 2px; }
+.field input { width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); font-size: 14px; color: var(--text); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line-strong); background: var(--bg);
+  padding: 6px 14px; border-radius: 8px; cursor: pointer; font-weight: 500; font-size: 14px; white-space: nowrap;
+  transition: transform 140ms var(--ease), background-color 140ms ease, border-color 140ms ease; }
+.btn:hover { border-color: var(--faint); }
+.btn:active { transform: scale(.97); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: var(--on-ok); }
+.btn.ok:hover { background: color-mix(in srgb, var(--ok) 88%, var(--text)); }
+.btn.no { color: var(--no); }
+.btn.quiet { border-color: transparent; background: transparent; color: var(--muted); padding: 6px 8px; }
+.btn.quiet:hover { background: var(--hover); color: var(--text); }
+.btn.icon { padding: 5px; width: 30px; height: 30px; }
+.btn[disabled] { opacity: .4; cursor: default; transform: none; }
+.btn kbd { border-color: currentColor; color: inherit; opacity: .6; }
+.wide { width: 100%; }
+main { min-width: 0; min-height: 0; overflow-y: auto; outline: none; }
+
+/* ---------- páginas (resumen, cobertura) ---------- */
+.page { max-width: 1120px; margin: 0 auto; padding: 44px 48px 72px; }
+h1 { font-size: 30px; line-height: 1.12; letter-spacing: -.022em; margin: 0 0 6px; font-weight: 700; text-wrap: balance; }
+h2 { font-size: 17px; letter-spacing: -.01em; margin: 0 0 10px; font-weight: 650; text-wrap: balance; }
+.sub { color: var(--muted); margin: 0 0 40px; max-width: 70ch; }
+.progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.progress > i { display: block; height: 100%; background: var(--ok); border-radius: 3px; transition: width 500ms var(--ease); }
+.progress.brand { height: 10px; border-radius: 5px; }
+.progress.brand > i { background: var(--grad); border-radius: 5px; }
+.note { margin-top: 28px; padding: 14px 16px; border-radius: 12px; background: var(--warn-soft); font-size: 14px; }
+.note b { font-weight: 600; }
+.home { max-width: 720px; padding-top: 72px; }
+.home h1 { font-size: 44px; letter-spacing: -.03em; margin-bottom: 14px; }
+.home .sub { font-size: 18px; line-height: 1.5; margin-bottom: 32px; }
+.prog { display: flex; align-items: center; gap: 16px; color: var(--muted); font-size: 14px; margin-bottom: 28px; }
+.prog .progress { flex: 1; }
+.btn.big { font-size: 16px; padding: 10px 22px; border-radius: 10px; }
+.found { margin-top: 72px; }
+.found h2 { margin-bottom: 6px; }
+.frow { display: grid; grid-template-columns: 56px minmax(0, 1fr) 16px; align-items: center; gap: 0 16px; width: 100%; text-align: left; border: 0;
+  background: transparent; cursor: pointer; padding: 14px 12px; margin: 0 -12px; width: calc(100% + 24px); border-radius: 12px; position: relative; }
+.frow + .frow::before { content: ""; position: absolute; top: 0; left: 84px; right: 12px; border-top: 1px solid var(--line); }
+.frow:hover { background: var(--hover); }
+.frow:hover::before, .frow:hover + .frow::before { border-color: transparent; }
+.frow .n { font-size: 28px; font-weight: 650; letter-spacing: -.02em; text-align: right; }
+.frow .d { font-size: 16px; }
+.frow .d small { display: block; color: var(--muted); font-size: 13px; }
+.frow svg { color: var(--faint); }
+
+/* ---------- avisos ---------- */
+.split { display: grid; grid-template-columns: 380px minmax(0, 1fr); height: 100vh; }
+.listcol { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.listhead { padding: 18px 16px 10px; display: grid; gap: 10px; }
+.listhead h1 { font-size: 22px; margin: 0; display: flex; align-items: baseline; gap: 10px; }
+.listhead h1 span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.search { width: 100%; padding: 6px 10px 6px 32px; border: 0; border-radius: 8px; background: var(--hover) no-repeat 10px 50% / 15px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5l3 3'/%3E%3C/svg%3E"); }
+.search::placeholder { color: var(--muted); }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px; background: var(--hover); border-radius: 9px; }
+.seg button { border: 0; background: transparent; padding: 3px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--muted);
+  transition: background-color 140ms ease, color 140ms ease; }
+.seg button[aria-pressed="true"] { background: var(--bg); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 0 0 .5px var(--line); }
+@media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { background: #2E2E2B; } }
+.row2 { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+select { padding: 4px 26px 4px 8px; border: 0; border-radius: 7px; background: var(--hover); color: var(--text); font-size: 13px; appearance: none; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.5l3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 14px; }
+.chk { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; cursor: pointer; }
+.chip { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 6px 4px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--text); }
+.chip button { margin-left: auto; }
+.items { overflow-y: auto; flex: 1; padding: 0 8px 16px; overscroll-behavior: contain; }
+.group { position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; align-items: baseline; padding: 14px 10px 6px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font-size: 13px; }
+.group b { font-weight: 650; white-space: nowrap; }
+.group span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 1px 10px; width: 100%; text-align: left; border: 0;
+  background: transparent; padding: 10px 12px 11px 8px; border-radius: 10px; cursor: pointer; }
+.item + .item::before { content: ""; position: absolute; top: 0; left: 32px; right: 12px; border-top: 1px solid var(--line); }
+.item:hover { background: var(--hover); }
+.item[aria-current="true"] { background: var(--accent-soft); }
+.item:hover::before, .item:hover + .item::before, .item[aria-current="true"]::before, .item[aria-current="true"] + .item::before { border-color: transparent; }
+.item .st { grid-row: 1 / span 3; margin-top: 4px; }
+.item .t1 { font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.item .t1 span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .t1 span:last-child { font-weight: 400; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.item .t2 { font-size: 13px; }
+.item .t3 { font-size: 13px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.st { width: 14px; height: 14px; display: inline-grid; place-items: center; flex: none; }
+.st::before { content: ""; width: 8px; height: 8px; border-radius: 50%; }
+.st.pendiente::before { background: var(--accent); }
+.st.dudoso::before { background: var(--warn); }
+.st.aprobado::before, .st.corregido::before, .st.rechazado::before { display: none; }
+.st svg { width: 14px; height: 14px; stroke-width: 2.2; }
+.st.aprobado, .st.corregido { color: var(--ok); }
+.st.rechazado { color: var(--no); }
+.detail { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; overscroll-behavior: contain; }
+.dtool { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 10px 16px 10px 36px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.dtool .crumb { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dtool .crumb b { color: var(--text); font-weight: 600; }
+.dtool .pos { color: var(--muted); font-size: 13px; margin-right: 4px; }
+.dwrap { max-width: 780px; width: 100%; margin: 0 auto; padding: 18px 36px 32px; flex: 1; }
+.where { font-size: 30px; font-weight: 700; letter-spacing: -.022em; line-height: 1.15; margin: 0 0 14px; overflow-wrap: anywhere; text-wrap: balance; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 32px; margin: 0 0 30px; font-size: 14px; }
+.meta div { display: grid; }
+.meta .k { font-size: 12.5px; color: var(--muted); }
+.meta .v { font-weight: 600; }
+.why { font-size: 21px; line-height: 1.42; letter-spacing: -.012em; margin: 0 0 36px; text-wrap: pretty; max-width: 62ch; }
+.sec { margin-bottom: 32px; }
+.sec h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px; letter-spacing: 0; }
+.quote { margin: 0; background: var(--paper); border-radius: 12px; padding: 16px 20px 18px; }
+.quote + .quote { margin-top: 10px; }
+.quote figcaption { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+.quote .okv { color: var(--ok); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.quote .okv svg { width: 14px; height: 14px; stroke-width: 2; }
+.quote blockquote { margin: 0; font-family: var(--serif); font-size: 17px; line-height: 1.55; text-wrap: pretty; }
+mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.fix { margin: 0; max-width: 65ch; }
+details { padding-top: 4px; }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; list-style: none; display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; }
+summary::-webkit-details-marker { display: none; }
+summary:hover { color: var(--text); }
+summary svg { transition: transform 160ms var(--ease); }
+details[open] summary svg { transform: rotate(90deg); }
+details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-size: 13px; max-width: 70ch; }
+.actions { position: sticky; bottom: 0; background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); box-shadow: 0 -1px 0 var(--line); }
+.actions .in { max-width: 780px; margin: 0 auto; padding: 12px 36px; display: flex; gap: 10px; align-items: center; min-height: 58px; }
+.actions input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.actions input::placeholder { color: var(--muted); }
+.decided { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.decided span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.decided .who { color: var(--muted); }
+kbd { font: 11px/1.4 var(--font); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 4px; color: var(--muted); min-width: 18px; text-align: center; }
+.empty { display: grid; place-items: center; text-align: center; height: 100%; color: var(--muted); padding: 40px; }
+.empty h2 { color: var(--text); font-size: 17px; }
+.empty p { margin: 0; max-width: 34ch; }
+
+/* ---------- cobertura ---------- */
+.legend { display: flex; gap: 26px; align-items: center; font-size: 13px; color: var(--muted); margin: -22px 0 22px; flex-wrap: wrap; }
+.legend > span { display: inline-flex; align-items: center; gap: 8px; }
+.legend .gapk { color: var(--warn); }
+.matrix-wrap { overflow: auto; max-height: calc(100vh - 220px); }
+table.matrix { border-collapse: separate; border-spacing: 0; font-size: 13px; width: 100%; }
+table.matrix th, table.matrix td { border-bottom: 1px solid var(--line); }
+table.matrix thead th { position: sticky; top: 0; background: var(--bg); z-index: 2; padding: 0 4px 8px; font-weight: 500; font-size: 12.5px;
+  color: var(--muted); min-width: 44px; text-align: center; }
+table.matrix thead th.gap { color: var(--warn); font-weight: 650; }
+table.matrix thead th:first-child, table.matrix tbody th { position: sticky; left: 0; background: var(--bg); z-index: 1; text-align: left; padding: 0 16px 0 0;
+  min-width: 200px; font-weight: 400; white-space: nowrap; }
+table.matrix thead th:first-child { z-index: 3; padding-bottom: 8px; }
+table.matrix tbody th { font-variant-numeric: normal; }
+table.matrix tr.fam td { color: var(--text); font-size: 13px; font-weight: 650; padding: 22px 0 6px; position: sticky; left: 0; }
+table.matrix td.c { text-align: center; padding: 3px; height: 34px; }
+.cell { width: 30px; height: 26px; border-radius: 7px; display: inline-grid; place-items: center; font-weight: 600; font-size: 12px; border: 0;
+  background: transparent; padding: 0; }
+button.cell { cursor: pointer; transition: transform 140ms var(--ease); }
+button.cell:active { transform: scale(.92); }
+.cell.n1 { background: var(--no-soft); color: var(--no); }
+.cell.n2 { background: color-mix(in srgb, var(--no) 26%, transparent); color: var(--no); }
+.cell.n3 { background: var(--no); color: #fff; }
+.cell.cov::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
+.docname.off { color: var(--faint); }
+.tag { font-size: 12px; color: var(--muted); margin-left: 8px; }
+
+/* ---------- salud del documento (semáforo de src/agentes/salud.py) ---------- */
+.sem { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; vertical-align: middle; }
+.sem.verde { background: var(--ok); } .sem.ambar { background: var(--warn); } .sem.rojo { background: var(--no); }
+.sem.big { width: 12px; height: 12px; justify-self: end; }
+.group b .sem, .docname .sem { margin-right: 7px; position: relative; top: -1px; }
+.crumb .sem { margin: 0 6px 0 2px; position: relative; top: -1px; }
+.lect { margin: -18px 0 30px; padding: 12px 16px; border-radius: 12px; font-size: 14px; background: var(--warn-soft); }
+.lect.rojo { background: var(--no-soft); }
+.lect b { font-weight: 600; }
+.lect ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
+.sal { display: flex; gap: 22px; flex-wrap: wrap; font-size: 14px; color: var(--muted); margin: -2px 0 8px; }
+.sal span { display: inline-flex; align-items: center; gap: 8px; }
+.sal b { color: var(--text); font-weight: 650; }
+
+.toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%) translateY(8px) scale(.98); opacity: 0; background: var(--text); color: var(--bg);
+  padding: 9px 16px; border-radius: 12px; font-size: 14px; pointer-events: none; z-index: 50; box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  transition: opacity 200ms ease, transform 300ms var(--ease); }
+.toast.on { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+
+/* ---------- ayuda de Veld ---------- */
+.ayuda { margin: -16px 0 36px; }
+.ayuda-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.ayuda-btns .btn { font-size: 13.5px; padding: 5px 12px; }
+.ayuda-btns .btn svg { color: var(--accent); }
+.ayuda-btns .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: transparent; }
+.resp { margin-top: 12px; border-radius: 12px; background: var(--accent-soft); padding: 16px 20px; opacity: 0; transform: translateY(-4px);
+  transition: opacity 220ms ease, transform 300ms var(--ease); }
+.resp.on { opacity: 1; transform: none; }
+.resp .wait { color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.resp .wait::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: gira 700ms linear infinite; }
+@keyframes gira { to { transform: rotate(360deg); } }
+.resp .rtext { margin: 0; font-size: 16px; line-height: 1.55; max-width: 62ch; }
+.resp .k { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.cmp { display: grid; gap: 12px; }
+.cmp blockquote { margin: 0; font-family: var(--serif); font-size: 16.5px; line-height: 1.55; background: var(--bg); border-radius: 10px; padding: 12px 16px; }
+del { background: var(--no-soft); color: var(--no); text-decoration-thickness: 1.5px; border-radius: 3px; padding: 0 2px; }
+ins { background: var(--ok-soft); color: inherit; text-decoration: none; border-radius: 3px; padding: 0 2px; box-shadow: inset 0 -1.5px 0 var(--ok); }
+ins .hueco { color: var(--warn); font-weight: 600; }
+.resp .rfoot { margin: 14px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12.5px; color: var(--muted); }
+.resp .rfoot .src { flex: 1; min-width: 220px; }
+.resp .rfoot .btn { font-size: 13px; padding: 4px 10px; }
+.resp .sim { display: block; margin-top: 2px; color: var(--warn); }
+.resp .aviso { color: var(--warn); }
+.resp .fallo { margin: 0; color: var(--muted); font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .resp .wait::before { animation-duration: 2s; } }
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }
+@media (prefers-reduced-transparency: reduce) { .group, .dtool, .actions { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg); } }
+
+@media (max-width: 1180px) { .split { grid-template-columns: 320px minmax(0, 1fr); } .page { padding: 36px 32px 64px; } }
+@media (max-width: 860px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100vh; }
+  .sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px; gap: 12px; }
+  .nav { grid-auto-flow: column; } .navi .n, .sidehead, .fams, .demo { display: none; }
+  .foot { grid-template-columns: 1fr 1fr; align-items: end; width: 100%; padding: 0; } .foot .field { grid-column: 1 / -1; } .foot .btn.wide { width: auto; }
+  .home { padding-top: 32px; } .home h1 { font-size: 32px; } .found { margin-top: 48px; }
+  .listhead, .dwrap, .meta, .why { min-width: 0; } .row2 { flex-wrap: wrap; }
+  main { overflow: visible; }
+  .split { grid-template-columns: minmax(0, 1fr); height: auto; } .listcol { max-height: 55vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .dwrap, .actions .in { padding-left: 20px; padding-right: 20px; } .dtool { padding-left: 20px; }
+  .page { padding: 28px 20px 56px; }
+}
+</style>
+</head>
+<body>
+<a class="sr skip" href="#view">Saltar al contenido</a>
+<div class="app">
+  <aside class="sidebar" aria-label="Navegación">
+    <div class="logo"><span class="light"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="l-m-light-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#l-g-light-word)" mask="url(#l-m-light-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#l-g-light-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#l-g-light-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#l-g-light-word)"/></g></svg></span><span class="dark"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="d-m-dark-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#d-g-dark-word)" mask="url(#d-m-dark-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#d-g-dark-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#d-g-dark-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#d-g-dark-word)"/></g></svg></span></div>
+    <nav class="nav" aria-label="Secciones">
+      <button class="navi" data-view="resumen"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 10.5v-2M8 10.5v-5M10.5 10.5V7"/></svg>Resumen</button>
+      <button class="navi" data-view="avisos"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M4.2 3.5h7.6l1.7 6v2.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2.5 12V9.5z"/></svg>Avisos<span class="n num" id="npend"></span></button>
+      <button class="navi" data-view="cobertura"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="9" width="4.5" height="4.5" rx="1.2"/></svg>Cobertura</button>
+    </nav>
+    <div class="fams" id="fams"></div>
+    <div class="foot">
+      <p class="demo" id="demo-note" hidden><b>Datos de demostración</b>Abre la carpeta <span translate="no">salidas</span> de una ejecución para ver datos reales.</p>
+      <label class="field">Revisor<input id="revisor" name="revisor" type="text" placeholder="Tu nombre" autocomplete="name" spellcheck="false"></label>
+      <button class="btn quiet wide" id="abrir" title="Abrir la carpeta salidas de una ejecución"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg>Abrir carpeta…</button>
+      <button class="btn primary wide" id="exportar" title="Descargar revision.json con todas las decisiones"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg>Exportar revisión</button>
+      <input id="carpeta" type="file" webkitdirectory multiple hidden>
+    </div>
+  </aside>
+  <main id="view" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script id="demo" type="application/json">{"informe":{"documento":"/home/claude/repo/hack-ai05-main/fixtures/requisitos_ejemplo.json","sha256_documento":"d6b5504c7efd8a48bc0c234266293beab0233c221302012c50319156b87830cb","normativa":"Ejemplo para pruebas (sustituir por las EAR de la EASA)","sha256_normativa":null,"requisitos":[{"id":"DEM-SEC-001","texto":"Todo el personal con acceso recibirá formación anual en seguridad de la información y se registrará su competencia.","tipo":"organizativo","seccion":"6.9 Personal y formación (IS.I.OR.240)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-001 (§6.9)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.240","referencias":[]},{"id":"DEM-SEC-002","texto":"El sistema deberá registrar los eventos de auditoría de todos los accesos administrativos.","tipo":"seguridad","seccion":"6.5 Registro, auditoría y conservación (IS.I.OR.245)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-002 (§6.5)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.245","referencias":[]},{"id":"DEM-SEC-003","texto":"Se realizará una evaluación de riesgos antes de cada cambio de configuración.","tipo":"proceso","seccion":"6.2 Evaluación del riesgo (IS.I.OR.205)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-003 (§6.2)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.205","referencias":[]},{"id":"DEM-SEC-004","texto":"Los incidentes se notificarán a la autoridad competente en un plazo máximo de 72 horas a través del portal de notificación.","tipo":"proceso","seccion":"6.7 Mejora continua (IS.I.OR.230)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-004 (§6.7)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.230","referencias":[]},{"id":"DEM-SEC-005","texto":"Se recomienda cifrar en reposo los datos de configuración.","tipo":"seguridad","seccion":"6.3 Control de cambios (IS.I.OR.210)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-005 (§6.3)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.210","referencias":[]},{"id":"DEM-SEC-006","texto":"El sistema deberá ser adecuadamente seguro frente a amenazas.","tipo":"seguridad","seccion":"6.13 Protección de las comunicaciones (IS.I.OR.210)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-006 (§6.13)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.210","referencias":[]},{"id":"DEM-SEC-007","texto":"Los accesos remotos cumplirán lo establecido en DEM-SEC-099.","tipo":"seguridad","seccion":"6.4 Identidad y control de accesos (IS.I.OR.210)","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-007 (§6.4)","canal":"prosa","tabla":null,"columnas":{},"clausula_declarada":"IS.I.OR.210","referencias":["DEM-SEC-099"]},{"id":"RSK-DEM-01","texto":"ID: RSK-DEM-01 · Riesgo: Acceso remoto no autorizado · P: 4 · I: 4 · Nivel: Bajo","tipo":"otro","seccion":"9","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"Tabla 8 (§9), RSK-DEM-01","canal":"tabla","tabla":"Tabla 8","columnas":{"ID":"RSK-DEM-01","Riesgo":"Acceso remoto no autorizado","P":"4","I":"4","Nivel":"Bajo"},"clausula_declarada":null,"referencias":[]},{"id":"RSK-DEM-02","texto":"ID: RSK-DEM-02 · Riesgo: Pérdida de datos · P: 2 · I: 2 · Nivel: Bajo","tipo":"otro","seccion":"9","pagina":null,"figuras":[],"documento":"SRS-SEC-DEMO","ubicacion":"Tabla 8 (§9), RSK-DEM-02","canal":"tabla","tabla":"Tabla 8","columnas":{"ID":"RSK-DEM-02","Riesgo":"Pérdida de datos","P":"2","I":"2","Nivel":"Bajo"},"clausula_declarada":null,"referencias":[]},{"id":"Figura 1","texto":"Figura 1. Arquitectura de red del sistema demo — Pasos: Solicitud → Aprobación → Alta","tipo":"otro","seccion":"§2.3","pagina":4,"figuras":["flujo: Figura 1. Arquitectura de red del sistema demo"],"documento":"SRS-SEC-DEMO","ubicacion":"Figura 1 (§2.3)","canal":"figura","tabla":"Figura 1","columnas":{},"clausula_declarada":null,"referencias":["§2.3"]},{"id":"Figura 2","texto":"Figura 2. Flujo de alta y aprobación de accesos — Pasos: Solicitud → Aprobación → Alta","tipo":"otro","seccion":"§3.1","pagina":7,"figuras":["flujo: Figura 2. Flujo de alta y aprobación de accesos"],"documento":"SRS-SEC-DEMO","ubicacion":"Figura 2 (§3.1)","canal":"figura","tabla":"Figura 2","columnas":{},"clausula_declarada":null,"referencias":["§3.1"]}],"hallazgos":[{"id":"H-001","tipo":"No cumple","requisito_ids":["DEM-SEC-001"],"veredicto":"Cumple","justificacion":"Define formación anual y registro de la competencia.","citas":[{"clausula_id":"IS.I.OR.240","texto_literal":"tiene la competencia y la formación necesarias en seguridad de la información","tipo":"norma","verificada":true}],"confianza":0.92,"documento":"SRS-SEC-DEMO","ubicacion":null,"clausula":null,"canal":null,"origen":"auditor","documentos":[],"recomendacion":null,"texto_resaltado":null,"revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["auditor: veredicto inicial","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"H-002","tipo":"Cobertura faltante","requisito_ids":["DEM-SEC-002"],"veredicto":"No cumple","justificacion":"Registra los eventos pero no fija el periodo de retención de los registros.","citas":[{"clausula_id":"IS.I.OR.245","texto_literal":"durante un periodo de retención definido","tipo":"norma","verificada":true}],"confianza":0.88,"documento":"SRS-SEC-DEMO","ubicacion":null,"clausula":null,"canal":null,"origen":"auditor","documentos":[],"recomendacion":null,"texto_resaltado":"registrar los eventos de auditoría","revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["auditor: veredicto inicial","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"H-003","tipo":"No cumple","requisito_ids":["DEM-SEC-003"],"veredicto":"Requiere revisión","justificacion":"Prevé la evaluación de riesgos pero no fija criterios de severidad ni probabilidad.","citas":[{"clausula_id":"IS.I.OR.205","texto_literal":"evaluará su severidad y probabilidad con criterios definidos","tipo":"norma","verificada":true}],"confianza":0.55,"documento":"SRS-SEC-DEMO","ubicacion":null,"clausula":null,"canal":null,"origen":"auditor","documentos":[],"recomendacion":null,"texto_resaltado":null,"revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":1,"traza":["auditor: veredicto inicial","trazabilidad: 1 de 1 citas verificadas","auditor: reevaluado tras crítica (confianza baja: justifica con la cláusula exacta o pasa a Requiere revisión)","auditor: confianza baja tras reevaluar → Requiere revisión","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"H-004","tipo":"No cumple","requisito_ids":["DEM-SEC-004"],"veredicto":"Cumple","justificacion":"Define plazo (72 h) y canal (portal de notificación).","citas":[{"clausula_id":"IS.I.OR.230","texto_literal":"en un plazo definido y por un canal establecido","tipo":"norma","verificada":true}],"confianza":0.9,"documento":"SRS-SEC-DEMO","ubicacion":null,"clausula":null,"canal":null,"origen":"auditor","documentos":[],"recomendacion":null,"texto_resaltado":null,"revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["auditor: veredicto inicial","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"R-recomendacion-001","tipo":"No cumple","requisito_ids":["DEM-SEC-005"],"veredicto":"No cumple","justificacion":"Control obligatorio formulado como recomendación («Se recomienda»): no es exigible ni verificable.","citas":[{"clausula_id":"SRS-SEC-DEMO DEM-SEC-005","texto_literal":"Se recomienda","tipo":"documento","verificada":true}],"confianza":0.9,"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-005 (§6.3)","clausula":"IS.I.OR.210","canal":"prosa","origen":"regla","documentos":[],"recomendacion":null,"texto_resaltado":"Se recomienda","revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["regla recomendacion","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"R-referencia-001","tipo":"Trazabilidad incorrecta","requisito_ids":["DEM-SEC-007"],"veredicto":"No cumple","justificacion":"Referencia cruzada rota: remite a DEM-SEC-099, que no existe en el documento.","citas":[{"clausula_id":"SRS-SEC-DEMO DEM-SEC-007","texto_literal":"DEM-SEC-099","tipo":"documento","verificada":true}],"confianza":0.9,"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-007 (§6.4)","clausula":"—","canal":"prosa","origen":"regla","documentos":[],"recomendacion":null,"texto_resaltado":"DEM-SEC-099","revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["regla referencia","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"R-pxi-001","tipo":"Inconsistencia","requisito_ids":["RSK-DEM-01"],"veredicto":"No cumple","justificacion":"Nivel de riesgo mal calculado: P=4 × I=4 = 16 corresponde a Alto, pero figura como Bajo.","citas":[{"clausula_id":"SRS-SEC-DEMO RSK-DEM-01","texto_literal":"Bajo","tipo":"documento","verificada":true}],"confianza":0.9,"documento":"SRS-SEC-DEMO","ubicacion":"Tabla 8 (§9), RSK-DEM-01","clausula":"IS.I.OR.205","canal":"tabla","origen":"regla","documentos":[],"recomendacion":null,"texto_resaltado":"Bajo","revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["regla pxi","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]},{"id":"H-101","tipo":"No verificable","requisito_ids":["DEM-SEC-006"],"veredicto":"No cumple","justificacion":"«Adecuadamente seguro» no es verificable: no define amenazas ni criterio de aceptación.","citas":[{"clausula_id":"SRS-SEC-DEMO DEM-SEC-006","texto_literal":"adecuadamente seguro","tipo":"documento","verificada":true}],"confianza":0.85,"documento":"SRS-SEC-DEMO","ubicacion":"DEM-SEC-006 (§6.13)","clausula":"IS.I.OR.210","canal":"prosa","origen":"critico","documentos":[],"recomendacion":"Concretar amenazas, controles y criterio de verificación.","texto_resaltado":"adecuadamente seguro","revision_humana":"pendiente","comentario_revisor":null,"rondas_reflexion":0,"traza":["crítico: requisito no verificable","trazabilidad: 1 de 1 citas verificadas","exportado en lote, sin revisar"]}],"clausulas_sin_cubrir":["IS.I.OR.200","IS.I.OR.210"],"documentos":["SRS-SEC-DEMO"],"salud":[{"archivo":"SRS-SEC-DEMO.pdf","codigo":"SRS-SEC-DEMO","estado":"ambar","motivos":["Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"],"confianza_ocr":null},{"archivo":"STD-DEMO.pdf","codigo":"STD-DEMO","estado":"verde","motivos":[],"confianza_ocr":0.93}]},"documentos":[{"codigo":"SRS-SEC-DEMO","titulo":"Especificación de ejemplo","version":"1.0","fecha":"2026-06-01","familia":"01_especificaciones","nivel":"especificacion","ruta":null,"vigente":true,"escaneado":false},{"codigo":"STD-DEMO","titulo":"Estándar de ejemplo","version":"3.0","fecha":"2026-01-10","familia":"02_politicas_y_estandares","nivel":"estandar","ruta":null,"vigente":true,"escaneado":false}],"revision":{}}</script>
+<script>
+"use strict";
+// ---------------------------------------------------------------- textos
+const CLAUSULAS = {
+  "IS.I.OR.200": "Sistema de gestión de la seguridad de la información",
+  "IS.I.OR.205": "Evaluación de riesgos",
+  "IS.I.OR.210": "Tratamiento de riesgos",
+  "IS.I.OR.215": "Sistema de notificación interna",
+  "IS.I.OR.220": "Detección, respuesta y recuperación de incidentes",
+  "IS.I.OR.225": "Respuesta a hallazgos de la autoridad",
+  "IS.I.OR.230": "Notificación externa",
+  "IS.I.OR.235": "Contratación de actividades de gestión",
+  "IS.I.OR.240": "Requisitos de personal",
+  "IS.I.OR.245": "Conservación de registros",
+  "IS.I.OR.250": "Manual de gestión de la seguridad",
+  "IS.I.OR.255": "Cambios en el sistema de gestión",
+  "IS.I.OR.260": "Mejora continua",
+};
+const TIPOS = {
+  "No cumple": "Contradice la norma o el estándar interno.",
+  "Inconsistencia": "Dos partes de la documentación dicen cosas distintas.",
+  "Cobertura faltante": "Falta algo que la norma exige.",
+  "Trazabilidad incorrecta": "Cita mal la norma, otro documento o una versión.",
+  "No verificable": "No se puede comprobar: falta un criterio medible.",
+};
+const ORIGEN = { regla: "Regla en código", auditor: "Auditor IA", critico: "Revisión crítica", vlm: "Lectura de figuras", humano: "Persona" };
+const ESTADO = { pendiente: "Por revisar", aprobado: "Aprobado", corregido: "Aprobado con cambios", rechazado: "Rechazado", dudoso: "Dudoso" };
+const FAMILIA = { nucleo: "Núcleo", especificaciones: "Especificaciones", politicas_y_estandares: "Políticas y estándares",
+  procedimientos: "Procedimientos", proveedores: "Proveedores", registros_operativos: "Registros operativos", verificacion: "Verificación",
+  interfaces: "Interfaces", evaluaciones_riesgo: "Evaluaciones de riesgo", auditorias_revision: "Auditorías y revisión",
+  cumplimiento_normativo: "Cumplimiento normativo" };
+const RE_CL = /IS\.I\.OR\.2\d\d/;
+const SALUD = { verde: "Leído sin problemas", ambar: "Conviene revisar la lectura", rojo: "Lectura con problemas" };
+const ICO = {
+  ok: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+  no: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+  up: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>',
+  down: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>',
+  more: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
+  x: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5l6 6M11 5l-6 6"/></svg>',
+  habla: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"/></svg>',
+  lapiz: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3l2.5 2.5-7 7H3.5V10z"/><path d="M9 4.5l2.5 2.5"/></svg>',
+};
+
+// ---------------------------------------------------------------- utilidades
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n) => new Intl.NumberFormat("es-ES").format(n);
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento: solo en memoria */ } },
+};
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("on");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2200);
+}
+// Igual que src/informe.normalizar: así la clave coincide con revision.json
+function normalizar(t) {
+  t = String(t ?? "").normalize("NFKC").replace(/[‐-―−]/g, "-");
+  return t.replace(/§\s+/g, "§").replace(/\s+/g, " ").replace(/^[ .,;:]+|[ .,;:]+$/g, "").toUpperCase();
+}
+function nombreFamilia(f) {
+  if (!f) return "Sin familia";
+  const k = f.replace(/^\d+_/, "");
+  return FAMILIA[k] || k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+function isoAhora() {
+  const d = new Date(), z = -d.getTimezoneOffset(), p = (n) => String(Math.abs(n)).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` +
+    `${z >= 0 ? "+" : "-"}${p(Math.trunc(z / 60))}:${p(z % 60)}`;
+}
+function resaltar(texto, frag) {
+  const t = String(texto ?? "");
+  if (!frag) return esc(t);
+  const i = t.toLowerCase().indexOf(String(frag).toLowerCase());
+  if (i < 0) return esc(t);
+  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + frag.length)) + "</mark>" + esc(t.slice(i + frag.length));
+}
+const plural = (n, uno, varios) => `${fmt(n)} ${n === 1 ? uno : varios}`;
+// Semáforo de cada código, como app.semaforos: por código y, si no lo trae, por el nombre del PDF
+function semaforos(salud, documentos) {
+  const porArchivo = Object.fromEntries((documentos || []).filter((d) => d.ruta).map((d) => [d.ruta.split(/[\\/]/).pop().toLowerCase(), d.codigo]));
+  const de = {};
+  for (const s of salud || []) {
+    const archivo = String(s.archivo || "").split(/[\\/]/).pop();
+    const k = s.codigo || porArchivo[archivo.toLowerCase()] || archivo.replace(/\.pdf$/i, "");
+    if (k && !(k in de)) de[k] = s;
+  }
+  return de;
+}
+const ocrTxt = (s) => (s && s.confianza_ocr != null ? `confianza del OCR ${Math.round(s.confianza_ocr * 100)} %` : "");
+function saludTitulo(s) { return [SALUD[s.estado], ocrTxt(s), ...(s.motivos || [])].filter(Boolean).join(". "); }
+function semHTML(doc, extra = "") {
+  const s = S.salud[doc];
+  return s ? `<span class="sem ${esc(s.estado)} ${extra}" role="img" aria-label="${esc(SALUD[s.estado] || s.estado)}" title="${esc(saludTitulo(s))}"></span>` : "";
+}
+
+// ---------------------------------------------------------------- estado
+const S = {
+  view: "resumen", fuente: "demo", asistente: null, informe: null, documentos: [], base: {}, local: {}, items: [], sel: null,
+  f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "" },
+};
+
+function preparar(informe, documentos, base, fuente) {
+  S.informe = informe; S.documentos = documentos || []; S.base = base || {}; S.fuente = fuente;
+  S.claveLocal = "veld:decisiones:" + (informe.sha256_documento || "x");
+  S.local = store.get(S.claveLocal, {});
+  // índice como src/informe.indexar
+  const idx = new Map(), docsDe = new Map();
+  for (const r of informe.requisitos) {
+    const k = r.documento + "\u0000" + r.id;
+    if (!idx.has(k)) idx.set(k, r);
+    if (!docsDe.has(r.id)) docsDe.set(r.id, new Set());
+    docsDe.get(r.id).add(r.documento);
+  }
+  for (const r of informe.requisitos) if (docsDe.get(r.id).size === 1 && !idx.has("\u0000" + r.id)) idx.set("\u0000" + r.id, r);
+  S.idx = idx;
+  const fam = {};
+  for (const d of [...S.documentos].reverse()) fam[d.codigo] = d.familia || (d.ruta ? d.ruta.split("/").slice(-2, -1)[0] : "") || "";
+  S.fam = fam;
+  S.docInfo = Object.fromEntries(S.documentos.map((d) => [d.codigo, d]));
+  S.salud = semaforos(informe.salud, S.documentos);
+  S.items = informe.hallazgos.map((h, i) => {
+    const r = idx.get((h.documento ?? "") + "\u0000" + h.requisito_ids[0]);
+    const documento = (h.documento || (r && r.documento) || "").trim();
+    const ubicacion = (h.ubicacion || (r ? r.ubicacion || r.id : h.requisito_ids[0]) || "").trim();
+    const tipoClave = h.veredicto === "Cumple" ? "Cumple" : h.tipo;
+    const clave = [documento, ubicacion, tipoClave].map(normalizar).join(" | ");
+    return { h, i, documento, ubicacion, clave, clausula: clausulaPrincipal(h), familia: fam[documento] || "" };
+  });
+  // lote: documentos sin nada extraído (src/informe.lote)
+  const conAlgo = new Set([...informe.requisitos, ...informe.hallazgos].map((x) => x.documento).filter(Boolean));
+  const codigos = new Set([...S.documentos.map((d) => d.codigo), ...(informe.documentos || []), ...conAlgo]);
+  S.codigos = [...codigos].sort();
+  S.sinAuditar = S.codigos.filter((c) => !conAlgo.has(c));
+  $("#demo-note").hidden = fuente !== "demo";
+  S.sel = null;
+  render();
+}
+function clausulaPrincipal(h) {
+  if (h.clausula) return h.clausula;
+  const normas = (h.citas || []).filter((c) => ["norma", "amc", "gm"].includes(c.tipo));
+  for (const g of [normas.filter((c) => c.verificada), normas]) for (const c of g) { const m = RE_CL.exec(c.clausula_id || ""); if (m) return m[0]; }
+  return "—";
+}
+function estadoDe(it) {
+  if (it.clave in S.local) return S.local[it.clave] ? S.local[it.clave].estado : "pendiente";
+  if (S.base[it.clave]) return S.base[it.clave].estado;
+  return it.h.revision_humana || "pendiente";
+}
+const esAviso = (it) => it.h.veredicto !== "Cumple";
+const revisado = (e) => e !== "pendiente";
+function decisionDe(it) { return it.clave in S.local ? S.local[it.clave] : S.base[it.clave] || null; }
+
+// ---------------------------------------------------------------- decisiones
+function decidir(it, estado) {
+  const revisor = $("#revisor").value.trim();
+  if (!revisor) { toast("Escribe tu nombre en Revisor para firmar la decisión"); $("#revisor").focus(); return false; }
+  const comentario = ($("#comentario")?.value || "").trim();
+  const d = { documento: it.documento, ubicacion: it.ubicacion, tipo: it.h.veredicto === "Cumple" ? "Cumple" : it.h.tipo,
+    estado, revisor, fecha: isoAhora(), correccion: {} };
+  if (comentario) d.comentario = comentario;
+  S.local[it.clave] = d; store.set(S.claveLocal, S.local);
+  toast(estado === "aprobado" ? "Aviso aprobado" : "Aviso rechazado");
+  sincronizar(it, estado, revisor, comentario);
+  return true;
+}
+function deshacer(it) { S.local[it.clave] = null; store.set(S.claveLocal, S.local); toast("Decisión deshecha"); sincronizar(it, "pendiente"); }
+// Con web/servidor.py la decisión también va a salidas/revision.json (la misma que usa el panel de Streamlit).
+// Si falla, se queda en este navegador y se puede exportar igual: la revisión nunca se bloquea por el servidor.
+async function sincronizar(it, estado, revisor = "", comentario = "") {
+  if (!S.servidor) return;
+  try {
+    const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) });
+    const c = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(c.error);
+  } catch (e) { toast((e && e.message) || "Sin conexión con el servidor: la decisión queda solo en este navegador"); }
+}
+function exportar() {
+  const todas = { ...S.base };
+  for (const [k, v] of Object.entries(S.local)) { if (v) todas[k] = v; else delete todas[k]; }
+  const orden = Object.fromEntries(Object.keys(todas).sort().map((k) => [k, todas[k]]));
+  const blob = new Blob([JSON.stringify(orden, null, 2)], { type: "application/json" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "revision.json" });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`revision.json descargado con ${plural(Object.keys(orden).length, "decisión", "decisiones")}`);
+}
+
+// ---------------------------------------------------------------- barra lateral
+function renderSide() {
+  const avisos = S.items.filter(esAviso);
+  const pend = avisos.filter((it) => estadoDe(it) === "pendiente");
+  $("#npend").textContent = pend.length ? fmt(pend.length) : "";
+  document.querySelectorAll(".nav [data-view]").forEach((b) => {
+    const activo = b.dataset.view === S.view && !(S.view === "avisos" && S.f.familia);
+    if (activo) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+  const fams = new Map();
+  for (const it of avisos) { const f = fams.get(it.familia) || { n: 0, p: 0 }; f.n++; if (estadoDe(it) === "pendiente") f.p++; fams.set(it.familia, f); }
+  const orden = [...fams.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  $("#fams").innerHTML = orden.length ? `<div class="sidehead" id="famh">Familias con avisos</div><div class="nav" role="list" aria-labelledby="famh">
+    ${orden.map(([f, v]) => `<button class="navi" role="listitem" data-fam="${esc(f)}" ${S.view === "avisos" && S.f.familia === f ? 'aria-current="page"' : ""}
+      title="${esc(nombreFamilia(f))}: ${plural(v.p, "aviso por revisar", "avisos por revisar")} de ${v.n}">
+      <span class="name">${esc(nombreFamilia(f))}</span><span class="n num">${v.p ? fmt(v.p) : ICO.ok}</span></button>`).join("")}</div>` : "";
+  $("#fams").querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () =>
+    ir("avisos", { familia: b.dataset.fam, doc: "", clausula: "" })));
+}
+
+// ---------------------------------------------------------------- vistas
+function render() {
+  renderSide();
+  ({ resumen: vResumen, avisos: vAvisos, cobertura: vCobertura })[S.view]();
+}
+function ir(view, filtros) { S.view = view; if (filtros) Object.assign(S.f, filtros); S.sel = null; render(); $("#view").scrollTop = 0; $("#view").focus({ preventScroll: true }); }
+
+// Cómo se lee cada tipo en el resumen: la frase manda, el nombre técnico va debajo
+const TIPO_FRASE = {
+  "No cumple": "Contradicen la norma o el estándar interno",
+  "Inconsistencia": "Dicen cosas distintas en dos sitios",
+  "Cobertura faltante": "Les falta algo que la norma exige",
+  "Trazabilidad incorrecta": "Citan mal la norma, otro documento o una versión",
+  "No verificable": "No se pueden comprobar: falta un criterio medible",
+};
+function vResumen() {
+  const avisos = S.items.filter(esAviso);
+  const est = avisos.map(estadoDe);
+  const pend = est.filter((e) => e === "pendiente").length, apr = est.filter((e) => e === "aprobado" || e === "corregido").length;
+  const rech = est.filter((e) => e === "rechazado").length, rev = avisos.length - pend;
+  const leidos = S.codigos.length - S.sinAuditar.length;
+  const porTipo = Object.keys(TIPOS).map((t) => [t, avisos.filter((it) => it.h.tipo === t).length]).filter((x) => x[1]).sort((a, b) => b[1] - a[1]);
+  const titulo = !avisos.length ? "Ningún aviso" : pend ? (pend === 1 ? "Queda 1 aviso por revisar" : `Quedan ${fmt(pend)} avisos por revisar`) : "Todo revisado";
+  const hecho = !avisos.length ? "" : rev === 0 ? " Aún no se ha revisado ninguno."
+    : ` Ya se ${rev === 1 ? "ha revisado 1" : "han revisado " + fmt(rev)}: ${plural(apr, "aprobado", "aprobados")} y ${plural(rech, "rechazado", "rechazados")}.`;
+  const sal = Object.entries(S.salud), cuenta = { verde: 0, ambar: 0, rojo: 0 };
+  for (const [, x] of sal) if (x.estado in cuenta) cuenta[x.estado]++;
+  const mirar = sal.filter(([, x]) => x.estado !== "verde").sort((a, b) => (a[1].estado !== "rojo") - (b[1].estado !== "rojo") || a[0].localeCompare(b[0]));
+  const avisosDe = (doc) => avisos.filter((it) => it.documento === doc).length;
+  const boton = pend ? `<button class="btn primary big" data-go="revisar">${rev ? "Seguir revisando" : "Empezar a revisar"}</button>`
+    : avisos.length ? `<button class="btn primary big" data-go="exportar">Exportar revisión</button>` : "";
+  $("#view").innerHTML = `<div class="page home">
+    <h1 class="num">${titulo}</h1>
+    <p class="sub">Veld ha leído ${fmt(leidos)} de ${plural(S.codigos.length, "documento", "documentos")} y ha señalado ${plural(avisos.length, "posible problema", "posibles problemas")}.${hecho}</p>
+    ${avisos.length ? `<div class="prog num"><div class="progress brand" role="progressbar" aria-valuenow="${pct(rev, avisos.length)}" aria-valuemin="0" aria-valuemax="100"
+      aria-label="Avisos revisados"><i style="width:${pct(rev, avisos.length)}%"></i></div><span>${pct(rev, avisos.length)} % revisado</span></div>` : ""}
+    ${boton}
+    ${S.sinAuditar.length ? `<p class="note"><b>${S.sinAuditar.length === 1 ? "1 documento no se ha podido leer" : S.sinAuditar.length + " documentos no se han podido leer"}:</b>
+      ${S.sinAuditar.map((c) => `<span translate="no">${esc(c)}</span>`).join(", ")}. Que no tenga avisos no significa que cumpla; revísalo a mano.</p>` : ""}
+    ${porTipo.length ? `<section class="found"><h2>Qué ha encontrado</h2>
+      ${porTipo.map(([t, n]) => `<button class="frow" data-tipo="${esc(t)}" aria-label="Ver ${plural(n, "aviso", "avisos")} de tipo ${esc(t)}">
+        <span class="n num">${fmt(n)}</span><span class="d">${esc(TIPO_FRASE[t] || TIPOS[t])}<small>${esc(t)}</small></span>${ICO.more}</button>`).join("")}
+    </section>` : ""}
+    ${sal.length ? `<section class="found"><h2>Cómo se han leído los documentos</h2>
+      <div class="sal num"><span><i class="sem verde"></i><b>${fmt(cuenta.verde)}</b> sin problemas</span>
+        <span><i class="sem ambar"></i><b>${fmt(cuenta.ambar)}</b> conviene revisar</span><span><i class="sem rojo"></i><b>${fmt(cuenta.rojo)}</b> con problemas</span></div>
+      ${mirar.slice(0, 8).map(([doc, x]) => `<button class="frow" data-sdoc="${esc(doc)}" aria-label="Ver los avisos de ${esc(doc)}">
+        <span class="sem big ${esc(x.estado)}" aria-hidden="true"></span><span class="d"><span translate="no">${esc(doc)}</span>
+        <small>${esc([(x.motivos || [])[0] || SALUD[x.estado], ocrTxt(x), plural(avisosDe(doc), "aviso", "avisos")].filter(Boolean).join(" · "))}</small></span>${ICO.more}</button>`).join("")}
+      ${mirar.length > 8 ? `<p class="sub" style="margin:10px 0 0">Y ${plural(mirar.length - 8, "documento más", "documentos más")}: los verás con su punto de color en la lista de avisos y en Cobertura.</p>` : ""}
+    </section>` : ""}
+  </div>`;
+  $("#view").querySelector("[data-go=revisar]")?.addEventListener("click", () => ir("avisos", { estado: "pendiente", familia: "", tipo: "", doc: "", clausula: "", q: "" }));
+  $("#view").querySelector("[data-go=exportar]")?.addEventListener("click", exportar);
+  $("#view").querySelectorAll("[data-tipo]").forEach((el) => el.addEventListener("click", () => ir("avisos", { tipo: el.dataset.tipo, familia: "", estado: "todos", doc: "", clausula: "", q: "" })));
+  $("#view").querySelectorAll("[data-sdoc]").forEach((el) => el.addEventListener("click", () => ir("avisos", { doc: el.dataset.sdoc, familia: "", tipo: "", estado: "todos", clausula: "", q: "" })));
+}
+
+function filtrados() {
+  const q = normalizar(S.f.q);
+  return S.items.filter((it) => {
+    if (!S.f.cumple && !esAviso(it)) return false;
+    const e = estadoDe(it);
+    if (S.f.estado === "pendiente" && e !== "pendiente") return false;
+    if (S.f.estado === "revisados" && e === "pendiente") return false;
+    if (S.f.familia && it.familia !== S.f.familia) return false;
+    if (S.f.tipo && it.h.tipo !== S.f.tipo) return false;
+    if (S.f.doc && it.documento !== S.f.doc) return false;
+    if (S.f.clausula && it.clausula !== S.f.clausula) return false;
+    if (q && !normalizar(`${it.documento} ${it.ubicacion} ${it.h.justificacion} ${it.clausula}`).includes(q)) return false;
+    return true;
+  }).sort((a, b) => a.familia.localeCompare(b.familia) || a.documento.localeCompare(b.documento) || a.i - b.i);
+}
+function stClase(it, e) { return e === "pendiente" && it.h.veredicto === "Requiere revisión" ? "dudoso" : e; }
+function stIcono(e) { return e === "aprobado" || e === "corregido" ? ICO.ok : e === "rechazado" ? ICO.no : ""; }
+
+function vAvisos() {
+  const lista = filtrados();
+  if (S.sel === null || !lista.some((it) => it.i === S.sel)) S.sel = lista[0]?.i ?? null;
+  const filtro = [S.f.familia && nombreFamilia(S.f.familia), S.f.doc, S.f.clausula].filter(Boolean);
+  const titulo = S.f.familia ? nombreFamilia(S.f.familia) : "Avisos";
+  $("#view").innerHTML = `<div class="split">
+    <section class="listcol" aria-label="Lista de avisos">
+      <div class="listhead">
+        <h1>${esc(titulo)} <span class="num" aria-live="polite">${plural(lista.length, "aviso", "avisos")}</span></h1>
+        <label class="sr" for="q">Buscar</label>
+        <input id="q" name="q" class="search" type="search" placeholder="Buscar documento, ubicación o texto…" value="${esc(S.f.q)}" autocomplete="off" spellcheck="false">
+        <div class="seg" role="group" aria-label="Estado">
+          ${[["pendiente", "Por revisar"], ["revisados", "Revisados"], ["todos", "Todos"]].map(([k, t]) =>
+            `<button data-est="${k}" aria-pressed="${S.f.estado === k}">${t}</button>`).join("")}
+        </div>
+        <div class="row2">
+          <label class="sr" for="ftipo">Tipo</label>
+          <select id="ftipo"><option value="">Todos los tipos</option>${Object.keys(TIPOS).map((t) => `<option ${S.f.tipo === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+          <label class="chk"><input type="checkbox" id="fcumple" ${S.f.cumple ? "checked" : ""}>Incluir lo que cumple</label>
+        </div>
+        ${filtro.length ? `<div class="chip"><span>Filtrado por ${esc(filtro.join(" y "))}</span>
+          <button class="btn quiet icon" id="quitar" aria-label="Quitar filtro">${ICO.x}</button></div>` : ""}
+      </div>
+      <div class="items" id="items">${listaHTML(lista)}</div>
+    </section>
+    <section class="detail" id="detail" aria-label="Detalle del aviso">${detalleHTML(lista)}</section>
+  </div>`;
+  const repintar = () => { S.sel = null; renderSide(); vAvisos(); };
+  $("#q").addEventListener("input", (e) => { S.f.q = e.target.value; clearTimeout(vAvisos.t); vAvisos.t = setTimeout(() => { repintar(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 180); });
+  document.querySelectorAll("[data-est]").forEach((b) => b.addEventListener("click", () => { S.f.estado = b.dataset.est; repintar(); }));
+  $("#ftipo").addEventListener("change", (e) => { S.f.tipo = e.target.value; repintar(); });
+  $("#fcumple").addEventListener("change", (e) => { S.f.cumple = e.target.checked; repintar(); });
+  $("#quitar")?.addEventListener("click", () => { S.f.doc = ""; S.f.clausula = ""; S.f.familia = ""; repintar(); });
+  $("#items").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) seleccionar(+b.dataset.i); });
+  enlazarDetalle(lista);
+  $("#items [aria-current='true']")?.scrollIntoView({ block: "nearest" });
+}
+function listaHTML(lista) {
+  if (!lista.length) {
+    const hayFiltros = S.f.q || S.f.tipo || S.f.familia || S.f.doc || S.f.clausula;
+    return `<div class="empty"><div><h2>${S.f.estado === "pendiente" && !hayFiltros ? "Todo revisado" : "Ningún aviso"}</h2>
+      <p>${S.f.estado === "pendiente" && !hayFiltros ? "No queda nada por revisar. Exporta la revisión para guardarla." : "Prueba con otra búsqueda o cambia los filtros."}</p></div></div>`;
+  }
+  let html = "", doc = null;
+  for (const it of lista) {
+    if (it.documento !== doc) { doc = it.documento; const info = S.docInfo[doc] || {};
+      html += `<div class="group"><b translate="no">${semHTML(doc)}${esc(doc || "Sin documento")}</b><span>${esc(info.titulo || nombreFamilia(it.familia))}</span></div>`; }
+    const e = estadoDe(it), c = stClase(it, e);
+    html += `<button class="item" data-i="${it.i}" aria-current="${it.i === S.sel}">
+      <span class="st ${c}" aria-hidden="true">${stIcono(e)}</span>
+      <span class="t1"><span>${esc(it.ubicacion)}</span><span translate="no">${esc(it.clausula === "—" ? "Sin cláusula" : it.clausula)}</span></span>
+      <span class="t2">${esc(it.h.tipo)}${it.h.veredicto === "Requiere revisión" ? ", dudoso" : ""}<span class="sr">. ${esc(ESTADO[c] || e)}</span></span>
+      <span class="t3">${esc(it.h.justificacion)}</span></button>`;
+  }
+  return html;
+}
+function detalleHTML(lista) {
+  const it = S.items.find((x) => x.i === S.sel);
+  if (!it) {
+    const quedan = S.items.filter(esAviso).filter((x) => estadoDe(x) === "pendiente").length;
+    return `<div class="empty"><div><h2>${quedan ? "Elige un aviso" : "Todo revisado"}</h2>
+      <p>${quedan ? "Selecciona un aviso de la lista para ver la prueba." : "No queda ningún aviso pendiente. Exporta la revisión para guardarla."}</p></div></div>`;
+  }
+  const h = it.h, e = estadoDe(it), c = stClase(it, e), d = decisionDe(it), info = S.docInfo[it.documento] || {}, sd = S.salud[it.documento];
+  const reqs = h.requisito_ids.map((id) => [h.documento, ...(h.documentos || [])].map((dc) => S.idx.get((dc ?? "") + "\u0000" + id)).find(Boolean)).filter(Boolean);
+  const conf = h.confianza >= 0.85 ? "Alta" : h.confianza >= 0.6 ? "Media" : "Baja";
+  const titulo = CLAUSULAS[it.clausula];
+  const pos = lista.findIndex((x) => x.i === it.i);
+  const cuando = d?.fecha ? new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(d.fecha)) : "";
+  return `<div class="dtool">
+      <div class="crumb">${semHTML(it.documento)}<b translate="no">${esc(it.documento)}</b>${info.titulo ? " " + esc(info.titulo) : ""}${info.version ? ", versión " + esc(info.version) : ""}${info.escaneado ? ", escaneado" : ""}</div>
+      ${pos >= 0 ? `<span class="pos num">${fmt(pos + 1)} de ${fmt(lista.length)}</span>` : ""}
+      <button class="btn quiet icon" id="prev" aria-label="Aviso anterior" title="Aviso anterior (↑)" ${pos > 0 ? "" : "disabled"}>${ICO.up}</button>
+      <button class="btn quiet icon" id="next" aria-label="Aviso siguiente" title="Aviso siguiente (↓)" ${pos >= 0 && pos < lista.length - 1 ? "" : "disabled"}>${ICO.down}</button>
+    </div>
+    <article class="dwrap">
+    <h1 class="where">${esc(it.ubicacion)}</h1>
+    <div class="meta">
+      <div><span class="k">Tipo</span><span class="v" title="${esc(TIPOS[h.tipo] || "")}">${esc(h.tipo)}${h.veredicto === "Requiere revisión" ? ", dudoso" : ""}</span></div>
+      <div><span class="k">Cláusula de Part-IS</span><span class="v" translate="no" title="${esc(titulo || "")}">${it.clausula === "—" ? "Sin cláusula aplicable" : esc(it.clausula)}</span></div>
+      <div><span class="k">Confianza</span><span class="v">${conf}</span></div>
+    </div>
+    ${sd && sd.estado !== "verde" ? `<div class="lect ${esc(sd.estado)}"><b>${esc(SALUD[sd.estado])} en este documento</b>${ocrTxt(sd) ? ` (${esc(ocrTxt(sd))})` : ""}.
+      Comprueba el aviso contra el PDF antes de aprobarlo.${(sd.motivos || []).length ? `<ul>${sd.motivos.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+    <p class="why">${esc(h.justificacion)}</p>
+    ${S.asistente ? `<div class="ayuda" aria-label="Ayuda de Veld">
+      <div class="ayuda-btns">
+        <button class="btn" data-ayuda="explicar" aria-pressed="false" aria-controls="resp">${ICO.habla}Explícamelo en sencillo</button>
+        <button class="btn" data-ayuda="corregir" aria-pressed="false" aria-controls="resp">${ICO.lapiz}Redacta la corrección</button>
+      </div>
+      <div class="resp" id="resp" aria-live="polite" hidden></div>
+    </div>` : ""}
+    ${reqs.length || h.texto_resaltado ? `<section class="sec"><h2>Lo que dice el documento</h2>
+      ${reqs.length ? reqs.map((r) => `<figure class="quote"><figcaption><span>${esc(r.documento)}, ${esc(r.ubicacion || r.id)}${r.pagina ? ", página " + r.pagina : ""}</span></figcaption>
+        <blockquote>${resaltar(r.texto, h.texto_resaltado)}</blockquote></figure>`).join("")
+        : `<figure class="quote"><blockquote><mark>${esc(h.texto_resaltado)}</mark></blockquote></figure>`}</section>` : ""}
+    ${(h.citas || []).length ? `<section class="sec"><h2>Con qué se compara</h2>${h.citas.map((ci) => `<figure class="quote">
+      <figcaption><span><span translate="no">${esc(ci.clausula_id)}</span>${CLAUSULAS[ci.clausula_id] ? ", " + esc(CLAUSULAS[ci.clausula_id]) : ""}</span>
+      ${ci.verificada ? `<span class="okv">${ICO.ok}Cita comprobada en el original</span>` : `<span>Cita sin comprobar</span>`}</figcaption>
+      <blockquote>«${esc(ci.texto_literal)}»</blockquote></figure>`).join("")}</section>` : ""}
+    ${h.recomendacion ? `<section class="sec"><h2>Cómo corregirlo</h2><p class="fix">${esc(h.recomendacion)}</p></section>` : ""}
+    <details><summary>${ICO.more}Cómo se ha llegado a este aviso</summary><ol>
+      <li>Detectado por: ${esc(ORIGEN[h.origen] || h.origen)}${h.rondas_reflexion ? `, con ${h.rondas_reflexion} ${h.rondas_reflexion === 1 ? "ronda" : "rondas"} de revisión crítica` : ""}.</li>
+      ${(h.traza || []).map((t) => `<li>${esc(t)}</li>`).join("")}<li>Identificador interno <span translate="no">${esc(h.id)}</span>.</li></ol></details>
+  </article>
+  <div class="actions"><div class="in">
+    ${e === "pendiente" ? `<label class="sr" for="comentario">Comentario</label>
+      <input id="comentario" name="comentario" type="text" placeholder="Añade un comentario si hace falta…" autocomplete="off" value="${esc(d?.comentario || "")}">
+      <button class="btn no" id="rechazar">Rechazar <kbd>R</kbd></button><button class="btn ok" id="aprobar">Aprobar <kbd>A</kbd></button>`
+    : `<div class="decided"><span class="st ${c}" aria-hidden="true">${stIcono(e)}</span><span><b>${esc(ESTADO[c] || e)}</b>
+        <span class="who">${d?.revisor ? "por " + esc(d.revisor) : ""}${cuando ? ", " + esc(cuando) : ""}${d?.comentario ? `. «${esc(d.comentario)}»` : ""}</span></span></div>
+      <button class="btn" id="deshacer">Deshacer <kbd>U</kbd></button>`}
+  </div></div>`;
+}
+function enlazarDetalle(lista) {
+  const it = S.items.find((x) => x.i === S.sel);
+  if (!it) return;
+  const pos = lista.findIndex((x) => x.i === it.i);
+  $("#prev")?.addEventListener("click", () => lista[pos - 1] && seleccionar(lista[pos - 1].i));
+  $("#next")?.addEventListener("click", () => lista[pos + 1] && seleccionar(lista[pos + 1].i));
+  document.querySelectorAll("[data-ayuda]").forEach((b) => b.addEventListener("click", () => ayudar(it, b.dataset.ayuda)));
+  $("#aprobar")?.addEventListener("click", () => accion(it, "aprobado", lista));
+  $("#rechazar")?.addEventListener("click", () => accion(it, "rechazado", lista));
+  $("#deshacer")?.addEventListener("click", () => { deshacer(it); renderSide(); vAvisos(); });
+}
+function accion(it, estado, lista) {
+  if (!decidir(it, estado)) return;
+  const pos = lista.findIndex((x) => x.i === it.i);
+  const nueva = filtrados();
+  const sig = lista.slice(pos + 1).find((x) => nueva.some((n) => n.i === x.i) && estadoDe(x) === "pendiente") || nueva.find((n) => n.i !== it.i && estadoDe(n) === "pendiente");
+  S.sel = sig ? sig.i : (nueva.some((n) => n.i === it.i) ? it.i : null);
+  renderSide(); vAvisos();
+}
+function seleccionar(i) { S.sel = i; const y = $("#items").scrollTop; vAvisos(); $("#items").scrollTop = y; $("#items [aria-current='true']")?.scrollIntoView({ block: "nearest" }); }
+
+function vCobertura() {
+  const cls = Object.keys(CLAUSULAS);
+  const sinCubrir = new Set(S.informe.clausulas_sin_cubrir || []);
+  const avisos = S.items.filter((it) => esAviso(it) && estadoDe(it) !== "rechazado");
+  const n = {}, cubre = {};
+  for (const it of avisos) { const k = it.documento + "|" + it.clausula; n[k] = (n[k] || 0) + 1; }
+  for (const r of S.informe.requisitos) { const m = RE_CL.exec(r.clausula_declarada || ""); if (m) cubre[r.documento + "|" + m[0]] = true; }
+  const porFam = new Map();
+  for (const c of S.codigos) { const f = S.fam[c] || ""; if (!porFam.has(f)) porFam.set(f, []); porFam.get(f).push(c); }
+  const celda = (doc, cl) => {
+    const v = n[doc + "|" + cl] || 0;
+    if (v) return `<button class="cell ${v >= 3 ? "n3" : v === 2 ? "n2" : "n1"}" data-doc="${esc(doc)}" data-cl="${esc(cl)}"
+      aria-label="${plural(v, "aviso", "avisos")} en ${esc(doc)} sobre ${esc(cl)}">${v}</button>`;
+    return cubre[doc + "|" + cl] ? `<span class="cell cov" title="${esc(doc)} trata ${esc(cl)}"><span class="sr">Cubierta sin avisos</span></span>` : "";
+  };
+  $("#view").innerHTML = `<div class="page">
+    <h1>Cobertura de Part-IS</h1>
+    <p class="sub">Qué puntos de IS.I.OR trata cada documento y dónde están los avisos. Pulsa un número para ver esos avisos.</p>
+    <div class="legend"><span><span class="cell n1">1</span>Avisos en ese punto</span><span><span class="cell cov"></span>El documento lo trata sin avisos</span>
+      ${Object.keys(S.salud).length ? `<span><span class="sem verde"></span><span class="sem ambar"></span><span class="sem rojo"></span>Cómo se ha leído el documento</span>` : ""}
+      ${sinCubrir.size ? `<span class="gapk">Columna en naranja: ningún documento cubre ese punto</span>` : ""}</div>
+    <div class="matrix-wrap"><table class="matrix num"><thead><tr><th scope="col">Documento</th>
+      ${cls.map((c) => `<th scope="col" class="${sinCubrir.has(c) ? "gap" : ""}" title="${esc(c)}, ${esc(CLAUSULAS[c])}${sinCubrir.has(c) ? ". Ningún documento la cubre" : ""}">${c.slice(-3)}</th>`).join("")}
+      <th scope="col" title="Avisos sin cláusula aplicable, como referencias rotas">Sin</th></tr></thead><tbody>
+      ${[...porFam.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([f, docs]) => `<tr class="fam"><td colspan="${cls.length + 2}">${esc(nombreFamilia(f))}</td></tr>` +
+        docs.map((doc) => `<tr><th scope="row"><span class="docname ${S.sinAuditar.includes(doc) ? "off" : ""}" translate="no">${semHTML(doc)}${esc(doc)}</span>${S.sinAuditar.includes(doc) ? `<span class="tag">sin auditar</span>` : ""}</th>
+          ${cls.map((c) => `<td class="c">${celda(doc, c)}</td>`).join("")}<td class="c">${celda(doc, "—")}</td></tr>`).join("")).join("")}
+    </tbody></table></div></div>`;
+  $("#view").querySelectorAll("button.cell").forEach((b) => b.addEventListener("click", () =>
+    ir("avisos", { doc: b.dataset.doc, clausula: b.dataset.cl, estado: "todos", familia: "", tipo: "", q: "" })));
+}
+
+
+// ---------------------------------------------------------------- ayuda de Veld
+// S.asistente: "real" si web/servidor.py responde y tiene Azure configurado (POST api/ayuda, que solo usa la prueba del
+// aviso); "simulado" con los datos de demostración (plantillas sobre la misma prueba, marcado como simulación); null sin
+// servidor o sin Azure: los botones no aparecen y la revisión funciona igual.
+const POR_QUE = {
+  "No cumple": "Si la autoridad lo audita, cuenta como incumplimiento.",
+  "Inconsistencia": "Si dos documentos dicen cosas distintas, nadie sabe cuál aplicar, y un auditor lo verá.",
+  "Cobertura faltante": "La norma obliga a tenerlo y ahora mismo ningún paso del documento lo cubre.",
+  "Trazabilidad incorrecta": "El contenido puede estar bien, pero quien siga la referencia acabará en otro punto de la norma.",
+  "No verificable": "Sin un criterio medible nadie puede demostrar si se cumple o no.",
+};
+function pruebaDe(it) {
+  const h = it.h;
+  const req = h.requisito_ids.map((id) => [h.documento, ...(h.documentos || [])].map((dc) => S.idx.get((dc ?? "") + "\u0000" + id)).find(Boolean)).find(Boolean);
+  const fuentes = [`${it.documento}, ${it.ubicacion}`, ...(h.citas || []).filter((c) => c.verificada).map((c) => c.clausula_id)];
+  return { req, res: h.texto_resaltado || "", citas: h.citas || [], fuentes };
+}
+function simularExplicacion(it) {
+  const { res } = pruebaDe(it), d = it.documento, t = it.h.tipo;
+  const uno = {
+    "No cumple": `En ${d} pone «${res}», y eso no es lo que pide la regla.`,
+    "Inconsistencia": `En ${d}, «${res}» no cuadra con lo que dice otra parte de la documentación.`,
+    "Cobertura faltante": `A ${d} le falta un paso que la norma obliga a tener.`,
+    "Trazabilidad incorrecta": `${d} cita «${res}», pero ese punto de la norma habla de otra cosa.`,
+    "No verificable": `${d} dice «${res}», y eso no se puede medir.`,
+  }[t] || it.h.justificacion;
+  return `${uno} ${it.h.justificacion} ${POR_QUE[t] || ""}`.trim();
+}
+function simularCorreccion(it) {
+  const { req, res, citas } = pruebaDe(it), h = it.h, rec = h.recomendacion || "";
+  const texto = req?.texto || "";
+  const esAccion = /^REG-|^RSK-/.test(it.documento) || /^Figura|^Tabla/.test(it.ubicacion) || !texto || !res || !texto.includes(res);
+  if (esAccion) return { modo: "corregir", accion: rec || "Revisar el punto señalado con el responsable del documento." };
+  let nuevo;
+  const hueco = (s) => `[${s}]`;
+  if (h.tipo === "Trazabilidad incorrecta") nuevo = RE_CL.test(res) && it.clausula !== "—" ? it.clausula : hueco("referencia correcta");
+  else if (h.tipo === "No verificable") nuevo = /tiempo|plazo|pronto|razonable/i.test(res) ? `en un plazo máximo de ${hueco("indicar horas")}` : hueco("criterio medible");
+  else if (h.tipo === "Cobertura faltante") nuevo = `${res} y ${(citas[0]?.texto_literal || "lo que exige la norma").replace(/\.$/, "")} ${hueco("plazo por definir")}`;
+  else {
+    const m = rec.match(/un mínimo de [^.,]+|periodicidad anual|el mismo día/);
+    nuevo = m ? (m[0] === "periodicidad anual" ? "con periodicidad anual" : m[0]) : /^sin /.test(res) ? res.replace(/^sin /, "con ") : hueco("ajustar a lo que exige " + (citas[0]?.clausula_id || "la norma"));
+  }
+  return { modo: "corregir", antes: texto, sustituye: res, por: nuevo, sin_fuente: [] };
+}
+function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
+function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
+async function pedirAyuda(it, modo) {
+  if (S.asistente === "simulado") {
+    await new Promise((r) => setTimeout(r, 650));
+    const base = modo === "explicar" ? { modo, texto: simularExplicacion(it) } : simularCorreccion(it);
+    return { ...base, fuentes: pruebaDe(it).fuentes, simulado: true };
+  }
+  let r;
+  try {
+    r = await fetch("api/ayuda", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: it.h.id, modo, documento: it.documento }) });
+  } catch { throw new Error("No se ha podido contactar con el asistente. La revisión sigue funcionando sin él."); }
+  const cuerpo = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(cuerpo.error || "El asistente no ha podido responder ahora. La revisión sigue funcionando.");
+  return cuerpo;
+}
+// Lo que cambia entre «sustituye» y «por», sin repetir lo que se queda igual a los lados
+function diferencia(a, b) {
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  while (i > 0 && /\S/.test(a[i - 1] || "") && /\S/.test(a[i] || "")) i--;  // no cortar una palabra por la mitad
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  while (j > 0 && /\S/.test(a[a.length - j] || "") && /\S/.test(a[a.length - j - 1] || "")) j--;
+  return [a.slice(0, i), a.slice(i, a.length - j), b.slice(i, b.length - j), a.slice(a.length - j)];
+}
+const memoria = new Map();
+async function ayudar(it, modo) {
+  const caja = $("#resp"); if (!caja) return;
+  document.querySelectorAll("[data-ayuda]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.ayuda === modo)));
+  caja.hidden = false; caja.classList.remove("on"); void caja.offsetWidth; caja.classList.add("on");
+  caja.innerHTML = `<div class="wait">${modo === "explicar" ? "Leyendo la prueba del aviso…" : "Redactando a partir de la prueba…"}</div>`;
+  const yo = (ayudar.n = (ayudar.n || 0) + 1), k = it.i + "|" + modo;
+  let r;
+  try { r = memoria.get(k) || await pedirAyuda(it, modo); memoria.set(k, r); }
+  catch (e) { if (yo === ayudar.n && document.body.contains(caja)) caja.innerHTML = `<p class="fallo">${esc(e.message)}</p>`; return; }
+  if (yo !== ayudar.n || !document.body.contains(caja)) return;
+  const pie = (extra) => `<div class="rfoot"><span class="src">Basado solo en la prueba de este aviso: <span translate="no">${esc((r.fuentes || []).join(", "))}</span>.
+    ${r.simulado ? `<span class="sim">Simulación con datos de demostración: con el servidor del equipo responde Azure OpenAI.</span>` : ""}</span>${extra}</div>`;
+  if (modo === "explicar") {
+    caja.innerHTML = `<p class="rtext"></p>${pie("")}`;
+    const p = caja.querySelector(".rtext"), txt = r.texto || "";
+    if (memoria.get(k + "|visto") || matchMedia("(prefers-reduced-motion: reduce)").matches) { p.textContent = txt; return; }
+    memoria.set(k + "|visto", true);
+    const palabras = txt.split(" ");
+    for (let i = 1; i <= palabras.length; i++) { if (yo !== ayudar.n) return; p.textContent = palabras.slice(0, i).join(" "); await new Promise((res) => setTimeout(res, 28)); }
+    return;
+  }
+  let propuesta;
+  if (r.accion) {
+    propuesta = r.accion;
+    caja.innerHTML = `<span class="k">No es un cambio de redacción. Qué hay que hacer</span><p class="rtext">${esc(r.accion)}</p>`;
+  } else {
+    const n = r.antes.indexOf(r.sustituye), pre = r.antes.slice(0, n), post = r.antes.slice(n + r.sustituye.length);
+    const [igualA, quita, pone, igualB] = diferencia(r.sustituye, r.por);
+    propuesta = pre + r.por + post;
+    caja.innerHTML = `<div class="cmp"><div><span class="k">Ahora</span><blockquote>${esc(pre + igualA)}${quita ? `<del>${esc(quita)}</del>` : ""}${esc(igualB + post)}</blockquote></div>
+      <div><span class="k">Propuesta</span><blockquote>${esc(pre + igualA)}<ins>${huecos(pone)}</ins>${esc(igualB + post)}</blockquote></div></div>`;
+  }
+  caja.insertAdjacentHTML("beforeend", pie(`<button class="btn" id="copiar">Copiar</button>${$("#comentario") ? `<button class="btn" id="alcom">Añadir al comentario</button>` : ""}`)
+    + (r.sin_fuente?.length ? `<p class="rfoot aviso" style="margin-top:8px">Comprueba ${r.sin_fuente.map(esc).join(", ")}: no aparece en la prueba.</p>` : "")
+    + (/\[/.test(propuesta) ? `<p class="rfoot" style="margin-top:8px">Lo que va entre corchetes no está en la prueba: Veld no inventa plazos ni valores, lo rellenas tú.</p>` : ""));
+  $("#copiar").addEventListener("click", async () => { try { await navigator.clipboard.writeText(propuesta); toast("Propuesta copiada"); } catch { toast("No se ha podido copiar"); } });
+  $("#alcom")?.addEventListener("click", () => { const i = $("#comentario"); i.value = "Corrección propuesta: " + propuesta; i.focus(); toast("Añadida al comentario"); });
+}
+
+// ---------------------------------------------------------------- carga
+async function cargarServidor() {
+  for (const base of ["../salidas/", "salidas/", "./"]) {
+    try {
+      const r = await fetch(base + "informe.json", { cache: "no-store" });
+      if (!r.ok) continue;
+      const informe = await r.json();
+      const opc = async (n, d) => { try { const x = await fetch(base + n, { cache: "no-store" }); return x.ok ? await x.json() : d; } catch { return d; } };
+      return { informe, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
+    } catch { /* abierto como archivo o sin servidor */ }
+  }
+  return null;
+}
+async function cargarArchivos(files) {
+  const por = Object.fromEntries([...files].map((f) => [f.name, f]));
+  if (!por["informe.json"]) { toast("Esa carpeta no tiene informe.json. Elige la carpeta salidas de una ejecución"); return; }
+  try {
+    const leer = async (n, d) => (por[n] ? JSON.parse(await por[n].text()) : d);
+    const informe = await leer("informe.json");
+    if (!Array.isArray(informe.hallazgos) || !Array.isArray(informe.requisitos)) throw new Error("formato");
+    S.asistente = null;  // el servidor solo conoce salidas/, no esta carpeta
+    preparar(informe, await leer("documentos_info.json", []), await leer("revision.json", {}), "carpeta");
+    toast(`Cargados ${plural(informe.hallazgos.length, "hallazgo", "hallazgos")}`);
+  } catch { toast("No se ha podido leer informe.json. Comprueba que viene de una ejecución completa"); }
+}
+
+document.querySelectorAll(".nav [data-view]").forEach((b) => b.addEventListener("click", () =>
+  ir(b.dataset.view, b.dataset.view === "avisos" ? { familia: "", doc: "", clausula: "" } : null)));
+$("#exportar").addEventListener("click", exportar);
+$("#abrir").addEventListener("click", () => $("#carpeta").click());
+$("#carpeta").addEventListener("change", (e) => cargarArchivos(e.target.files));
+$("#revisor").value = store.get("veld:revisor", "");
+$("#revisor").addEventListener("input", (e) => store.set("veld:revisor", e.target.value));
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) cargarArchivos(e.dataTransfer.files); });
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") { if (e.key === "Escape") document.activeElement.blur(); return; }
+  if (e.key === "/") { e.preventDefault(); if (S.view !== "avisos") ir("avisos"); $("#q")?.focus(); return; }
+  if (S.view !== "avisos") return;
+  const lista = filtrados(), pos = lista.findIndex((x) => x.i === S.sel), it = lista[pos];
+  if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); if (lista[pos + 1]) seleccionar(lista[pos + 1].i); }
+  else if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); if (pos > 0) seleccionar(lista[pos - 1].i); }
+  else if (it && (e.key === "a" || e.key === "A") && estadoDe(it) === "pendiente") accion(it, "aprobado", lista);
+  else if (it && (e.key === "r" || e.key === "R") && estadoDe(it) === "pendiente") accion(it, "rechazado", lista);
+  else if (it && (e.key === "u" || e.key === "U") && estadoDe(it) !== "pendiente") { deshacer(it); renderSide(); vAvisos(); }
+});
+
+(async () => {
+  const p = new URLSearchParams(location.search);
+  if (p.get("vista")) S.view = p.get("vista");
+  const real = p.get("demo") === null ? await cargarServidor() : null;
+  if (real) {
+    S.servidor = true;
+    try { const e = await (await fetch("api/estado", { cache: "no-store" })).json(); S.asistente = e.asistente ? "real" : null; } catch { S.asistente = null; }
+    preparar(real.informe, real.documentos, real.base, real.fuente);
+  } else { S.asistente = "simulado"; const d = JSON.parse($("#demo").textContent); preparar(d.informe, d.documentos, d.revision, "demo"); }
+})();
+</script>
+</body>
+</html>

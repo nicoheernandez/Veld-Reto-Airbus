@@ -1,0 +1,15 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/ayuda",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "modo": "explicar"
+    }
+  },
+  "codigo": 503,
+  "respuesta": {
+    "error": "El asistente no ha podido responder ahora (APIConnectionError). La revisión sigue funcionando."
+  }
+}
