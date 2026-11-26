@@ -33,8 +33,11 @@ Hechas (con tests):
   una tabla de detalle del mismo documento que comparte columna por vocabulario.
 - `cruce_acceso_formacion` (fase B): une REG-FOR ↔ REG-ACC por "Empleado", anclado siempre en la
   fila de formación: cuenta dada de alta antes de la formación inicial; puntuación de la
-  evaluación de competencia por debajo del mínimo con la cuenta activa; o formación caducada (más
-  allá del plazo de STD-SEC-001) con la cuenta todavía activa.
+  evaluación de competencia por debajo del mínimo con la cuenta activa; formación caducada (más
+  allá del plazo de STD-SEC-001) con la cuenta todavía activa; o cobertura faltante (cuenta activa
+  de alguien que no figura en absoluto en REG-FOR — aquí no hay fila de formación que anclar, así
+  que el hallazgo cita la propia fila de REG-ACC y usa el documento/tabla de cualquier fila de
+  formación del lote para decir dónde "falta").
 - `cruce_version_lista_doc` (fase B): una fila con columna "Código" que cita "versión X.Y" de otro
   documento del lote, frente a `Documento.vigente`/`.version` (ya resueltos contra LISTA-DOC por
   el extractor): versión no vigente, o código que no corresponde a ningún documento del lote.
@@ -45,11 +48,37 @@ Hechas (con tests):
 - `limite_vencido_con_estado_activo` (fase B, REG-KEY): una fila con un límite ya calculado por el
   propio documento (p. ej. "Límite de rotación") anterior a la fecha de corte, con "Estado" que
   sigue diciendo activa/activo.
+- `cuenta_privilegiada_insegura` (REG-ACC): cuenta de Tipo "Privilegiada" sin MFA, o compartida
+  sin titular individual.
+- `revision_accesos_incoherente` (REG-ACC): más accesos "revocados" que "revisados" en la misma
+  revisión, o firmada por alguien distinto del propietario del sistema.
+- `vulnerabilidad_cerrada_sin_verificar` (REG-VUL): "Corrección" con fecha pero "Verificada" no
+  es "Sí".
+- `prueba_restauracion_incoherente` (REG-BKP): prueba fallida sin acción correctiva, resultado
+  satisfactorio con tiempo real por encima del RTO, o copia fallida no repetida.
+- `incidencia_copia_fuera_de_plazo` (REG-BKP): plazo entre "Fecha" y "Corregida" de una incidencia
+  de copia frente al `Parametro` de reacción a un fallo puntual.
+- `notificacion_incidente_fuera_de_plazo` (LOG-INC ↔ REG-NOT): un incidente "Notificable: Sí" sin
+  ninguna notificación citada, o con una que no existe. El tercer defecto (fuera de plazo) está
+  en el código pero desactivado en `aplicar()`: no hay `Parametro` real de "notificación a la
+  autoridad" con el que calcularlo (ver el docstring de la función).
+- `proveedor_declaracion_incoherente` (SUP-SEC-*, **desactivada**: ver "Pendiente" y su
+  docstring): certificación caducada antes de la fecha de la declaración pero declarada vigente,
+  o persona con acceso cuya última formación caducó más de lo que permite STD-SEC-001 en esa
+  misma fecha.
+- `riesgo_alto_sin_tratamiento` (EVR-*, Tabla 8 de las SRS): riesgo de "Nivel" "Alto" con
+  "Tratamiento" "Ninguno"/"asumido": no se puede asumir sin más, tiene que tratarse.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
-(empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
-patrón de Hallazgo distinto); REG-NOT (su plazo real es contra la fecha de detección del incidente
-en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un cruce distinto).
+Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
+- `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
+  LOG-INC-2026, núcleo, ni REG-NOT-2026 están en los 19 documentos de la clave): validado solo
+  con tests y a mano contra el corpus real (ver `notas-claude/estado.md`).
+- `proveedor_declaracion_incoherente`: las declaraciones de proveedor (SUP-SEC-*) están
+  escaneadas y no hay OCR en este entorno, así que no hay ninguna extracción real con la que
+  validar; los nombres de columna son los que describe la clave en prosa, no confirmados.
+  Quedan sin cubrir el resto de defectos de proveedores (subcontratista sin autorización pese a
+  una respuesta "No" en un cuestionario, y el propio cuestionario de cumplimiento): cruces entre
+  dos tablas de estructura desconocida sin extracción real con la que diseñarlos.
 """
 
 from __future__ import annotations
@@ -293,7 +322,7 @@ def riesgo_mal_calculado(requisitos: list[Requisito], umbrales: dict[str, int] =
 def residual_mayor_que_inherente(requisitos: list[Requisito]) -> list[Hallazgo]:
     out = []
     for r in requisitos:
-        inh, res = _col(r, "inherente", "riesgo inherente"), _col(r, "residual", "riesgo residual")
+        inh, res = _col(r, "inherente", "riesgo inherente", "nivel"), _col(r, "residual", "riesgo residual")
         if not (inh and res):
             continue
         inh_n, res_n = ORDEN_NIVEL.get(inh.strip().lower()), ORDEN_NIVEL.get(res.strip().lower())
@@ -420,11 +449,21 @@ def plazo_registro(
         dias = (fin - inicio).days
         if dias < 0:
             continue  # fecha imposible: lo trata la regla de fase B, no esta
-        # Contexto = TODA la fila (cabeceras y valores), no solo las dos columnas de fecha: así una
-        # columna como "Severidad: Alta" desempata entre varios parámetros del mismo concepto
-        # (p. ej. corrección de vulnerabilidades críticas/altas/medias, cada una con su propio plazo).
-        contexto = " ".join(f"{k} {v}" for k, v in r.columnas.items()) + f" {r.seccion or ''}"
-        parametro = _mejor_parametro(contexto, parametros_tiempo)
+        if _col_por_palabras(r, {"exceptuado"}):
+            # Fila de excepción (p. ej. REG-EXC): la columna "Requisito exceptuado" nombra OTRO
+            # control (p. ej. "Bloqueo de sesión", "Rotación de claves") que contamina el contexto
+            # genérico y hace que _mejor_parametro empareje con el plazo de ESE control en vez de con
+            # la vigencia máxima de la propia excepción. Se busca el parámetro de "excepciones"
+            # directamente, por concepto, no por el requisito exceptuado de la fila.
+            parametro = next((p for p in parametros_tiempo if "excepcion" in _tokens(p.clave)), None)
+            if parametro is None:
+                continue
+        else:
+            # Contexto = TODA la fila (cabeceras y valores), no solo las dos columnas de fecha: así una
+            # columna como "Severidad: Alta" desempata entre varios parámetros del mismo concepto
+            # (p. ej. corrección de vulnerabilidades críticas/altas/medias, cada una con su propio plazo).
+            contexto = " ".join(f"{k} {v}" for k, v in r.columnas.items()) + f" {r.seccion or ''}"
+            parametro = _mejor_parametro(contexto, parametros_tiempo)
         if parametro is None:
             continue
         try:
@@ -472,23 +511,120 @@ def _severidad_cercana(texto: str, desde: int) -> str | None:
     return next(iter(_tokens(ventana) & _SEVERIDADES), None)
 
 
-def _mejor_parametro_prosa(contexto: str, severidad: str | None, parametros: list[Parametro]) -> Parametro | None:
-    """Como `_mejor_parametro`, pero si la frase trae una severidad (ver `_severidad_cercana`) y
+RE_CLAUSULA_LOCAL = re.compile(r"[.;]")
 
-    existe un `Parametro` hermano para esa severidad concreta (misma familia de clave, p. ej.
-    `inicio_de_la_respuesta_alta`/`_media`/`_baja`), se prefiere ese: sin esto, una frase con varios
-    plazos por severidad en la misma oración ("4 horas para alta, 24 para media, 72 para baja")
-    compara los tres contra el mismo `Parametro` (el que mejor encaja para la frase entera, no
-    necesariamente el de cada severidad).
+
+def _clausula_local(texto: str, pos: int) -> str:
+    """El tramo de frase que rodea una posición (entre el punto o punto y coma anterior y el
+
+    siguiente): el contexto mínimo para saber si el concepto de un `Parametro` está de verdad al
+    lado del número, no simplemente en algún punto de toda la fila (que puede describir más de un
+    control en párrafos largos).
+    """
+    anterior = max(texto.rfind(".", 0, pos), texto.rfind(";", 0, pos))
+    siguientes = [i for i in (texto.find(".", pos), texto.find(";", pos)) if i != -1]
+    siguiente = min(siguientes) if siguientes else len(texto)
+    return texto[anterior + 1: siguiente]
+
+
+def _parametros_que_califican(contexto: str, parametros: list[Parametro]) -> list[Parametro]:
+    """Los `Parametro` que pasarían el filtro de `_mejor_parametro` (concepto presente Y
+
+    `MIN_PALABRAS_COMPARTIDAS`), pero sin quedarse todavía con uno solo: hace falta la lista
+    completa para saber si, además del elegido por `_mejor_parametro`, otro concepto distinto
+    está más cerca del número (ver `_mejor_parametro_prosa`).
+    """
+    objetivo = _tokens(contexto)
+    out = []
+    for p in parametros:
+        if not (objetivo & _tokens(p.clave)):
+            continue
+        if len(objetivo & _tokens(f"{p.clave} {p.texto}")) >= MIN_PALABRAS_COMPARTIDAS:
+            out.append(p)
+    return out
+
+
+# Solo para medir distancia en caracteres (`_parametro_mas_cercano`), no para `_tokens`/`_VACIAS`
+# en general (eso afectaría también a `_mejor_parametro`, usado por todas las demás reglas):
+# "cada" es pura gramática ("cada 12 meses", "cada sistema…"), aparece en casi cualquier frase de
+# periodicidad y, por estar pegada al número, ganaba por cercanía literal a un `Parametro` que no
+# tenía nada que ver solo por tener "cada" en su clave (falso positivo real: "cada_sistema_
+# dispone_de_una_copia" ganándole a "revisión de políticas y procedimientos" en POL-SEC-002 §14).
+_PALABRAS_GENERICAS_PROXIMIDAD = {"cada"}
+
+
+def _parametro_mas_cercano(texto: str, pos: int, parametros: list[Parametro]) -> Parametro | None:
+    """De varios `Parametro`, el que tiene su concepto (palabra de la `clave`) más cerca de `pos`
+
+    en caracteres. Si dos quedan igual de cerca, no se decide: mejor abstenerse que adivinar.
+    """
+    if len(parametros) <= 1:
+        return parametros[0] if parametros else None
+    plano = _sin_acentos(texto.lower())
+    candidatos = []
+    for p in parametros:
+        raices = _tokens(p.clave) - _PALABRAS_GENERICAS_PROXIMIDAD
+        distancias = [
+            abs(m.start() - pos)
+            for raiz in raices
+            for m in re.finditer(rf"\b{re.escape(raiz)}\w*", plano)
+        ]
+        if distancias:
+            candidatos.append((min(distancias), p))
+    if not candidatos:
+        return None
+    candidatos.sort(key=lambda t: t[0])
+    if len(candidatos) > 1 and candidatos[0][0] == candidatos[1][0]:
+        return None  # dos conceptos igual de cerca: no se adivina cuál es el que toca
+    return candidatos[0][1]
+
+
+def _mejor_parametro_prosa(
+    contexto: str, texto: str, pos: int, severidad: str | None, parametros: list[Parametro],
+) -> Parametro | None:
+    """Como `_mejor_parametro`, con dos desambiguaciones cuando la frase menciona más de un
+
+    concepto a la vez:
+    - si trae una severidad (ver `_severidad_cercana`) y existe un `Parametro` hermano para esa
+      severidad concreta (misma familia de clave, p. ej. `inicio_de_la_respuesta_alta`/`_media`/
+      `_baja`), se prefiere ese: sin esto, una frase con varios plazos por severidad en la misma
+      oración ("4 horas para alta, 24 para media, 72 para baja") compara los tres contra el mismo
+      `Parametro`, el que mejor encaja para la frase entera, no necesariamente el de cada severidad;
+    - si el `Parametro` que mejor encaja por vocabulario de TODA la frase no tiene su concepto en
+      la cláusula local del número (`_clausula_local`) pero otro sí, se prefiere ese otro (caso
+      real del puesto 2 en MDR-SEC-060: "...formación...renovarla cada 12 meses" comparaba el
+      número con el plazo de revisión de accesos, cuyo concepto solo aparecía en otra cláusula de
+      la misma frase). Si el elegido SÍ tiene su concepto cerca, o si ningún otro concepto compite
+      de cerca, se mantiene como antes: no basta con que el concepto esté "ausente" cerca para
+      descartarlo, muchas frases correctas lo retoman por referencia ("su plan...") en la cláusula
+      siguiente sin repetir la palabra.
     """
     if severidad:
         hermanos = [p for p in parametros if severidad in _tokens(p.clave)]
         if hermanos and (mejor := _mejor_parametro(contexto, hermanos)):
             return mejor
-    return _mejor_parametro(contexto, parametros)
+    mejor = _mejor_parametro(contexto, parametros)
+    if mejor is None:
+        return None
+    local = _tokens(_clausula_local(texto, pos))
+    if local & _tokens(mejor.clave):
+        return mejor
+    competidores = [
+        p for p in _parametros_que_califican(contexto, parametros)
+        if p is not mejor and (local & _tokens(p.clave))
+    ]
+    if not competidores:
+        return mejor  # ningún otro concepto compite de cerca: se confía en el de toda la frase
+    if len(competidores) == 1:
+        return competidores[0]
+    return _parametro_mas_cercano(texto, pos, competidores)
 
 
-def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+def valor_prosa_vs_estandar(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
     """Número + unidad de tiempo en prosa (p. ej. "se rotarán cada 12 meses") frente al `Parametro`
 
     de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
@@ -513,22 +649,41 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
     subir el umbral de palabras compartidas para excluir este caso también excluía dos aciertos
     genuinos en otros documentos (más caro que lo que arregla): se deja así, documentado, en vez
     de forzar una regla que ya no generaliza.
+
+    Un tercer ajuste, encontrado revisando los hallazgos en documentos sin clave (prueba de
+    generalización): se excluyen las filas del propio STD-SEC-001 (`Documento.nivel ==
+    "estandar"`, nunca por nombre de documento — así cubre también versiones sustituidas como
+    STD-SEC-001-V2). El estándar describe varios parámetros distintos en el mismo párrafo (p. ej.
+    "corrige en un máximo de 24 horas... antigüedad máxima de 7 días" son DOS conceptos en una
+    frase); comparar su propio texto contra sí mismo cruzaba el valor de un parámetro con el
+    umbral de otro y generaba contradicciones falsas sin sentido (el estándar no "incumple" su
+    propio texto, es la fuente de los valores, no un requisito sujeto a ellos).
+
+    Un cuarto ajuste, de un FP real visto por el puesto 2 en main (MDR-SEC-060: "el personal...
+    recibirá formación... y renovarla al menos cada 12 meses" comparado con el plazo de REVISIÓN
+    DE ACCESOS, un concepto distinto que solo aparecía en otra cláusula de la misma frase, con
+    cláusula incorrecta de propina): cuando la frase califica para más de un `Parametro` a la vez,
+    el número ya no se compara con el que más palabras comparte con la frase entera, sino con el
+    que tiene su concepto más cerca en caracteres (`_parametro_mas_cercano`); si quedan igual de
+    cerca, no se decide (ver `_mejor_parametro_prosa`).
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
         return []
+    documentos_estandar = {d.codigo for d in (documentos or []) if d.nivel == "estandar"}
     out = []
     for r in requisitos:
-        if r.canal != "prosa":
+        if r.canal != "prosa" or r.documento in documentos_estandar:
             continue
-        contexto = f"{_sin_metadato_requisito(r.texto)} {r.seccion or ''}"
+        texto_sin_metadato = _sin_metadato_requisito(r.texto)
+        contexto = f"{texto_sin_metadato} {r.seccion or ''}"
         for m in RE_NUM_UNIDAD.finditer(r.texto):
             valor = float(m.group(1).replace(",", "."))
             unidad = _normalizar_unidad(m.group(2))
             if unidad is None:
                 continue  # unidad no reconocida: no se adivina
             severidad = _severidad_cercana(r.texto, m.end())
-            parametro = _mejor_parametro_prosa(contexto, severidad, parametros_tiempo)
+            parametro = _mejor_parametro_prosa(contexto, texto_sin_metadato, m.start(), severidad, parametros_tiempo)
             if parametro is None:
                 continue
             try:
@@ -843,6 +998,21 @@ def cruce_acceso_formacion(
          if p.unidad == "porcentaje" and "puntuacion" in _tokens(f"{p.clave} {p.texto}")),
         None,
     )
+    # Cualquier fila de formación sirve para saber el documento y la tabla donde "falta" una fila:
+    # son del mismo lote (nunca por nombre de documento, se toma de los datos ya agrupados arriba).
+    doc_formacion, tabla_formacion = next(iter(formacion.values()))[0].documento, next(iter(formacion.values()))[0].tabla
+
+    # Confirmación positiva de que la persona existe (REG-PER: "Empleado" + "Nombre", sin "Cuenta"):
+    # si no figura aquí TAMPOCO, el defecto real es "persona que no existe" (cruce_personal_cuentas),
+    # no "sin formación" — sin esta confirmación no se adivina cuál de los dos es.
+    personal_ids: set[str] = set()
+    for r in filas:
+        empleado_p = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        cuenta_p = _col_por_palabras(r, _CUENTA_PALABRAS)
+        nombre_p = _col_por_palabras(r, _NOMBRE_PALABRAS)
+        if empleado_p and nombre_p and not cuenta_p:
+            personal_ids.add(empleado_p[1].strip())
+
     parametro_formacion = None
     anclados: set[str] = set()
     out: list[Hallazgo] = []
@@ -852,8 +1022,29 @@ def cruce_acceso_formacion(
         if not (cuenta and empleado):
             continue  # no es una fila de cuentas
         emp_id = empleado[1].strip()
-        if emp_id.startswith(("—", "-")) or emp_id not in formacion:
-            continue  # cuenta compartida sin titular, o sin registro de formación: fuera de alcance
+        if emp_id.startswith(("—", "-")):
+            continue  # cuenta compartida sin titular: no hay una persona que buscar en REG-FOR
+        if emp_id not in formacion:
+            clave_cobertura = f"cobertura:{emp_id}"
+            if emp_id not in personal_ids:
+                continue  # no confirmado como persona real: podría ser el defecto "no existe", no este
+            revocacion_cob = _col_por_palabras(r, _REVOCACION_PALABRAS)
+            cuenta_activa_cob = (_fecha(revocacion_cob[1]) if revocacion_cob and revocacion_cob[1] else None) is None
+            if cuenta_activa_cob and clave_cobertura not in anclados:
+                anclados.add(clave_cobertura)
+                out.append(Hallazgo(
+                    id=f"R-cruce_acc_for-{len(out) + 1:03d}", tipo=TipoHallazgo.COBERTURA,
+                    requisito_ids=[r.id], veredicto="No cumple",
+                    justificacion=f"{emp_id} tiene una cuenta activa en {r.documento} ({cuenta[0]}: {cuenta[1]}) "
+                                  f"pero no figura en el registro de formación.",
+                    confianza=CONFIANZA_REGLA, documento=doc_formacion,
+                    ubicacion=f"{tabla_formacion} (falta {emp_id})" if tabla_formacion else f"falta {emp_id}",
+                    clausula="IS.I.OR.240", canal="cruzado", origen="regla", documentos=[r.documento],
+                    citas=[Cita(clausula_id=f"{r.documento} {r.id}", texto_literal=f"{empleado[0]}: {empleado[1]}",
+                                tipo=TipoClausula.DOCUMENTO)],
+                    texto_resaltado=f"{empleado[0]}: {empleado[1]}", traza=["regla cruce_acc_for"],
+                ))
+            continue  # sin registro de formación: ninguno de los otros tres defectos se puede calcular
         r_for, cab_inicial, val_inicial, cab_renov, val_renov, cab_punt, val_punt = formacion[emp_id]
 
         alta = _col_por_palabras(r, _ALTA_CUENTA_PALABRAS)
@@ -1154,6 +1345,419 @@ def limite_vencido_con_estado_activo(
     return out
 
 
+_TIPO_PALABRAS = {"tipo"}
+_MFA_PALABRAS = {"mfa"}
+_PRIVILEGIADA = {"privilegiada", "privilegiado"}
+
+
+def cuenta_privilegiada_insegura(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de cuenta ("Cuenta" + "Empleado") cuyo "Tipo" es privilegiada: dos defectos, sin
+
+    necesitar ningún `Parametro` (son controles categóricos, no un plazo):
+    - "MFA" no es "Sí" (una cuenta privilegiada sin autenticación multifactor);
+    - el "Empleado" no es una persona individual (p. ej. "— (turno de operación)"): una cuenta
+      privilegiada compartida, sin titular, no es aceptable aunque tenga MFA.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        tipo = _col_por_palabras(r, _TIPO_PALABRAS)
+        if not (cuenta and empleado and tipo):
+            continue
+        if _sin_acentos(tipo[1].strip().lower()) not in _PRIVILEGIADA:
+            continue  # no es una cuenta privilegiada: no aplica ninguno de los dos controles
+        mfa = _col_por_palabras(r, _MFA_PALABRAS)
+        if mfa and mfa[1] and _sin_acentos(mfa[1].strip().lower()) not in {"si", "sí"}:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Cuenta privilegiada ({cuenta[1]}) sin autenticación multifactor ({mfa[0]}: {mfa[1]}).",
+                f"{mfa[0]}: {mfa[1]}", "cuenta_privilegiada",
+            ))
+        if empleado[1].strip().startswith(("—", "-")):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Cuenta privilegiada ({cuenta[1]}) compartida ({empleado[0]}: {empleado[1]}), sin titular individual.",
+                f"{empleado[0]}: {empleado[1]}", "cuenta_privilegiada",
+            ))
+    return out
+
+
+_PROPIETARIO_PALABRAS = {"propietario"}
+_FIRMADA_PALABRAS = {"firmada"}
+_REVISADOS_PALABRAS = {"revisado"}
+_REVOCADOS_PALABRAS = {"revocado"}
+
+
+def revision_accesos_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de revisión de accesos (con columnas de "revisados" y "revocados", y "Propietario" /
+
+    "Firmada por"): dos defectos categóricos, sin ningún `Parametro`:
+    - más accesos "revocados" que "revisados" en la misma revisión (registro incoherente);
+    - la firma no es del propio "Propietario" del sistema sino de otra persona.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        revisados = _col_por_palabras(r, _REVISADOS_PALABRAS)
+        revocados = _col_por_palabras(r, _REVOCADOS_PALABRAS)
+        if revisados and revocados and revisados[1].strip().isdigit() and revocados[1].strip().isdigit():
+            n_revisados, n_revocados = int(revisados[1]), int(revocados[1])
+            if n_revocados > n_revisados:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.245"),
+                    f"{revocados[0]} ({n_revocados}) supera a {revisados[0]} ({n_revisados}): registro incoherente.",
+                    f"{revocados[0]}: {revocados[1]}", "revision_accesos",
+                ))
+        propietario = _col_por_palabras(r, _PROPIETARIO_PALABRAS)
+        firmada = _col_por_palabras(r, _FIRMADA_PALABRAS)
+        if propietario and firmada and propietario[1] and firmada[1] and propietario[1].strip().lower() != firmada[1].strip().lower():
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"La revisión la firma {firmada[1].strip()} ({firmada[0]}), no el propietario del sistema "
+                f"({propietario[0]}: {propietario[1].strip()}).",
+                f"{firmada[0]}: {firmada[1]}", "revision_accesos",
+            ))
+    return out
+
+
+_VERIFICADA_PALABRAS = {"verificada"}
+
+
+def vulnerabilidad_cerrada_sin_verificar(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila con columnas "Corrección" y "Verificada": si la corrección ya tiene fecha (no sigue
+
+    "Pendiente" ni abierta) pero "Verificada" no es "Sí", la vulnerabilidad se cerró sin comprobar
+    que la corrección funciona. Categórico, sin ningún `Parametro`.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        correccion = _col_por_palabras(r, _CORRECCION_COL_PALABRAS)
+        verificada = _col_por_palabras(r, _VERIFICADA_PALABRAS)
+        if not (correccion and verificada and verificada[1]):
+            continue
+        if _fecha(correccion[1]) is None:
+            continue  # sigue pendiente o no es una fecha: no hay nada que verificar todavía
+        if _sin_acentos(verificada[1].strip().lower()) in {"si", "sí"}:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"Corregida el {correccion[1].strip()} ({correccion[0]}), pero {verificada[0]}: {verificada[1]}.",
+            f"{verificada[0]}: {verificada[1]}", "vulnerabilidad_sin_verificar",
+        ))
+    return out
+
+
+_RESULTADO_PALABRAS = {"resultado"}
+_RTO_PALABRAS = {"rto"}
+_TIEMPO_REAL_PALABRAS = {"real"}
+_ACCION_CORRECTIVA_PALABRAS = {"correctiva"}
+_FALLIDA = {"fallida", "fallido"}
+_SATISFACTORIA = {"satisfactoria", "satisfactorio"}
+_REPETIDA_PALABRAS = {"repetida"}
+
+
+def prueba_restauracion_incoherente(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de prueba de restauración (Resultado + "Acción correctiva", o Resultado + RTO/tiempo
+
+    real) o de incidencia de copia (Incidencia + "Copia repetida"): tres defectos categóricos o
+    numéricos dentro de la propia fila, sin ningún `Parametro`:
+    - Resultado "Fallida" sin ninguna acción correctiva registrada;
+    - Resultado "Satisfactoria" pero el tiempo real supera al RTO objetivo (contradicción);
+    - una incidencia de copia que no se repitió ("Copia repetida" no es "Sí").
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        resultado = _col_por_palabras(r, _RESULTADO_PALABRAS)
+        if resultado and resultado[1]:
+            valor_resultado = _sin_acentos(resultado[1].strip().lower())
+            correctiva = _col_por_palabras(r, _ACCION_CORRECTIVA_PALABRAS)
+            if valor_resultado in _FALLIDA and correctiva and _codigo_citado(correctiva[1]) is None:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r, "IS.I.OR.220"),
+                    f"Resultado {resultado[1].strip()} sin ninguna acción correctiva registrada "
+                    f"({correctiva[0]}: {correctiva[1]}).",
+                    f"{resultado[0]}: {resultado[1]}", "prueba_restauracion",
+                ))
+            rto = _col_por_palabras(r, _RTO_PALABRAS)
+            real = _col_por_palabras(r, _TIEMPO_REAL_PALABRAS)
+            if valor_resultado in _SATISFACTORIA and rto and real:
+                try:
+                    v_rto, v_real = float(rto[1].replace(",", ".")), float(real[1].replace(",", "."))
+                except ValueError:
+                    pass
+                else:
+                    if v_real > v_rto:
+                        out.append(_hallazgo(
+                            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.220"),
+                            f"Resultado {resultado[1].strip()} con {real[0]} ({v_real}) superior al "
+                            f"{rto[0]} ({v_rto}).",
+                            f"{resultado[0]}: {resultado[1]}", "prueba_restauracion",
+                        ))
+        repetida = _col_por_palabras(r, _REPETIDA_PALABRAS)
+        if repetida and repetida[1] and _sin_acentos(repetida[1].strip().lower()) not in {"si", "sí"}:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r, "IS.I.OR.220"),
+                f"La copia fallida no se repitió ({repetida[0]}: {repetida[1]}).",
+                f"{repetida[0]}: {repetida[1]}", "prueba_restauracion",
+            ))
+    return out
+
+
+_FECHA_INCIDENCIA_PALABRAS = {"fecha"}
+_CORREGIDA_INCIDENCIA_PALABRAS = {"corregida"}
+
+
+def incidencia_copia_fuera_de_plazo(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
+    """Fila con columnas "Fecha" y "Corregida" (incidencia de copia, REG-BKP): el plazo entre las
+
+    dos frente al `Parametro` de reacción a un fallo puntual (el único con "fallida" en la clave,
+    p. ej. "toda prueba o copia fallida tiene..., 24 horas") — el mismo que `_mejor_parametro_prosa`
+    excluye a propósito en `valor_prosa_vs_estandar` por ser de otro concepto allí; aquí es
+    exactamente el concepto correcto, así que se busca de forma directa, no con `_mejor_parametro`.
+    """
+    parametro = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "fallida" in _tokens(p.clave)), None,
+    )
+    if parametro is None:
+        return []
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        fecha_col = _col_por_palabras(r, _FECHA_INCIDENCIA_PALABRAS)
+        corregida = _col_por_palabras(r, _CORREGIDA_INCIDENCIA_PALABRAS)
+        if not (fecha_col and corregida and corregida[1]):
+            continue
+        inicio, fin = _fecha_hora(fecha_col[1]), _fecha_hora(corregida[1])
+        if inicio is None or fin is None:
+            continue
+        horas = (fin - inicio).total_seconds() / 3600
+        if horas < 0:
+            continue
+        try:
+            cumple = comparar_parametro(horas, "horas", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r, "IS.I.OR.220"),
+            f"{corregida[0]} el {corregida[1]}, {horas:.0f} horas después de {fecha_col[0]} ({fecha_col[1]}); "
+            f"supera el máximo de {parametro.valor} {parametro.unidad} de {parametro.fuente}.",
+            f"{corregida[0]}: {corregida[1]}", "prueba_restauracion",
+        ))
+    return out
+
+
+_DETECCION_INC_PALABRAS = {"deteccion"}
+_NOTIFICABLE_PALABRAS = {"notificable"}
+_REF_NOTIFICACION_PALABRAS = {"ref"}
+_INCIDENTE_COL_PALABRAS = {"incidente"}
+_ENVIO_NOTIFICACION_PALABRAS = {"envio"}
+
+
+def notificacion_incidente_fuera_de_plazo(
+    requisitos: list[Requisito], parametros: list[Parametro] | None = None,
+) -> list[Hallazgo]:
+    """LOG-INC ↔ REG-NOT, uniendo por el identificador que la propia fila de incidente cita en su
+
+    columna "Ref. notificación" — buscado por la columna "ID" de cualquier fila del lote que
+    tenga también "Incidente" y "Envío de la notificación" (nunca por nombre de documento). Para
+    un incidente "Notificable: Sí", tres defectos:
+    - no se cita ninguna notificación (Cobertura faltante);
+    - se cita una que no existe en el registro de notificaciones (Trazabilidad incorrecta);
+    - existe, pero se envió más tarde del plazo de STD-SEC-001 desde la detección (No cumple;
+      hace falta el `Parametro` de notificación; sin él no se calcula este último caso).
+
+    **El tercer defecto (plazo) está desactivado en `aplicar()`** (se llama sin `parametros`, a
+    propósito): no hay en la extracción de STD-SEC-001 ningún `Parametro` de "notificación a la
+    autoridad competente" (IS.I.OR.230); el único candidato con "notificación" en la clave es
+    `notificacion_de_incidentes_por_el_proveedor` (24h, IS.I.OR.235) — un concepto distinto
+    (proveedor→NIMBUS, no NIMBUS→autoridad) — y el extracto de Part-IS disponible en este entorno
+    (`fixtures/normativa_extracto.xml`) no cubre el texto real de IS.I.OR.230 con el que
+    confirmar el plazo correcto. Usando el parámetro aproximado, el corpus real daba 32 de 37
+    incidentes notificables fuera de plazo — una proporción demasiado alta para no poder
+    verificarla contra algo real. Los otros dos defectos (categóricos, sin `Parametro`) siguen
+    activos: no dependen de ningún umbral, solo de que exista o no la notificación citada.
+    """
+    tabla = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    por_notificacion: dict[str, Requisito] = {}
+    for r in tabla:
+        incidente = _col_por_palabras(r, _INCIDENTE_COL_PALABRAS)
+        envio = _col_por_palabras(r, _ENVIO_NOTIFICACION_PALABRAS)
+        id_notificacion = _valor_columna_id(r)
+        if incidente and envio and id_notificacion:
+            por_notificacion[id_notificacion] = r
+
+    parametro = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "notificacion" in _tokens(p.clave)), None,
+    )
+
+    out: list[Hallazgo] = []
+    for r in tabla:
+        notificable = _col_por_palabras(r, _NOTIFICABLE_PALABRAS)
+        if not notificable or _sin_acentos(notificable[1].strip().lower()) not in {"si", "sí"}:
+            continue  # no es notificable, o la celda no es interpretable: no se adivina
+        ref = _col_por_palabras(r, _REF_NOTIFICACION_PALABRAS)
+        codigo_ref = _codigo_citado(ref[1]) if ref else None
+        if codigo_ref is None:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.COBERTURA, _punto(r, "IS.I.OR.230"),
+                "Incidente notificable sin ninguna notificación a la autoridad competente registrada.",
+                f"{notificable[0]}: {notificable[1]}", "notificacion_incidente",
+            ))
+            continue
+        r_not = por_notificacion.get(codigo_ref)
+        if r_not is None:
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.230"),
+                f"Se cita la notificación {codigo_ref}, que no existe en el registro de notificaciones.",
+                f"{ref[0]}: {codigo_ref}", "notificacion_incidente",
+            ))
+            continue
+        deteccion = _col_por_palabras(r, _DETECCION_INC_PALABRAS)
+        if not (deteccion and parametro):
+            continue
+        envio = _col_por_palabras(r_not, _ENVIO_NOTIFICACION_PALABRAS)
+        f_deteccion = _fecha_hora(deteccion[1])
+        f_envio = _fecha_hora(envio[1]) if envio and envio[1] else None
+        if f_deteccion is None or f_envio is None:
+            continue
+        horas = (f_envio - f_deteccion).total_seconds() / 3600
+        if horas < 0:
+            continue
+        try:
+            cumple = comparar_parametro(horas, "horas", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo_cruzado(
+            len(out) + 1, r, [r_not], TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r, "IS.I.OR.230"),
+            f"Detección el {deteccion[1]}; {r_not.documento} registra el envío de la notificación "
+            f"{horas:.0f} horas después, supera el máximo de {parametro.valor} {parametro.unidad} de "
+            f"{parametro.fuente}.",
+            f"{deteccion[0]}: {deteccion[1]}", "notificacion_incidente",
+        ))
+    return out
+
+
+_CADUCIDAD_PALABRAS = {"caducidad"}
+_VIGENTE_COL_PALABRAS = {"vigente"}
+_ULTIMA_PALABRAS = {"ultima"}
+_FORMACION_PROV_PALABRAS = {"formacion"}
+
+
+def proveedor_declaracion_incoherente(
+    requisitos: list[Requisito],
+    documentos: list[Documento] | None = None,
+    parametros: list[Parametro] | None = None,
+) -> list[Hallazgo]:
+    """Declaración de seguridad de un proveedor (SUP-SEC-*): dos defectos dentro de la propia
+
+    fila, comparados contra la fecha de la propia declaración (`Documento.fecha`, nunca contra
+    una fecha de corte de otro documento — no hay "hoy" fuera de eso):
+    - una fila con "Caducidad" y "Vigente"/"Estado" donde la caducidad ya pasó pero la fila la
+      sigue declarando vigente (Inconsistencia; no hace falta ningún `Parametro`);
+    - una fila de persona con acceso ("Última formación") caducada más de lo que permite
+      STD-SEC-001 en la fecha de la propia declaración (No cumple; hace falta el `Parametro`).
+
+    **Desactivada en `aplicar()`, sin validar contra el corpus real**: las declaraciones de
+    proveedor (SUP-SEC-*) están escaneadas; `main` ya tiene el código de OCR, pero este entorno
+    sigue sin las credenciales de Azure (`AZURE_DOCINTEL_ENDPOINT`/`AZURE_OPENAI_API_KEY` en
+    `.env`), así que no hay ninguna extracción real con la que comprobar los nombres de columna
+    (son los que describe `datos/kit/clave_desarrollo.csv` en prosa, no confirmados). Se deja el
+    código y los tests completos; en cuanto se pueda extraer un SUP-SEC-* real, comprobar los
+    nombres de columna reales y, si hacen falta ajustes, reactivarla en `aplicar()`.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    parametro_formacion = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "formacion" in _tokens(p.clave)), None,
+    )
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        doc = docs.get(r.documento)
+        fecha_declaracion = _fecha(doc.fecha) if doc else None
+        if fecha_declaracion is None:
+            continue  # sin la fecha de la propia declaración no hay con qué comparar
+
+        caducidad = _col_por_palabras(r, _CADUCIDAD_PALABRAS)
+        vigente_col = _col_por_palabras(r, _VIGENTE_COL_PALABRAS)
+        if caducidad and vigente_col and caducidad[1] and vigente_col[1]:
+            fecha_caducidad = _fecha(caducidad[1])
+            valor_vigente = _sin_acentos(vigente_col[1].strip().lower())
+            declara_vigente = valor_vigente.startswith("vigente") or valor_vigente == "si"
+            if fecha_caducidad and declara_vigente and fecha_caducidad < fecha_declaracion:
+                out.append(_hallazgo(
+                    len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r, "IS.I.OR.235"),
+                    f"{caducidad[0]} el {caducidad[1].strip()}, antes de la fecha de la declaración "
+                    f"({doc.fecha}), aunque el apartado la declara vigente ({vigente_col[0]}: {vigente_col[1]}).",
+                    f"{caducidad[0]}: {caducidad[1]}", "proveedor_declaracion",
+                ))
+
+        ultima = _col_por_palabras(r, _ULTIMA_PALABRAS)
+        formacion = _col_por_palabras(r, _FORMACION_PROV_PALABRAS)
+        if ultima and formacion and ultima[0] == formacion[0] and ultima[1] and parametro_formacion:
+            fecha_formacion = _fecha(ultima[1])
+            if fecha_formacion:
+                dias = (fecha_declaracion - fecha_formacion).days
+                if dias >= 0:
+                    try:
+                        cumple = comparar_parametro(dias, "dias", parametro_formacion)
+                    except ValueError:
+                        cumple = True
+                    if not cumple:
+                        out.append(_hallazgo(
+                            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA,
+                            parametro_formacion.clausula or _punto(r, "IS.I.OR.240"),
+                            f"{ultima[0]} el {ultima[1].strip()} tiene más de {parametro_formacion.valor} "
+                            f"{parametro_formacion.unidad} en la fecha de la declaración ({doc.fecha}).",
+                            f"{ultima[0]}: {ultima[1]}", "proveedor_declaracion",
+                        ))
+    return out
+
+
+_TRATAMIENTO_PALABRAS = {"tratamiento"}
+_NIVEL_RIESGO_PALABRAS = {"nivel"}
+_SIN_TRATAMIENTO = ("ninguno", "asumido")
+
+
+def riesgo_alto_sin_tratamiento(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de evaluación de riesgos (con columnas "Nivel" y "Tratamiento") de nivel "Alto" cuyo
+
+    tratamiento es "Ninguno"/"asumido" (sin plan): un riesgo de nivel alto no se puede asumir sin
+    más, tiene que tratarse. Categórico, sin ningún `Parametro`.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        nivel = _col_por_palabras(r, _NIVEL_RIESGO_PALABRAS)
+        tratamiento = _col_por_palabras(r, _TRATAMIENTO_PALABRAS)
+        if not (nivel and tratamiento and nivel[1] and tratamiento[1]):
+            continue
+        if nivel[1].strip().lower() != "alto":
+            continue
+        valor_tratamiento = _sin_acentos(tratamiento[1].lower())
+        if any(p in valor_tratamiento for p in _SIN_TRATAMIENTO):
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+                f"Riesgo de nivel {nivel[1].strip()} sin tratamiento ({tratamiento[0]}: {tratamiento[1].strip()}).",
+                f"{tratamiento[0]}: {tratamiento[1]}", "riesgo_alto_sin_tratamiento",
+            ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1220,14 +1824,34 @@ def _fila_resumen(r: Requisito) -> tuple[str, str, int] | None:
     return cab_cat, etiqueta, int(col_numero[1])
 
 
-def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
+_CLAUSULA_POR_CONCEPTO_RECUENTO = {"resultado": "IS.I.OR.245", "nivel": "IS.I.OR.205"}
+
+
+def recuento_resumen_vs_detalle(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
     """Una tabla resumen ("Nivel" / "Número de riesgos": Alto 6, Medio 11, Bajo 17…) frente al
 
     recuento real de una tabla de detalle del MISMO documento que comparte columna por vocabulario
-    (p. ej. también tiene "Nivel"): si lo que declara el resumen por categoría no coincide con lo
-    que de verdad hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta
-    como categoría a buscar (es un agregado, no una etiqueta de fila de detalle).
+    (p. ej. también tiene "Nivel"): si lo que declara el resumen no coincide con lo que de verdad
+    hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta como categoría
+    a buscar (es un agregado, no una etiqueta de fila de detalle).
+
+    **Un solo `Hallazgo` por tabla resumen**, no uno por categoría que no cuadra: la clave de
+    desarrollo trata todo el resumen de una tabla como un único defecto (p. ej. "Tabla 2 (§3) ↔
+    tabla de resultados" cubre a la vez "Conforme", "No conforme" y "Total verificados"); emitir
+    un hallazgo por categoría generaba 2-3 filas que compiten por el mismo defecto de la clave —
+    el puntuador solo empareja una, y las demás contaban como falsos positivos del mismo defecto
+    real (visto en el corpus real: 3 aciertos, 4 FP, con las categorías de más contando como FP).
+
+    **No se aplica a documentos escaneados** (`Documento.escaneado`, nunca por nombre): el ruido
+    propio del OCR en la cabecera o en una celda (p. ej. "Tipo®" en vez de "Tipo") hace poco fiable
+    la aritmética exacta que compara — falso positivo real visto por el puesto 4 en AUD-2026-01
+    Tabla 4 (§5). No hay ningún `Parametro` que ajustar aquí: es una cuestión de fiabilidad del
+    propio recuento, no de vocabulario.
     """
+    escaneados = {d.codigo for d in (documentos or []) if d.escaneado}
+    requisitos = [r for r in requisitos if r.documento not in escaneados]
     por_doc_tabla: dict[tuple[str | None, str | None], list[tuple[Requisito, str, str, int]]] = {}
     for r in requisitos:
         fila = _fila_resumen(r)
@@ -1250,27 +1874,76 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
         candidatas = [d for d in detalle_por_doc.get(documento, []) if d.tabla != tabla_resumen]
         if not candidatas:
             continue
-        cabeceras_detalle = {k for d in candidatas for k in d.columnas}
+        # dict.fromkeys (no un set): el orden de aparición debe ser estable entre ejecuciones
+        # -- un `set` de cabeceras itera en un orden que depende de PYTHONHASHSEED, y con varias
+        # columnas candidatas que comparten vocabulario con `cab_cat` eso hacía que `cab_detalle`
+        # (y por tanto el recuento real y si hay discrepancia) cambiara de una ejecución a otra.
+        cabeceras_detalle = list(dict.fromkeys(k for d in candidatas for k in d.columnas))
         cab_detalle = next((c for c in cabeceras_detalle if _tokens(c) & _tokens(cab_cat)), None)
         if cab_detalle is None:
             continue  # ninguna columna de las tablas de detalle coincide por vocabulario: no se adivina
         reales = Counter(_singular(d.columnas[cab_detalle]) for d in candidatas if d.columnas.get(cab_detalle))
+        discrepancias = []
         for r, _, etiqueta, declarado in categorias:
             real = reales.get(_singular(etiqueta), 0)
-            if real == declarado:
-                continue
-            out.append(_hallazgo(
-                len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
-                f"El resumen declara {declarado} «{etiqueta}» en «{cab_cat}», pero la columna «{cab_detalle}» "
-                f"de la tabla de detalle contiene {real}.",
-                f"{cab_cat}: {etiqueta}", "recuento",
-            ))
+            if real != declarado:
+                discrepancias.append((r, etiqueta, declarado, real))
+        if not discrepancias:
+            continue
+        r_ancla = discrepancias[0][0]
+        ubicacion = f"{tabla_resumen} (§{r_ancla.seccion})" if tabla_resumen and r_ancla.seccion else r_ancla.ubicacion
+        r_sintetico = r_ancla.model_copy(update={"ubicacion": ubicacion})
+        detalle_texto = "; ".join(f"{declarado} «{etiqueta}» (detalle: {real})" for _, etiqueta, declarado, real in discrepancias)
+        # Igual que arriba: no se saca un token "cualquiera" de `_tokens(cab_cat)` (un set, orden
+        # dependiente de PYTHONHASHSEED) -- se recorre el diccionario de conceptos, que sí tiene
+        # orden estable, y se usa el primero cuyo concepto aparezca en la cabecera.
+        clausula = next(
+            (c for concepto, c in _CLAUSULA_POR_CONCEPTO_RECUENTO.items() if concepto in _tokens(cab_cat)),
+            _punto(r_ancla),
+        )
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.INCONSISTENCIA, clausula,
+            f"El resumen de «{cab_cat}» no coincide con la columna «{cab_detalle}» de la tabla de "
+            f"detalle: {detalle_texto}.",
+            f"{cab_cat}: {discrepancias[0][1]}", "recuento",
+        ))
     return out
 
 
-REGLAS = [
-    recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente,
-    fecha_imposible, recuento_resumen_vs_detalle,
+# Una línea por regla, todas con la misma forma `(requisitos, parametros, documentos) ->
+# list[Hallazgo]` aunque la función de abajo no necesite todos los argumentos: así apagar una
+# regla (p. ej. en la integración, si `valor_prosa_vs_estandar` o `recomendacion` bajan el F1 del
+# corpus oculto) es comentar o borrar UNA línea de esta lista, siempre en el mismo sitio, sin
+# tener que distinguir entre reglas con distinta firma o gateadas por un `if parametros:` suelto.
+REGLAS_ACTIVAS = [
+    ("recomendacion", lambda req, par, doc: recomendacion(req)),
+    ("referencia_rota", lambda req, par, doc: referencia_rota(req)),
+    ("id_duplicado", lambda req, par, doc: id_duplicado(req)),
+    ("riesgo_mal_calculado", lambda req, par, doc: riesgo_mal_calculado(req)),
+    ("residual_mayor_que_inherente", lambda req, par, doc: residual_mayor_que_inherente(req)),
+    ("fecha_imposible", lambda req, par, doc: fecha_imposible(req)),
+    ("recuento_resumen_vs_detalle", lambda req, par, doc: recuento_resumen_vs_detalle(req, doc)),
+    ("cruce_personal_cuentas", lambda req, par, doc: cruce_personal_cuentas(req, par)),
+    ("cruce_vulnerabilidad_excepcion_cambio", lambda req, par, doc: cruce_vulnerabilidad_excepcion_cambio(req, doc)),
+    ("cruce_acceso_formacion", lambda req, par, doc: cruce_acceso_formacion(req, par, doc)),
+    ("cruce_version_lista_doc", lambda req, par, doc: cruce_version_lista_doc(req, doc)),
+    ("plazo_evento_recurrente_por_sistema", lambda req, par, doc: plazo_evento_recurrente_por_sistema(req, par, doc)),
+    ("limite_vencido_con_estado_activo", lambda req, par, doc: limite_vencido_con_estado_activo(req, doc)),
+    ("cuenta_privilegiada_insegura", lambda req, par, doc: cuenta_privilegiada_insegura(req)),
+    ("revision_accesos_incoherente", lambda req, par, doc: revision_accesos_incoherente(req)),
+    ("vulnerabilidad_cerrada_sin_verificar", lambda req, par, doc: vulnerabilidad_cerrada_sin_verificar(req)),
+    ("prueba_restauracion_incoherente", lambda req, par, doc: prueba_restauracion_incoherente(req)),
+    ("incidencia_copia_fuera_de_plazo", lambda req, par, doc: incidencia_copia_fuera_de_plazo(req, par)),
+    # Sin pasarle `parametros`: solo corren los dos defectos categóricos (sin notificación /
+    # notificación inexistente). El sub-chequeo de plazo queda desactivado, ver el docstring de
+    # la función: no hay un parámetro exacto de IS.I.OR.230 con el que medirlo.
+    ("notificacion_incidente_fuera_de_plazo", lambda req, par, doc: notificacion_incidente_fuera_de_plazo(req)),
+    ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
+    ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
+    ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
+    # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
+    # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
+    # ("proveedor_declaracion_incoherente", lambda req, par, doc: proveedor_declaracion_incoherente(req, doc, par)),
 ]
 
 
@@ -1279,17 +1952,7 @@ def aplicar(
     parametros: list[Parametro] | None = None,
     documentos: list[Documento] | None = None,
 ) -> list[Hallazgo]:
-    out = [h for regla in REGLAS for h in regla(requisitos)]
-    out += cruce_personal_cuentas(requisitos, parametros)
-    out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
-    out += cruce_acceso_formacion(requisitos, parametros, documentos)
-    out += cruce_version_lista_doc(requisitos, documentos)
-    out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
-    out += limite_vencido_con_estado_activo(requisitos, documentos)
-    if parametros:
-        out += valor_prosa_vs_estandar(requisitos, parametros)
-        out += plazo_registro(requisitos, parametros, documentos)
-    return out
+    return [h for _, regla in REGLAS_ACTIVAS for h in regla(requisitos, parametros, documentos)]
 
 
 def nodo(estado: dict) -> dict:
