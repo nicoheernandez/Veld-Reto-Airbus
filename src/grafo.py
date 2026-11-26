@@ -1,6 +1,7 @@
 """Grafo de agentes en LangGraph · puesto 5.
 
-Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código) → Trazabilidad → Crítico ⇄ Auditor
+Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código, y detrás proveedores y cruces) →
+Trazabilidad → Crítico ⇄ Auditor
 (reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
@@ -18,6 +19,8 @@ que había (ver `_cerrar`).
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import logging
 import operator
 import os
@@ -52,6 +55,9 @@ SIN_FIGURAS = "figuras desactivadas por opción"
 NO_LEGIBLE = "NO LEGIBLE"  # en un aviso del extractor: falta el estándar corporativo o la lista maestra
 RESERVA_CIERRE = 120.0  # segundos para cerrar sin LLM tras --tiempo-max; en los 75 PDF tarda unos 4
 HILO = "auditoria-"  # nombre de los hilos de una ejecución con límite de tiempo
+# Módulos de reglas extra (puesto 1) en src/agentes/, en este orden, dentro de la etapa de reglas y detrás de ellas:
+# declaraciones de proveedores (!19) y cruces tabla ↔ requisito y verificación ↔ especificación (!20).
+REGLAS_EXTRA = ("proveedores", "cruces")
 log = logging.getLogger("auditoria")
 
 
@@ -276,10 +282,58 @@ def paso_figuras(estado: Estado) -> dict:
             "errores": list(res.get("errores", [])), "avisos": avisos}
 
 
+def modulo_extra(nombre: str):
+    """El módulo `src.agentes.<nombre>` de reglas extra, o None si esta rama aún no lo tiene.
+
+    Se importa al usarlo, no al cargar el grafo: si el módulo está roto, falla esta parte de la etapa y no el grafo.
+    """
+    ruta = f"src.agentes.{nombre}"
+    if importlib.util.find_spec(ruta) is None:
+        return None
+    return importlib.import_module(ruta)
+
+
+def con_extra(nombre: str, estado: dict, hallazgos: list[Hallazgo]) -> tuple[list[Hallazgo], list[str]]:
+    """`hallazgos` más los del módulo de reglas extra `nombre` (su `nodo`, o si no `aplicar`) y los errores.
+
+    No se añade un No cumple donde ya hay otro en el mismo documento y ubicación (sería un duplicado en el CSV). Red de
+    seguridad: si falla, se apunta el error («<nombre>: …») y quedan los hallazgos que había tal cual.
+    """
+    try:
+        modulo = modulo_extra(nombre)
+        nodo, aplicar = getattr(modulo, "nodo", None), getattr(modulo, "aplicar", None)
+        if callable(nodo):
+            devueltos = (nodo({**estado, "hallazgos": list(hallazgos)}) or {}).get("hallazgos", hallazgos)
+            candidatos = [h for h in devueltos if h not in hallazgos]  # su `nodo` devuelve también los que había
+        elif callable(aplicar):
+            candidatos = list(aplicar(estado.get("requisitos", []), estado.get("parametros"),
+                                      estado.get("documentos_info")))
+        else:
+            return hallazgos, []
+        ya = {(h.documento, h.ubicacion) for h in hallazgos if h.veredicto == Veredicto.NO_CUMPLE}
+        nuevos = []
+        for h in (Hallazgo.model_validate(h) for h in candidatos):
+            if h.veredicto == Veredicto.NO_CUMPLE:
+                if (h.documento, h.ubicacion) in ya:
+                    continue
+                ya.add((h.documento, h.ubicacion))
+            nuevos.append(h)
+    except Exception as e:  # noqa: BLE001 - las reglas ya están hechas: se quedan
+        log.warning("%s: %s: %s · siguen los hallazgos que había", nombre, type(e).__name__, e)
+        log.debug("%s: detalle del fallo", nombre, exc_info=True)
+        return hallazgos, [f"{nombre}: {type(e).__name__}: {e}"]
+    return [*hallazgos, *nuevos], []
+
+
 def paso_reglas(estado: Estado) -> dict:
+    """Reglas en código y, detrás, las de `REGLAS_EXTRA` en orden (ver `con_extra`): cada una ve lo de las anteriores."""
     entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", [])}
-    res = reglas.nodo(entrada)
-    return {**res, "hallazgos": ids_unicos(res.get("hallazgos", entrada["hallazgos"])), "reglas_hechas": True}
+    res = dict(reglas.nodo(entrada))
+    hallazgos, errores = res.get("hallazgos", entrada["hallazgos"]), list(res.get("errores", []))
+    for nombre in REGLAS_EXTRA:
+        hallazgos, fallos = con_extra(nombre, {**entrada, **res}, hallazgos)
+        errores += fallos
+    return {**res, "hallazgos": ids_unicos(hallazgos), "reglas_hechas": True, "errores": errores}
 
 
 def paso_critico(estado: Estado) -> dict:
