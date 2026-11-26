@@ -13,9 +13,11 @@ No toca el informe, la revisión ni el CSV: es solo una ayuda para leer y redact
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+from collections import OrderedDict
 from threading import Lock
 from typing import Literal
 
@@ -36,6 +38,7 @@ REINTENTOS = 1  # ante 429, 5xx o red; con tiempo agotado, también 1
 RUTA_COSTES = DATOS / "costes" / "ayuda.jsonl"  # una línea por llamada real (no se sube: datos/)
 MAX_TEXTO = 2500  # caracteres del requisito que se pasan como mucho
 MAX_CITAS = 6  # citas del modelo que se comprueban como mucho
+MAX_MEMORIA = 500  # respuestas que se recuerdan como mucho (se olvida la más antigua)
 MAX_CLAUSULA = 4000  # caracteres de cada punto de la Part-IS que se pasan como mucho
 RUTA_NORMATIVA = auditor.RUTA_NORMATIVA  # Part-IS (la genera src.normativa.cargar, puesto 1)
 log = logging.getLogger("ayuda")
@@ -126,6 +129,11 @@ def prueba(h: Hallazgo, informe: InformeAuditoria, indice: dict[str, Clausula] |
     }
 
 
+def huella(p: dict) -> str:
+    """SHA-256 de la prueba: cambia si cambia cualquier cosa que ve el modelo (aviso, requisito, citas, normativa)."""
+    return hashlib.sha256(json.dumps(p, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def fuentes(p: dict, extra: list[str] = ()) -> list[str]:
     return [f"{p['documento']}, {p['ubicacion']}",
             *dict.fromkeys([*(c["fuente"] for c in p["citas_comprobadas"]), *extra])]
@@ -183,14 +191,24 @@ def componer(modo: Modo, r: BaseModel, p: dict, indice: dict[str, Clausula] | No
 
 
 class Asistente:
-    """Responde y recuerda la respuesta por aviso y modo (misma pregunta, misma respuesta, sin volver a pagar)."""
+    """Responde y recuerda la respuesta por modo, aviso y huella de su prueba: la misma pregunta sobre la misma
+    evidencia da la misma respuesta sin volver a pagar. Si el aviso cambia con el mismo id (otra ejecución del grafo),
+    cambia la huella y se pregunta de nuevo. Dos peticiones iguales a la vez hacen una sola llamada."""
 
     def __init__(self, llamar=llamar_llm, clausulas: list[Clausula] | None = None):
         self.llamar = llamar
         # Normativa del prompt y contra la que se comprueban las citas del modelo; None = la de normativa.json
         self.indice = {c.id: c for c in (cargar_normativa() if clausulas is None else clausulas)}
-        self._memoria: dict[tuple, dict] = {}
+        self._memoria: OrderedDict[tuple, dict] = OrderedDict()
+        self._en_curso: dict[tuple, Lock] = {}
         self._cerrojo = Lock()
+
+    def _recordada(self, k: tuple) -> dict | None:
+        with self._cerrojo:
+            if k in self._memoria:
+                self._memoria.move_to_end(k)
+                return self._memoria[k]
+        return None
 
     def responder(self, informe: InformeAuditoria, cuerpo: dict) -> dict:
         modo = cuerpo.get("modo")
@@ -199,18 +217,28 @@ class Asistente:
         h = next((x for x in informe.hallazgos if x.id == cuerpo.get("id")), None)
         if h is None or (cuerpo.get("documento") and h.documento and h.documento != cuerpo["documento"]):
             raise LookupError("Ese aviso ya no está en informe.json: recarga la página")
-        k = (informe.sha256_documento, h.id, h.documento, modo)
-        with self._cerrojo:
-            if k in self._memoria:
-                return self._memoria[k]
         p = prueba(h, informe, self.indice)
-        try:
-            respuesta = componer(modo, self.llamar(modo, p), p, self.indice)
-        except AyudaNoDisponible:
-            raise
-        except Exception as e:  # noqa: BLE001 - un fallo aquí es un 503, nunca un 400 (modo) ni un 409 (KeyError es LookupError)
-            raise AyudaNoDisponible(f"El asistente no ha podido responder ahora ({type(e).__name__}). "
-                                    "La revisión sigue funcionando.") from e
+        k = (modo, h.id, h.documento, huella(p))
+        if (r := self._recordada(k)) is not None:
+            return r
         with self._cerrojo:
-            self._memoria[k] = respuesta
-        return respuesta
+            candado = self._en_curso.setdefault(k, Lock())
+        try:
+            with candado:  # la segunda petición igual espera a la primera y se lleva su respuesta
+                if (r := self._recordada(k)) is not None:
+                    return r
+                try:
+                    respuesta = componer(modo, self.llamar(modo, p), p, self.indice)
+                except AyudaNoDisponible:
+                    raise
+                except Exception as e:  # noqa: BLE001 - un fallo aquí es un 503, nunca un 400 (modo) ni un 409 (KeyError es LookupError)
+                    raise AyudaNoDisponible(f"El asistente no ha podido responder ahora ({type(e).__name__}). "
+                                            "La revisión sigue funcionando.") from e
+                with self._cerrojo:
+                    self._memoria[k] = respuesta
+                    while len(self._memoria) > MAX_MEMORIA:
+                        self._memoria.popitem(last=False)
+                return respuesta
+        finally:
+            with self._cerrojo:
+                self._en_curso.pop(k, None)

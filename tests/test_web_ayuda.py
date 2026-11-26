@@ -130,6 +130,33 @@ def test_el_asistente_recuerda_la_respuesta_y_valida_el_aviso():
         a.responder(INFORME, {"id": "H-001", "modo": "traducir"})
 
 
+def test_si_el_aviso_cambia_con_el_mismo_id_se_vuelve_a_preguntar(monkeypatch):
+    import time
+
+    from web import ayuda
+
+    llamadas = []
+
+    def doble(modo, p):
+        time.sleep(0.05)  # lo bastante para que las dos peticiones a la vez se solapen
+        llamadas.append(p["justificacion"])
+        return RespuestaExplicar(texto=p["justificacion"])
+
+    a = Asistente(llamar=doble)
+    hilos = [threading.Thread(target=a.responder, args=(INFORME, {"id": "H-001", "modo": "explicar"})) for _ in range(2)]
+    [t.start() for t in hilos]
+    [t.join() for t in hilos]
+    assert len(llamadas) == 1  # dos clics a la vez: una sola llamada
+    # otra ejecución del grafo: mismo id y mismo sha256 de los PDF, pero otro hallazgo detrás
+    nuevo = INFORME.model_copy(update={"hallazgos": [H1.model_copy(update={"justificacion": "Ahora dice otra cosa."}), H2]})
+    assert a.responder(nuevo, {"id": "H-001", "modo": "explicar"})["texto"] == "Ahora dice otra cosa."
+    assert a.responder(INFORME, {"id": "H-001", "modo": "explicar"})["texto"] == H1.justificacion  # la vieja, recordada
+    assert len(llamadas) == 2
+    monkeypatch.setattr(ayuda, "MAX_MEMORIA", 1)  # memoria con límite: se olvida la más antigua
+    a.responder(INFORME, {"id": "H-002", "modo": "explicar"})
+    assert len(a._memoria) == 1 and len(llamadas) == 3
+
+
 # ---------------------------------------------------------------- Servidor
 
 
