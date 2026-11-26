@@ -126,6 +126,7 @@ Solo extractor y reglas, **sin auditor, sin OCR y sin visión**:
 - **Sin auditor no hay cobertura, contradicciones ni requisitos vagos**, y sin visión no hay defectos de figuras.
 - **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Fuera hay picos sospechosos, como 20 filas en `REG-EXC-2026`, y los 9 falsos positivos medidos vienen de la regla de valores en prosa.
 - El corpus se procesa en serie. El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco sí se conserva para la siguiente ejecución).
+- **La visión de figuras no es determinista** (el modelo no admite temperatura 0 y en el corpus oculto no hay caché). En 4 pasadas sin caché, la Figura 3 (§2.5) de SRS-SEC-MDR, defecto real de la clave, sale 1 de 4 veces (6–7 de las 7 figuras con defecto por pasada, 0 falsos positivos). Un prompt más estricto, que obliga a listar cada afirmación de la prosa antes de comparar, la deja estable en 7/7, pero mete unos 6 falsos positivos fuera de la clave (detalles de quién aprueba una actividad); unir dos pasadas tampoco compensa. Nos quedamos con el prompt actual (detalle en `evaluacion/NOTAS.md`).
 
 ## Cómo trabajamos
 

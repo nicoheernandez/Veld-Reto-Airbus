@@ -83,6 +83,15 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
   No detecta 3 del núcleo (GCS Fig. 1 y 2, ISMS-POL Fig. 2): la prosa de su apartado no enumera lo que falta (p. ej. el PDCA sin «Actuar» solo se ve sabiendo la norma). Límite aceptado: pedirlo sin texto que lo respalde dispara los FP.
 - 26/11 · Ojo: `python -m pytest` ejecuta el grafo en demo y **sobrescribe `salidas/`** (respuestas.csv, hallazgos.json). Tras pasar los tests, volver a ejecutar el grafo antes de medir con `--solo-evaluar` o con hallazgos.json.
 
+- 26/11 10:00 · **Estabilidad de la visión de figuras** (4 pasadas sin caché de las 59 figuras por versión del prompt; TP sin núcleo /7 · FP en documentos con clave · hallazgos de figura sin clave):
+  | Prompt | Por pasada | FP clave | Sin clave |
+  | --- | --- | --- | --- |
+  | v5 (el de main) | 6 · 7 · 6 · 6 (MDR Fig. 3 sale 1 de 4) | 0 | 25–28 |
+  | v5, unión de 2 pasadas | 6–7 | 0 | 27–30 |
+  | v6: lista cada afirmación de la prosa antes de comparar | 7 · 7 · 7 · 7 | 0 | 33–36 (~6 nuevos, revisados: detalles de quién aprueba una actividad, p. ej. PR-SEC-028 §7.2, PR-SEC-029 §7.8; probables FP) |
+  | v7 / v8: afirmaciones restringidas al párrafo de la figura | 1–4 | 0 | 15–26 |
+  Decisión: se queda v5. v6 gana <1 acierto de media y mete ~6 FP probables (con P ≈ 1, 6 FP restan ~0,02 de F1 y 1 acierto suma ~0,004). Límite conocido en el README.
+
 ## Pendiente
 - Referencia de solo reglas sobre los 9 PDF del nivel 1 (necesita el extractor y que el grafo termine fuera de demo).
 - Pedir al puesto 5 una columna `origen` en el CSV (columna extra, el puntuador la ignora) para no depender de `hallazgos.json`.
