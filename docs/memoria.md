@@ -45,7 +45,14 @@ revisar y aprobar cada hallazgo. Cada pieza hace lo que mejor sabe hacer:
 | Revisión humana | Aprobar, rechazar o editar cada hallazgo; el modo lote no aprueba en nombre de nadie | `interrupt` de LangGraph + panel | El humano decide; la traza enseña por qué se propuso cada hallazgo |
 | Informe | CSV oficial validado, informe HTML y métricas | Python + Jinja2 | `validar_csv()` antes de entregar |
 
-[PENDIENTE: estado final de cada pieza el jueves a las 13:30 — qué funciona sobre los 75 PDF y qué no.]
+**Estado el jueves a las 13:30** (main `d586646`, 75 PDF en frío, sin núcleo: F1 0,925 · P 1,000 · R 0,860 ·
+147/171). Todas las piezas corren de principio a fin sobre los 75 PDF y en 430 s. Aciertos por origen (medida con
+caché de `0941670`, 148 aciertos): reglas 90 · declaraciones de proveedores 18 · cruces tabla ↔ requisito 7 · auditor
+26 · visión 7. Recall por familia: registros 61/61 · proveedores 18/18 · especificaciones 53/58 · riesgos 9/15 ·
+verificación 4/7 · interfaces 2/5 · auditorías 1/7. Lo que no funciona todavía: las auditorías y actas escaneadas (el
+OCR las lee, pero casi no hay reglas para ellas), las interfaces y la verificación, y los registros de tipos que solo
+aparecen fuera de la clave (ver «Generalización» en §7).
+[PENDIENTE: estado del crítico y de la revisión humana (puesto 5).]
 
 ## 3. Decisiones de diseño y su justificación
 
@@ -54,7 +61,10 @@ Fuente: `docs/decisiones.md` (una línea por decisión) y las medidas de `evalua
 **3.1. Código antes que LLM.** Plazos, fechas, recuentos y P × I se calculan con reglas. El enunciado lo
 pide («haced que el agente calcule con código») y en la clave de desarrollo el canal tabla (97 defectos)
 y el cruzado (47) suman dos tercios del total. Una regla bien hecha acierta en cualquier corpus con la misma
-estructura; un LLM leyendo una tabla de 60 filas, no. [PENDIENTE: F1 de solo reglas frente a reglas + auditor.]
+estructura; un LLM leyendo una tabla de 60 filas, no. Medido sobre main `88a9ced` (sin núcleo, con caché): solo
+reglas, F1 0,557; reglas + auditor, 0,641; el auditor suma 16 aciertos. En la medida de `0941670`, el código (reglas,
+proveedores y cruces) da 115 de los 148 aciertos y el auditor, 26: el código hace el grueso y el LLM añade lo que
+el código no puede juzgar.
 
 **3.2. Nada atado al corpus.** Ningún ID ni valor del corpus está escrito en el código: todo se lee de los
 PDF (los parámetros, del STD; la vigencia, de LISTA-DOC; los umbrales de riesgo, del propio documento).
@@ -86,7 +96,14 @@ PDF de texto, para que reglas y auditor no noten la diferencia.
 **3.8. Escalabilidad (~5.000 documentos).** Cada documento se procesa por separado y en paralelo, con caché
 por hash del PDF; los cruces entre documentos se hacen después y al LLM solo le llegan los pares relacionados,
 nunca el corpus entero. Añadir un documento no obliga a repetir los demás.
-[PENDIENTE: tiempo medido de los 75 PDF en frío y con caché; extrapolación a 5.000.]
+Medido: los 75 PDF tardan **430 s en frío** (main `d586646`; el auditor, 239 s con 8 llamadas a la vez y ningún error
+429) y **10–12 s con caché** (mismo código ya ejecutado), unos 5,7 s por documento en frío. Extrapolación a 5 000
+documentos (es una estimación, no una medida): al mismo ritmo, unas 8 h con la configuración actual. El límite real lo
+pone la cuota de tokens del despliegue: con ~37 000 tokens de entrada por documento son ~185 M, y a 4,9 M por minuto
+el mínimo teórico ronda los 40 min si subimos las llamadas en paralelo y la cuota es solo nuestra. Las peticiones
+(~24 000, frente a un límite de 4 875 por minuto) no limitan. Coste: de 3 a 10 céntimos por documento, de 150 a 500 $
+por pasada completa. Con la caché, una segunda pasada solo paga los documentos nuevos o cambiados. Lo que no escala
+de forma lineal son los cruces entre documentos y LISTA-DOC, que crecen con el corpus.
 
 **3.9. Medir antes de decidir.** Cada cambio en agentes, prompts o reglas se mide con el puntuador oficial
 en `--sin-nucleo`; si baja el F1, no entra (ver §6).
@@ -97,8 +114,8 @@ en `--sin-nucleo`; si baja el F1, no entra (ver §6).
 
 | Fase | Cuándo | Objetivo | Resultado |
 | --- | --- | --- | --- |
-| A · Esqueleto | Mié 25/11 18:30–23:00 | Los 75 PDF de texto → CSV válido medido con el puntuador oficial | [PENDIENTE] |
-| B · Alcance completo | Jue 26/11 09:00–13:30 | Escaneados, figuras, cruces, versiones, crítico, revisión humana, panel, informe | [PENDIENTE] |
+| A · Esqueleto | Mié 25/11 18:30–23:00 | Los 75 PDF de texto → CSV válido medido con el puntuador oficial | Cumplido: 23:21, `0da0181`, solo reglas, F1 0,386 sin núcleo, 231 s en frío |
+| B · Alcance completo | Jue 26/11 09:00–13:30 | Escaneados, figuras, cruces, versiones, crítico, revisión humana, panel, informe | Cumplido: 12:57, `d586646`, F1 0,925 (P 1,000), 430 s en frío; CSV de prueba a las 13:00 |
 | Diferenciales | Jue 14:15–18:15 | Solo los que suben el F1 sin núcleo, medidos uno a uno | [PENDIENTE] |
 | Corpus oculto | Jue 18:30–19:15 | Ejecución desatendida (límite 45 min) y entrega | [PENDIENTE] |
 | Pitch | Vie 27/11 | Vídeo de la demo | [PENDIENTE] |
@@ -107,11 +124,11 @@ en `--sin-nucleo`; si baja el F1, no entra (ver §6).
 
 | Puesto | Persona | Responsabilidad |
 | --- | --- | --- |
-| 1 | [PENDIENTE] | Lectura de PDF, tablas, OCR, STD-SEC-001 y LISTA-DOC |
-| 2 | [PENDIENTE] | Normativa y auditor LLM |
-| 3 | [PENDIENTE] | Reglas en código y registros |
-| 4 | [PENDIENTE] | Evaluación, kit oficial y visión de figuras |
-| 5 | [PENDIENTE] | Grafo, trazabilidad, crítico, revisión humana, panel e informe; integra los merge requests |
+| 1 | Hugo Valea | Lectura de PDF, tablas, OCR, STD-SEC-001 y LISTA-DOC; declaraciones de proveedores y cruces |
+| 2 | Nicolás Hernández Martín | Normativa y auditor LLM |
+| 3 | Gonzalo Leis Varela | Reglas en código y registros |
+| 4 | Jose Carlos Tenreiro | Evaluación, kit oficial, visión de figuras y esta memoria |
+| 5 | Francisco Martínez Ortiz | Grafo, trazabilidad, crítico, revisión humana, panel e informe; integra los merge requests |
 
 Trabajo en paralelo: una rama por tarea, cada puesto edita solo sus archivos y se comunica por el contrato
 de `src/esquemas.py`; integración en `main` en ventanas fijas, con los tests en verde y la medida antes y después.
@@ -159,11 +176,12 @@ fase B. Desde el jueves a las 09:30 medimos con `PYTHONHASHSEED=0`: sin fijarla,
 **Qué aporta cada pieza** (main `88a9ced`, sin núcleo): solo reglas 0,557 · reglas + auditor 0,641 · reglas +
 visión 0,593 · todo 0,682. El auditor suma 16 aciertos y la visión 7 (las 7 figuras con defecto, 0 falsos positivos).
 
-**Dónde estamos y qué falta** (última medida, sin núcleo). Por canal: prosa 33/35 · cruzado 41/47 · figura 7/7 ·
-tabla 41/82. Por familia: registros 61/61 · especificaciones 49/58 · riesgos 9/15 · proveedores 0/18 · verificación
-1/7 · interfaces 1/5 · auditorías 1/7. Lo que falta está en las tablas: la extracción las lee bien (cobertura 85 %
-sin OCR y el resto con OCR), pero faltan reglas para las respuestas de las declaraciones de proveedores y para los
-cruces tabla ↔ requisito; el auditor solo juzga prosa.
+**Dónde estamos y qué falta** (sin núcleo). A las 10:05 (`9cf3548` + issue-23) faltaban sobre todo las tablas
+(41/82): proveedores 0/18 · especificaciones 49/58 · verificación 1/7 · interfaces 1/5. Las reglas de las
+declaraciones de proveedores y los cruces tabla ↔ requisito lo cerraron: en `0941670` (con caché, 148 aciertos),
+registros 61/61 · proveedores 18/18 · especificaciones 53/58 · riesgos 9/15 · verificación 4/7 · interfaces 2/5 ·
+auditorías 1/7. Quedan 23 defectos sin detectar, casi todos en riesgos, auditorías escaneadas, verificación e
+interfaces.
 
 **Generalización.** La nota se calcula sobre otro corpus, así que no basta con acertar en el nuestro. Cada fila
 indica de dónde sale su cifra:
@@ -183,8 +201,8 @@ oculto los defectos de registros caen en tipos que no cubrimos, el F1 bajará. E
 ~0,70 en ese caso y ~0,90 si son los mismos tipos. Por eso el equipo acordó que un origen que solo dispara con clave no
 entra sin una regla general, y que en el pitch el F1 de desarrollo va siempre junto a esta tabla.
 
-**Coste y tiempo.** Los 75 PDF en frío tardan 404 s (extractor 66 s, auditor 250 s, figuras 70 s, reglas 4 s),
-muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
+**Coste y tiempo.** Los 75 PDF en frío tardan 430 s (main `d586646`; auditor 239 s con 8 llamadas a la vez; el
+jueves por la mañana, 404–658 s según la versión), muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
 por llamada. Cuota del despliegue: 4 875 peticiones y 4,9 M tokens por minuto, lejos de ser el límite.
 Medido con `evaluacion/coste.py` en una ejecución en frío de los 75 PDF (main `9cf3548`): 365 llamadas a Azure
 OpenAI, 2,80 M tokens de entrada (el 94 % los cachea Azure: la normativa y el estándar van como prefijo fijo del
