@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -236,6 +237,15 @@ Puntos de la Part-IS:
 {puntos}
 """
 
+PROMPT_PARES_CERCANOS = """Estos son PARES de requisitos del mismo documento que tratan del mismo objeto aunque estén en \
+apartados distintos. Para cada par, decide si se contradicen (uno permite o exime de lo que el otro exige o prohíbe, o \
+fijan cosas incompatibles sobre el mismo objeto). También se contradicen si uno permite omitir un control (borrado, \
+aprobación, cifrado, revisión, prueba) que el otro exige para el mismo objeto, aunque cada uno hable de un momento o una \
+situación distinta: ambos no pueden cumplirse. Si no se contradicen, no lo señales.
+Ejemplo (inventado): «Las tarjetas de acceso devueltas podrán entregarse a otro empleado sin desactivarlas.» y «Las \
+tarjetas de acceso se desactivarán en cuanto dejen de usarse.» → se contradicen: el primero permite omitir la \
+desactivación que exige el segundo."""
+
 PROMPT_LOTE = """Documento: {documento}
 Tipo de documento: {tipo}
 
@@ -313,7 +323,7 @@ def _reiniciar_consumo() -> None:
     with _CANDADO:
         consumo.clear()
         consumo.update(llamadas=0, cache=0, entrada=0, entrada_cacheada=0, salida=0, razonamiento=0, segundos=0.0,
-                       n429=0, reintentos=0, errores=[])
+                       n429=0, reintentos=0, embeddings=0, errores=[])
         _EJECUCION["id"] = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
@@ -841,6 +851,91 @@ def _no_auditados(doc: str, candidatos: list[Requisito], clase: str) -> list[Hal
                      traza=traza, **comun)]
 
 
+# ---------------------------------------------------------------- Pares cercanos por embeddings (contradicciones)
+
+MIN_REQ_CONTRADICCIONES_EMB = 40  # requisitos de prosa a partir de los que se buscan pares cercanos con embeddings
+VECINOS_EMB = 2  # vecinos de cada requisito permisivo
+MAX_PARES_EMB = 15  # pares por documento como mucho
+RE_COLA = re.compile(r"\s*Tipo\s*:.*$", re.IGNORECASE | re.DOTALL)  # cola «Tipo: … · IS.I.OR.2xx · Verif.: …»
+# Un lado de una contradicción suele PERMITIR o EXIMIR («podrán…», «sin aprobación», «no será necesario»)
+RE_PERMISIVO = re.compile(r"\b(podr[áa]n?|se permit\w*|permitid\w*|opcional\w*|exent\w+|no se requiere|bastar[áa]|"
+                          r"sin (?:necesidad|tratamiento|aprobaci\w+|previ\w+|autorizaci\w+|cifrar|cifrado)|"
+                          r"no (?:ser[áa]|es|resulta) (?:necesari\w+|obligatori\w+|precis\w+))\b", re.IGNORECASE)
+
+
+def _texto_embedding(r: Requisito) -> str:
+    """El requisito sin su ID inicial ni la cola de clasificación (igual en todos: no dice nada del tema)."""
+    return re.sub(rf"^\s*{re.escape(r.id)}\s*[—–-]?\s*", "", RE_COLA.sub("", r.texto)).strip()
+
+
+def embeddings(textos: list[str], cache: Path | None = RUTA_CACHE) -> list[list[float]] | None:
+    """Vectores de `textos` (una llamada), con caché por hash y los mismos reintentos que el chat. None si falla."""
+    clave = hashlib.sha256(json.dumps(["emb", textos], ensure_ascii=False).encode()).hexdigest()
+    ruta = cache / f"emb_{clave}.json" if cache else None
+    if ruta and ruta.exists():
+        return json.loads(ruta.read_text(encoding="utf-8"))
+    try:
+        from src.config import cliente_llm, despliegue
+
+        cliente, modelo = cliente_llm(), despliegue("embeddings")
+        if hasattr(cliente, "with_options"):
+            cliente = cliente.with_options(max_retries=0, timeout=TIEMPO_MAX_LLAMADA)
+        for reintento in range(MAX_REINTENTOS + 1):
+            try:
+                vectores = [d.embedding for d in cliente.embeddings.create(model=modelo, input=textos).data]
+                break
+            except Exception as e:  # noqa: BLE001 - transitorio: se reintenta; el resto sale al except de fuera
+                estado = _estado_transitorio(e)
+                if estado is None or reintento == MAX_REINTENTOS:
+                    raise
+                _sumar(reintentos=1, n429=int(estado == 429))
+                time.sleep(_espera(e, reintento))
+    except Exception as e:  # noqa: BLE001 - sin embeddings se sigue con el resto de la auditoría
+        log.warning("auditor: embeddings no disponibles (%s: %s); se sigue sin pares cercanos",
+                    type(e).__name__, str(e)[:150])
+        with _CANDADO:
+            consumo["errores"].append(f"embeddings: {type(e).__name__}")
+        return None
+    _sumar(embeddings=1)
+    if ruta:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(json.dumps(vectores), encoding="utf-8")
+    return vectores
+
+
+def pares_cercanos(rs: list[Requisito], vectores: list[list[float]]) -> list[tuple[Requisito, Requisito]]:
+    """Cada requisito permisivo con sus `VECINOS_EMB` más cercanos (coseno) de otros apartados; como mucho
+    `MAX_PARES_EMB` pares, los más parecidos primero."""
+    def coseno(a, b):
+        na, nb = math.sqrt(sum(x * x for x in a)) or 1.0, math.sqrt(sum(x * x for x in b)) or 1.0
+        return sum(x * y for x, y in zip(a, b)) / (na * nb)
+
+    candidatos: dict[tuple[int, int], float] = {}
+    for i, r in enumerate(rs):
+        if not RE_PERMISIVO.search(_texto_embedding(r)):
+            continue
+        sims = sorted(((coseno(vectores[i], vectores[j]), j) for j in range(len(rs))
+                       if j != i and rs[j].seccion != r.seccion), key=lambda x: (-x[0], x[1]))
+        for s, j in sims[:VECINOS_EMB]:
+            candidatos[(min(i, j), max(i, j))] = s
+    elegidos = sorted(candidatos.items(), key=lambda x: (-x[1], x[0]))[:MAX_PARES_EMB]
+    return [(rs[i], rs[j]) for (i, j), _ in elegidos]
+
+
+def pares_cercanos_por_documento(lotes: dict[str, list[list[Requisito]]],
+                                 cache: Path | None = RUTA_CACHE) -> dict[str, list[tuple[Requisito, Requisito]]]:
+    """{documento: pares cercanos} de los documentos con al menos `MIN_REQ_CONTRADICCIONES_EMB` requisitos de prosa.
+    Una llamada de embeddings por documento, `concurrencia()` a la vez; un documento cuyos embeddings fallan, sin pares."""
+    grandes = {doc: [r for lote in ls for r in lote] for doc, ls in lotes.items()}
+    grandes = {doc: rs for doc, rs in grandes.items() if len(rs) >= MIN_REQ_CONTRADICCIONES_EMB}
+    if not grandes:
+        return {}
+    with ThreadPoolExecutor(max_workers=concurrencia()) as pool:
+        vectores = dict(zip(grandes, pool.map(lambda rs: embeddings([_texto_embedding(r) for r in rs], cache),
+                                              grandes.values())))
+    return {doc: pares_cercanos(rs, vectores[doc]) for doc, rs in grandes.items() if vectores[doc]}
+
+
 def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
             documentos: list[Documento] | None = None, demo: bool = False, *, estandar: list[Clausula] | None = None,
             normas: list[Clausula] | None = None, cache: Path | None = RUTA_CACHE) -> list[Hallazgo]:
@@ -869,6 +964,7 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
 
     tareas = []  # (documento, candidatos, mensajes, clase)
     prosa = _prosa_por_doc(requisitos)
+    cercanos = pares_cercanos_por_documento(_lotes(requisitos), cache)
     for doc, lotes in _lotes(requisitos).items():
         tipo = _tipo_documento(doc, docs)
         apartados = _declaradas_apartados(prosa[doc])
@@ -879,6 +975,12 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
         todos = [r for lote in lotes for r in lote]
         if len(todos) >= 2:
             usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo, requisitos="\n".join(map(_texto_requisito, todos)))
+            tareas.append((doc, todos, mensajes(sistema_pares, usuario), "pares"))
+        if cercanos.get(doc):
+            # En un documento grande, una contradicción entre apartados lejanos se pierde en la lista entera
+            texto = "\n\n".join(f"Par {n}:\n{_texto_requisito(a)}\n{_texto_requisito(b)}"
+                                for n, (a, b) in enumerate(cercanos[doc], 1))
+            usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo, requisitos=f"{PROMPT_PARES_CERCANOS}\n\n{texto}")
             tareas.append((doc, todos, mensajes(sistema_pares, usuario), "pares"))
         if usuario_cob := mensaje_cobertura(doc, tipo, prosa[doc]):
             tareas.append((doc, prosa[doc], mensajes(sistema_cobertura, usuario_cob), "cobertura"))

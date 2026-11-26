@@ -628,3 +628,89 @@ def test_tiempo_agotado_como_mucho_2_reintentos(cliente):
     with pytest.raises(auditor.FalloTransitorio, match="tras 2 reintentos"):
         auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
     assert falso.llamadas == 1 + auditor.MAX_REINTENTOS_TIEMPO == 3 and len(esperas) == 2
+
+
+# ---------------------------------------------------------------- Pares cercanos por embeddings (sin red)
+
+def _req_sec(n, texto, seccion):
+    rid = f"DEM-SEC-{n:03d}"
+    return Requisito(id=rid, texto=f"{rid} — {texto} Tipo: Protección · IS.I.OR.210 · Verif.: Revisión documental.",
+                     documento="SRS-SEC-DEMO", ubicacion=f"{rid} (§{seccion})", seccion=seccion)
+
+
+def test_pares_cercanos_del_requisito_permisivo_en_otro_apartado():
+    rs = [_req_sec(1, "Las cintas retiradas podrán reutilizarse sin borrado.", "6.3"),
+          _req_sec(2, "Las cintas se destruirán con borrado seguro.", "6.14"),
+          _req_sec(3, "Las cintas se etiquetarán al recibirlas.", "6.3"),     # mismo apartado que el permisivo
+          _req_sec(4, "El sistema registrará los accesos.", "6.5")]
+    vectores = [[1.0, 0.0], [0.9, 0.1], [1.0, 0.0], [0.0, 1.0]]
+    pares = auditor.pares_cercanos(rs, vectores)
+    assert pares[0] == (rs[0], rs[1]) and (rs[0], rs[2]) not in pares
+    assert all(rs[0] in p for p in pares)  # solo los del requisito permisivo
+    assert auditor._texto_embedding(rs[0]) == "Las cintas retiradas podrán reutilizarse sin borrado."
+
+
+def test_como_mucho_max_pares_emb_por_documento():
+    rs = [_req_sec(i, f"El operador podrá omitir el paso {i}.", f"6.{i}") for i in range(1, 30)]
+    vectores = [[1.0, i / 100] for i in range(1, 30)]
+    assert len(auditor.pares_cercanos(rs, vectores)) == auditor.MAX_PARES_EMB
+
+
+def _muchos(n):
+    return [_req_sec(1, "Las cintas retiradas podrán reutilizarse sin borrado.", "6.3"),
+            *[_req_sec(i, f"El sistema registrará el evento {i}.", f"6.{i % 7 + 4}") for i in range(2, n + 1)]]
+
+
+def test_llamada_de_pares_cercanos_solo_en_documentos_grandes(llm, monkeypatch):
+    pedidos = []
+
+    def emb(textos, cache=None):
+        pedidos.append(len(textos))
+        return [[1.0, i / 1000] for i in range(len(textos))]
+
+    monkeypatch.setattr(auditor, "embeddings", emb)
+    falso = llm()
+    _auditar(_muchos(auditor.MIN_REQ_CONTRADICCIONES_EMB - 1))
+    assert pedidos == [] and not any(auditor.PROMPT_PARES_CERCANOS[:30] in m[1]["content"] for m in falso.llamadas)
+    falso = llm()
+    _auditar(_muchos(auditor.MIN_REQ_CONTRADICCIONES_EMB))
+    assert pedidos == [auditor.MIN_REQ_CONTRADICCIONES_EMB]
+    assert sum(auditor.PROMPT_PARES_CERCANOS[:30] in m[1]["content"] for m in falso.llamadas) == 1
+
+
+class ClienteEmb:
+    def __init__(self, errores=()):
+        self.errores, self.llamadas = list(errores), 0
+        self.embeddings = self
+
+    def with_options(self, **kw):
+        return self
+
+    def create(self, model, input):
+        self.llamadas += 1
+        if self.errores:
+            raise self.errores.pop(0)
+        return type("R", (), {"data": [type("D", (), {"embedding": [1.0, 0.0]})() for _ in input]})()
+
+
+def test_embeddings_reintenta_ante_429_y_si_fallan_se_sigue_sin_ellos(monkeypatch, tmp_path):
+    import src.config as config
+
+    monkeypatch.setattr(auditor.time, "sleep", lambda s: None)
+    monkeypatch.setattr(config, "despliegue", lambda tipo: "emb-falso")
+    cliente = ClienteEmb([_error(429, {"retry-after": "0"})])
+    monkeypatch.setattr(config, "cliente_llm", lambda: cliente)
+    auditor._reiniciar_consumo()
+    assert auditor.embeddings(["a", "b"], cache=tmp_path) == [[1.0, 0.0], [1.0, 0.0]] and cliente.llamadas == 2
+    assert auditor.embeddings(["a", "b"], cache=tmp_path) and cliente.llamadas == 2  # de la caché
+    roto = ClienteEmb([_error(400)])
+    monkeypatch.setattr(config, "cliente_llm", lambda: roto)
+    assert auditor.embeddings(["c"], cache=None) is None and roto.llamadas == 1
+    assert auditor.consumo["errores"] == ["embeddings: BadRequestError"]
+
+
+def test_si_fallan_los_embeddings_la_auditoria_sigue(llm, monkeypatch):
+    monkeypatch.setattr(auditor, "embeddings", lambda textos, cache=None: None)
+    falso = llm()
+    _auditar(_muchos(auditor.MIN_REQ_CONTRADICCIONES_EMB))
+    assert falso.llamadas and not any(auditor.PROMPT_PARES_CERCANOS[:30] in m[1]["content"] for m in falso.llamadas)
