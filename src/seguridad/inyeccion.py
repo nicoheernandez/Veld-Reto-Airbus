@@ -87,7 +87,8 @@ class Aviso(BaseModel):
 
     def resumen(self) -> str:
         """Una línea para el semáforo de salud o la consola."""
-        donde = f"página {self.pagina}" if self.pagina else "metadatos"
+        # sin página: «en los metadatos: …» → «los metadatos»; «en texto extraído» → «texto extraído»
+        donde = f"página {self.pagina}" if self.pagina else (self.detalle.split(":")[0].removeprefix("en ") or "documento")
         texto = f": «{self.texto[:80]}»" if self.texto else ""
         return f"{self.severidad} | {self.tipo} ({donde}, {self.fragmentos} frag.){texto}"
 
@@ -270,18 +271,71 @@ def _escanear_pagina(archivo: str, n: int, pagina) -> list[Aviso]:
     return avisos
 
 
-def motivos_salud(ruta) -> list[str]:
+def avisos_texto(archivo: str, texto: str, origen: str = "texto extraído") -> list[Aviso]:
+    """Órdenes a la IA y Unicode oculto en un texto YA extraído (requisitos, OCR), sin abrir el PDF. Es lo único
+    del detector que sale del texto: color, opacidad y posición no se guardan al extraer. En un escaneado, además,
+    el texto del OCR es lo único que ve lo que está escrito dentro de la imagen."""
+    avisos = []
+    if encontradas := frases_ia(texto):
+        avisos.append(Aviso(archivo=archivo, tipo="frase_ia", severidad="media", texto=_recortar("; ".join(encontradas)),
+                            fragmentos=len(encontradas), detalle=f"en {origen}"))
+    if raros := RE_UNICODE_OCULTO.findall(texto):
+        avisos.append(Aviso(archivo=archivo, tipo="unicode_oculto", severidad="media",
+                            texto=_recortar(RE_UNICODE_OCULTO.sub("⟨·⟩", texto)[:MAX_TEXTO]), fragmentos=len(raros),
+                            detalle=f"en {origen}: " + ", ".join(sorted({f"U+{ord(c):04X}" for c in raros})[:8])))
+    return avisos
+
+
+def motivos_salud(ruta, textos=None, leer_pdf: bool = True) -> list[str]:
     """Una línea para conectar el detector al semáforo: motivos ámbar de `ruta` (vacío si está limpio).
 
-    NUNCA lanza (si algo falla, devuelve [] y el semáforo sigue como estaba). Solo las severidades «alta» y «media»;
-    un PDF que no se pudo analizar ya lo señala el extractor. En `salud.estado_documento`:
-        ambar += motivos_salud(ruta)
+    - `textos`: lo que ya sacó el extractor (texto de los requisitos, texto del OCR). Se buscan en él las órdenes a la
+      IA y el Unicode oculto sin coste; en un escaneado es lo único que ve el texto dentro de la imagen.
+    - `leer_pdf`: además, una lectura ligera del PDF (color, opacidad, tamaño y posición de cada fragmento, ~0,2 s por
+      PDF) para el texto oculto, que es el ataque principal y no se puede ver desde el texto extraído. Con False sale
+      gratis pero solo con lo de `textos`.
+    Solo severidades «alta» y «media»: un PDF que no se pudo analizar ya lo señala el extractor. Un mismo tipo no se
+    repite. NUNCA lanza: si algo falla, devuelve [] y el semáforo sigue como estaba.
     """
     try:
-        return [f"posible inyección para la IA: {a.resumen()}" for a in escanear_pdf(ruta)
-                if a.severidad in ("alta", "media")]
+        avisos = escanear_pdf(ruta) if leer_pdf else []
+        if textos:
+            vistos = {a.tipo for a in avisos}
+            texto = "\n".join(t for t in textos if isinstance(t, str))
+            avisos += [a for a in avisos_texto(Path(ruta).name, texto) if a.tipo not in vistos]
+        return [motivo(a) for a in avisos if a.severidad in ("alta", "media")]
     except Exception:  # noqa: BLE001 — el semáforo nunca se rompe por el detector
         return []
+
+
+# Qué es cada señal, en palabras para el semáforo. NUNCA lleva el texto encontrado: lo escribe el atacante y no se
+# enseña en la web ni se pasa a la ayuda IA (Gonzalo, revisión de !58). El detalle completo está en el JSON del CLI.
+_TIPO_LEGIBLE = {
+    "texto_invisible": "texto oculto (invisible)",
+    "color_fondo": "texto oculto (del color del fondo)",
+    "letra_diminuta": "texto oculto (letra diminuta)",
+    "fuera_de_pagina": "texto oculto (fuera de la página)",
+    "tapado": "texto oculto (tapado por un recuadro)",
+    "unicode_oculto": "caracteres Unicode invisibles",
+    "frase_ia": "orden dirigida a la IA",
+}
+_DONDE_FRASE = {"texto oculto": "en texto oculto", "anotaciones": "en una nota", "texto visible": "en texto visible",
+                "texto extraído": "en el texto extraído"}
+
+
+def motivo(a: Aviso) -> str:
+    """«posible inyección para la IA: página 3, texto oculto (del color del fondo)». Dónde y de qué tipo, sin el texto."""
+    if a.pagina:
+        donde = f"página {a.pagina}"
+    elif "metadatos" in a.detalle:
+        donde = "metadatos"
+    else:
+        donde = "texto extraído"
+    tipo = _TIPO_LEGIBLE.get(a.tipo, a.tipo)
+    if a.tipo == "frase_ia" and a.pagina:
+        origen = a.detalle.removeprefix("en ")
+        tipo += f" {_DONDE_FRASE.get(origen, '')}".rstrip()
+    return f"posible inyección para la IA: {donde}, {tipo}"
 
 
 def escanear(rutas) -> dict[str, list[Aviso]]:
