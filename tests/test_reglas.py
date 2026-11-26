@@ -1356,6 +1356,15 @@ def test_proveedor_declaracion_incoherente_sin_documentos_no_hace_nada():
     assert reglas.proveedor_declaracion_incoherente([FILA_SUP_CERT_CADUCADA_VIGENTE]) == []
 
 
+def test_aplicar_no_ejecuta_proveedor_declaracion_incoherente():
+    """Desactivada en aplicar() (ver su docstring): sin OCR real con el que confirmar los nombres
+
+    de columna, que son los que describe la clave en prosa, no los confirmados.
+    """
+    hs = reglas.aplicar([FILA_SUP_CERT_CADUCADA_VIGENTE], None, [DOC_SUP_DEMO])
+    assert "regla proveedor_declaracion" not in {h.traza[-1] for h in hs}
+
+
 def test_proveedor_declaracion_incoherente_cita_texto_real():
     filas = [FILA_SUP_CERT_CADUCADA_VIGENTE, FILA_SUP_FORMACION_CADUCADA]
     for h in reglas.proveedor_declaracion_incoherente(filas, [DOC_SUP_DEMO], [PARAM_FORMACION_PROVEEDOR]):

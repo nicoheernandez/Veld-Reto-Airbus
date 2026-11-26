@@ -62,9 +62,10 @@ Hechas (con tests):
   ninguna notificación citada, o con una que no existe. El tercer defecto (fuera de plazo) está
   en el código pero desactivado en `aplicar()`: no hay `Parametro` real de "notificación a la
   autoridad" con el que calcularlo (ver el docstring de la función).
-- `proveedor_declaracion_incoherente` (SUP-SEC-*, sin validar: ver "Pendiente"): certificación
-  caducada antes de la fecha de la declaración pero declarada vigente, o persona con acceso cuya
-  última formación caducó más de lo que permite STD-SEC-001 en esa misma fecha.
+- `proveedor_declaracion_incoherente` (SUP-SEC-*, **desactivada**: ver "Pendiente" y su
+  docstring): certificación caducada antes de la fecha de la declaración pero declarada vigente,
+  o persona con acceso cuya última formación caducó más de lo que permite STD-SEC-001 en esa
+  misma fecha.
 - `riesgo_alto_sin_tratamiento` (EVR-*, Tabla 8 de las SRS): riesgo de "Nivel" "Alto" con
   "Tratamiento" "Ninguno"/"asumido": no se puede asumir sin más, tiene que tratarse.
 
@@ -1543,10 +1544,13 @@ def proveedor_declaracion_incoherente(
     - una fila de persona con acceso ("Última formación") caducada más de lo que permite
       STD-SEC-001 en la fecha de la propia declaración (No cumple; hace falta el `Parametro`).
 
-    **Sin validar contra el corpus real**: las declaraciones de proveedor (SUP-SEC-*) están
-    escaneadas y no hay OCR disponible en este entorno (ver `notas-claude/estado.md`), así que
-    los nombres de columna son los que describe `datos/kit/clave_desarrollo.csv` en prosa, no los
-    confirmados contra una extracción real.
+    **Desactivada en `aplicar()`, sin validar contra el corpus real**: las declaraciones de
+    proveedor (SUP-SEC-*) están escaneadas; `main` ya tiene el código de OCR, pero este entorno
+    sigue sin las credenciales de Azure (`AZURE_DOCINTEL_ENDPOINT`/`AZURE_OPENAI_API_KEY` en
+    `.env`), así que no hay ninguna extracción real con la que comprobar los nombres de columna
+    (son los que describe `datos/kit/clave_desarrollo.csv` en prosa, no confirmados). Se deja el
+    código y los tests completos; en cuanto se pueda extraer un SUP-SEC-* real, comprobar los
+    nombres de columna reales y, si hacen falta ajustes, reactivarla en `aplicar()`.
     """
     docs = {d.codigo: d for d in (documentos or [])}
     parametro_formacion = next(
@@ -1786,7 +1790,8 @@ def aplicar(
     # Sin parametros: solo corren los dos defectos categóricos (sin notificación / notificación
     # inexistente). El de plazo queda desactivado, ver el docstring de la función.
     out += notificacion_incidente_fuera_de_plazo(requisitos)
-    out += proveedor_declaracion_incoherente(requisitos, documentos, parametros)
+    # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
+    # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
     out += riesgo_alto_sin_tratamiento(requisitos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
