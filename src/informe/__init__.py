@@ -178,6 +178,49 @@ def escribir_csv(filas: list[FilaSalida], ruta, parcial: bool = False) -> Path:
                 w.writerow(fila.model_dump(mode="json"))
         if parcial and (problemas := validar_csv(tmp)):
             raise ValueError(f"no es válido ({problemas[0]})")
+        escrito = None
+        for espera in (*ESPERAS_BLOQUEO, None):
+            try:
+                os.replace(tmp, ruta)
+                escrito = ruta
+                break
+            except PermissionError:
+                if espera is not None:
+                    time.sleep(espera)
+                elif parcial:
+                    raise
+        if escrito is None:
+            escrito = ruta.with_name(f"{ruta.stem}_{datetime.now():%H%M%S}{ruta.suffix}")
+            os.replace(tmp, escrito)
+        escribir_entrega(filas, ruta.parent / ENTREGA)
+        return escrito
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+ENTREGA = "respuestas_entrega.csv"  # el fichero que se entrega: solo las 5 columnas, una línea por fila
+
+
+def limpiar(valor) -> str:
+    """Una celda en una sola línea: saltos de línea, tabuladores y espacios seguidos → un espacio."""
+    return re.sub(r"\s+", " ", "" if valor is None else str(valor)).strip()
+
+
+def escribir_entrega(filas: list[FilaSalida], ruta) -> Path:
+    """`respuestas_entrega.csv`: las 5 columnas oficiales, cada fila en una línea, UTF-8 sin BOM y fin de línea «\\n».
+
+    Igual de atómico que `escribir_csv` (temporal + `os.replace`). Si está abierto en otro programa, va a otro nombre
+    con la hora (`entrega_limpia` da el más reciente). `respuestas.csv`, que es lo que mide `evaluar`, no cambia.
+    """
+    ruta = Path(ruta)
+    tmp = ruta.with_name(f".{ruta.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="replace", newline="") as f:
+            w = csv.writer(f, lineterminator="\n")
+            w.writerow(COLUMNAS)
+            for fila in filas:
+                datos = fila.model_dump(mode="json")
+                w.writerow([limpiar(datos.get(c)) for c in COLUMNAS])
         for espera in (*ESPERAS_BLOQUEO, None):
             try:
                 os.replace(tmp, ruta)
@@ -185,13 +228,17 @@ def escribir_csv(filas: list[FilaSalida], ruta, parcial: bool = False) -> Path:
             except PermissionError:
                 if espera is not None:
                     time.sleep(espera)
-                elif parcial:
-                    raise
         ruta = ruta.with_name(f"{ruta.stem}_{datetime.now():%H%M%S}{ruta.suffix}")
         os.replace(tmp, ruta)
         return ruta
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def entrega_limpia(ruta_csv) -> Path | None:
+    """El `respuestas_entrega*.csv` más reciente junto a `ruta_csv` (el que escribió esta ejecución), o None."""
+    candidatos = list(Path(ruta_csv).parent.glob(f"{Path(ENTREGA).stem}*.csv"))
+    return max(candidatos, key=lambda p: p.stat().st_mtime) if candidatos else None
 
 
 def validar_csv(ruta) -> list[str]:

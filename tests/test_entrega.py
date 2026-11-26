@@ -149,7 +149,8 @@ def test_csv_abierto_en_otro_programa_va_a_otro_nombre(tmp_path, excel):
     res = entregar({"salida": str(tmp_path), "hallazgos": [_h()], "requisitos": REQ})
     assert "respuestas_" in res["entrega"] and res["filas"] == 1 and "abierto en otro programa" in res["errores"][0]
     assert validar_csv(res["entrega"]) == [] and len(excel) == 3  # antes de cambiar de nombre, se reintenta
-    assert [p.name for p in tmp_path.iterdir()] == [os.path.basename(res["entrega"])]  # sin temporales
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([os.path.basename(res["entrega"]),
+                                                                  "respuestas_entrega.csv"])  # sin temporales
 
 
 def test_el_csv_parcial_abierto_no_va_a_otro_nombre(tmp_path, excel):
@@ -173,7 +174,8 @@ def test_si_se_corta_a_mitad_queda_el_csv_anterior_entero(tmp_path, monkeypatch)
     monkeypatch.setattr(FilaSalida, "model_dump", corta)
     with pytest.raises(KeyboardInterrupt):
         escribir_csv(filas, ruta)
-    assert ruta.read_bytes() == antes and [p.name for p in tmp_path.iterdir()] == ["respuestas.csv"]
+    assert ruta.read_bytes() == antes and sorted(p.name for p in tmp_path.iterdir()) == ["respuestas.csv",
+                                                                                         "respuestas_entrega.csv"]
 
 
 def test_un_csv_parcial_invalido_no_sustituye_al_anterior(tmp_path):
@@ -182,8 +184,29 @@ def test_un_csv_parcial_invalido_no_sustituye_al_anterior(tmp_path):
     malas = [FilaSalida(documento="D", ubicacion="R-1", tipo="No cumple", clausula="IS.I.OR.210", justificacion="j")] * 2
     with pytest.raises(ValueError, match="fila repetida"):
         escribir_csv(malas, ruta, parcial=True)
-    assert ruta.read_bytes() == antes and [p.name for p in tmp_path.iterdir()] == ["respuestas.csv"]
+    assert ruta.read_bytes() == antes and sorted(p.name for p in tmp_path.iterdir()) == ["respuestas.csv",
+                                                                                         "respuestas_entrega.csv"]
     assert validar_csv(escribir_csv(malas, ruta)) != []  # el final se escribe igual: lo dice validar_csv y la CLI sale con 1
+
+
+def test_respuestas_entrega_una_linea_por_fila_y_solo_5_columnas(tmp_path):
+    hs = [_h(id="H-1", justificacion="Primera línea.\r\nSegunda\tlínea   y fin.\n",
+             citas=[Cita(clausula_id="IS.I.OR.210", texto_literal="cita\ncon salto")]),  # evidencia con «\n»
+          _h(id="H-2", documento="DOC-B", ubicacion="§2\n(Tabla 1)", requisito_ids=["NO-ESTA"], justificacion="b\n\nc")]
+    filas = a_filas(hs, REQ)
+    n = len(filas)
+    ruta = escribir_csv(filas, tmp_path / "respuestas.csv")
+    entrega = tmp_path / "respuestas_entrega.csv"
+    datos = entrega.read_bytes()
+    assert n == 2 and b"\r" not in datos and not datos.startswith(b"\xef\xbb\xbf")  # sin \r y sin BOM
+    lineas = datos.decode("utf-8").split("\n")
+    assert lineas[-1] == "" and len(lineas) - 1 == 1 + n  # termina en «\n»: 1 + n líneas
+    assert lineas[0] == "documento,ubicacion,tipo,clausula,justificacion"
+    leidas = list(csv.reader(lineas[1:-1]))
+    assert all(len(f) == 5 for f in leidas)
+    assert leidas[0][4] == "Primera línea. Segunda línea y fin." and leidas[1][1] == "§2 (Tabla 1)"
+    assert validar_csv(entrega) == [] and validar_csv(ruta) == []
+    assert informe.entrega_limpia(ruta) == entrega
 
 
 def test_un_caracter_que_no_existe_en_utf8_no_rompe_el_csv(tmp_path):
