@@ -253,3 +253,36 @@ y reglas: tablas que pierden su «Tabla N», nombres leídos como filas, fechas 
 - Cobertura faltante de C2L y MPS: ubicación correcta, pero la cláusula sale 260 (faltan tratamiento 210 y recuperación 220); haría falta comparar con los SRS hermanos.
 - El auditor solo ve prosa, no tablas (p. ej. ICD Tabla 8).
 - `reevaluar()` (issue 24) aparcado en local: el crítico no marca hallazgos del auditor y los FP vistos salen con confianza 0,95.
+
+## Celdas dudosas del OCR (issue-16, puesto 1, después del congelado)
+`src/agentes/celdas.py` marca en origen las celdas de tabla de OCR que probablemente están mal leídas:
+`Requisito.celdas_dudosas` = {cabecera: motivo}. El texto no cambia (vaciarla dispararía «celda vacía»). Las reglas
+leen con `comun.valor_fiable(req, columna)` (None si está marcada → no comparan) en `plazo_registro` y
+`cruce_personal_cuentas`, que tomaban una fecha ilegible por «abierta»/«activa»; el resto queda cubierto por la red
+`comun.apartar_celdas_dudosas` al final de `aplicar()` de reglas, cruces y proveedores: un «No cumple» cuya evidencia
+nombra la columna dudosa de su fila o trae su valor (o el valor entero de una fila de otro registro que cita) pasa a
+Requiere revisión, con el motivo en la traza.
+- Motivos: sello (`SELLOS`; en texto libre solo si tapa el principio), varias fechas o códigos, fecha mal formada o
+  imposible, año aislado a más de 5 del resto de la columna o posterior al documento + 1, código con otro
+  prefijo/forma/tramo fijo que la mayoría de la columna, variante a una letra del vocabulario («Sf» en Sí/No), celda
+  vacía en una columna casi siempre llena dentro de una fila ya mal leída, y número con otra cantidad de cifras **y**
+  confianza < 0,5. Nunca la primera columna (ID).
+- Confianza por celda (`extractor.confianza_celdas_ocr`): mínima de las palabras de DI cuyos spans caen en la celda.
+  **No separa** lo mal leído de lo bien leído (n3: el «8» por «81» sale con 0,96–0,99, «Sí» bien leídos con 0,40–0,50;
+  en los escaneados reales del limpio hay 52 celdas < 0,3 bien leídas), así que sola no marca nada.
+- Medido (semilla 0, sin núcleo, corpus = 75 PDF con los 14 de la clave degradados):
+  | Nivel | main 11376f2 | issue-16 |
+  | --- | --- | --- |
+  | limpio | 169/171 · P 0,994 · F1 0,991 | igual, CSV idéntico, 0 marcas |
+  | n1 | 159/171 · P 0,994 · F1 0,961 | igual, CSV idéntico |
+  | n2 | 158/171 · P 0,981 · F1 0,952 | igual, CSV idéntico |
+  | n3 | 148/171 · 59 FP · P 0,715 · F1 0,783 | 148/171 · 24 FP · P 0,860 · F1 0,863 |
+  | n4 | 34/171 · P 0,850 · F1 0,322 | igual, CSV idéntico |
+  FP de n3 por origen: cruce_vul_cam 18 → 1, plazo 7 → 1, cruce_acc_for 6 → 3, cruce_per_acc 4 → 2,
+  prueba_restauracion 3 → 1, vulnerabilidad_sin_verificar 2 → 0, fecha_imposible 1 → 0, valor_prosa 1 → 0,
+  cruces/proveedores 10 → 9; sin cambio: auditor 3, revision_accesos 2, seguimiento_evidencia 1, alcance_declarado 1.
+- Lo que queda en n3 no tiene forma rara: lecturas con la forma correcta («RFC-2026-101» por 181, «2026-09-29» por
+  12, «E-9045», «8» por «81» con confianza 0,96), nombres («€. Izquierdo»), respuestas de texto libre ilegibles y una
+  tabla partida en dos tablas lógicas (u1259, tres fechas en «Revocación» de una tabla con «—» en casi todas).
+  Probado y descartado: contar «—» como vacío para el tipo de columna (marca «2026-04-2» de AUD-2026-01 y pierde el
+  acierto H-01-14, que salía leyendo esa fecha truncada).
