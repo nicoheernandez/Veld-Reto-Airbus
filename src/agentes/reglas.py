@@ -86,6 +86,9 @@ Hechas (con tests):
 - `version_protocolo_insegura`: versión de TLS citada en prosa o en tabla (p. ej. "Protocolo de
   transporte: TLS 1.0 o superior") por debajo del mínimo de STD-SEC-001, leído por concepto
   ("tls" en la clave del `Parametro`), nunca fijo en el código.
+- `responsabilidad_sin_definir` (tabla de responsabilidades compartidas, notificación o
+  contactos, p. ej. entre las dos partes de una interfaz): "Parte"/"Responsable"/"Plazo"/
+  "Contacto" es "No definido"/"Por definir"/"TBD"/"—"/vacío.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -355,6 +358,54 @@ def residual_mayor_que_inherente(requisitos: list[Requisito]) -> list[Hallazgo]:
             continue  # vocabulario no reconocido: mejor no comparar que adivinar
         out.append(_hallazgo(len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, "IS.I.OR.210",
                              f"El riesgo residual ({res}) supera al inherente ({inh}).", res.strip(), "residual"))
+    return out
+
+
+_PARTE_PALABRAS = {"parte"}
+_RESPONSABILIDAD_PALABRAS = {"responsabilidad"}
+_CONTACTO_PALABRAS = {"contacto"}
+# Sets propios (no los compartidos _RESPONSABLE_PALABRAS/_PLAZO_PALABRAS, definidos más abajo en
+# el archivo): esta lista se evalúa al cargar el módulo, antes de que existan esos nombres.
+_ROL_O_PLAZO_PALABRAS = (_PARTE_PALABRAS, {"responsable"}, {"plazo"}, _CONTACTO_PALABRAS)
+_INDEFINIDO_RAICES = {"nodefinido", "pordefinir", "tbd"}
+
+
+def _es_indefinido(valor: str | None) -> bool:
+    if valor is None:
+        return True
+    compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.strip().lower()))
+    return compacto == "" or compacto in _INDEFINIDO_RAICES
+
+
+def responsabilidad_sin_definir(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Tabla de responsabilidades compartidas, notificación o contactos (reconocida por tener una
+
+    columna "Responsabilidad" o "Parte" — nunca por nombre de documento, p. ej. la tabla de
+    responsabilidades entre las dos partes de una interfaz): una fila cuyo "Parte"/"Responsable"/
+    "Plazo"/"Contacto" es "No definido", "Por definir", "TBD", "—" o está vacío es una
+    responsabilidad sin asignar, no verificable — riesgo de interfaz (o de notificación) sin
+    gestionar. Sin "Responsabilidad" ni "Parte" en la fila, no es esta tabla: no se adivina (un
+    "Responsable" vacío en una tabla de procedimiento o de riesgos es asunto de otra regla, si lo
+    es de alguna).
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        if not (_col_por_palabras(r, _RESPONSABILIDAD_PALABRAS) or _col_por_palabras(r, _PARTE_PALABRAS)):
+            continue
+        indefinidos = [c for palabras in _ROL_O_PLAZO_PALABRAS if (c := _col_por_palabras(r, palabras))
+                      and _es_indefinido(c[1])]
+        if not indefinidos:
+            continue
+        descripcion = _col_por_palabras(r, _RESPONSABILIDAD_PALABRAS)
+        tema = f" para «{descripcion[1]}»" if descripcion else ""
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.COBERTURA, _punto(r, "IS.I.OR.205"),
+            f"No se define {' ni '.join(c[0].lower() for c in indefinidos)}{tema}: responsabilidad "
+            "sin asignar, riesgo sin gestionar.",
+            f"{indefinidos[0][0]}: {indefinidos[0][1]}", "responsabilidad_indefinida",
+        ))
     return out
 
 
@@ -2327,6 +2378,7 @@ REGLAS_ACTIVAS = [
     ("valor_prosa_vs_estandar", lambda req, par, doc, cla: valor_prosa_vs_estandar(req, par, doc) if par else []),
     ("plazo_registro", lambda req, par, doc, cla: plazo_registro(req, par, doc) if par else []),
     ("version_protocolo_insegura", lambda req, par, doc, cla: version_protocolo_insegura(req, par, doc) if par else []),
+    ("responsabilidad_sin_definir", lambda req, par, doc, cla: responsabilidad_sin_definir(req)),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
     # ("proveedor_declaracion_incoherente", lambda req, par, doc, cla: proveedor_declaracion_incoherente(req, doc, par)),

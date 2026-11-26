@@ -648,6 +648,64 @@ def test_version_protocolo_tabla_sin_requisito_prosa_correspondiente_se_mantiene
     assert reglas.version_protocolo_insegura([FILA_TLS_INSEGURO], [PARAM_TLS_MINIMO], [DOC_ICD_DEMO]) != []
 
 
+# ICD-C2L-OPC Tabla 8 (§12) (issue-36, caso real): responsabilidad sin definir en una tabla de
+# responsabilidades compartidas entre las dos partes de una interfaz.
+FILA_RESPONSABILIDAD_SIN_DEFINIR = Requisito(
+    id="Notificación de incidentes a la otra parte",
+    texto="Responsabilidad: Notificación de incidentes a la otra parte · Parte: No definido",
+    canal="tabla", documento="ICD-DEMO", tabla="Tabla 8",
+    ubicacion="Tabla 8 (§12), «Notificación de incidentes a la otra parte»",
+    columnas={"Responsabilidad": "Notificación de incidentes a la otra parte", "Parte": "No definido"},
+)
+FILA_RESPONSABILIDAD_DEFINIDA = Requisito(
+    id="Custodia de sus claves y certificados",
+    texto="Responsabilidad: Custodia de sus claves y certificados · Parte: Subsistema C2L y Subsistema OPC",
+    canal="tabla", documento="ICD-DEMO", tabla="Tabla 8",
+    ubicacion="Tabla 8 (§12), «Custodia de sus claves y certificados»",
+    columnas={"Responsabilidad": "Custodia de sus claves y certificados", "Parte": "Subsistema C2L y Subsistema OPC"},
+)
+FILA_RESPONSABILIDAD_PLAZO_VACIO = Requisito(
+    id="Reporte de incidentes", texto="Responsabilidad: Reporte de incidentes · Parte: Proveedor · Plazo: —",
+    canal="tabla", documento="ICD-DEMO", tabla="Tabla 8", ubicacion="Tabla 8 (§12), «Reporte de incidentes»",
+    columnas={"Responsabilidad": "Reporte de incidentes", "Parte": "Proveedor", "Plazo": "—"},
+)
+FILA_SIN_TABLA_DE_RESPONSABILIDADES = Requisito(
+    id="PR-01", texto="Responsable: Por determinar · Evidencia esperada: Registro firmado",
+    canal="tabla", documento="PR-SEC-DEMO", ubicacion="Tabla 1, PR-01",
+    columnas={"Responsable": "Por determinar", "Evidencia esperada": "Registro firmado"},
+)
+
+
+def test_responsabilidad_sin_definir_detecta_el_caso():
+    hs = reglas.responsabilidad_sin_definir([FILA_RESPONSABILIDAD_SIN_DEFINIR])
+    assert len(hs) == 1
+    assert hs[0].tipo == "Cobertura faltante"
+    assert hs[0].clausula == "IS.I.OR.205"
+
+
+def test_responsabilidad_definida_no_es_defecto():
+    assert reglas.responsabilidad_sin_definir([FILA_RESPONSABILIDAD_DEFINIDA]) == []
+
+
+def test_responsabilidad_con_plazo_vacio_es_defecto():
+    hs = reglas.responsabilidad_sin_definir([FILA_RESPONSABILIDAD_PLAZO_VACIO])
+    assert len(hs) == 1
+    assert "plazo" in hs[0].justificacion.lower()
+
+
+def test_responsabilidad_sin_definir_no_se_aplica_a_tabla_de_procedimiento():
+    """Falso positivo evitado: un "Responsable" vacío en una tabla de procedimiento (sin columna
+
+    "Responsabilidad" ni "Parte") no es esta tabla: no se adivina.
+    """
+    assert reglas.responsabilidad_sin_definir([FILA_SIN_TABLA_DE_RESPONSABILIDADES]) == []
+
+
+def test_responsabilidad_sin_definir_cita_texto_real():
+    for h in reglas.responsabilidad_sin_definir([FILA_RESPONSABILIDAD_SIN_DEFINIR]):
+        assert h.citas[0].texto_literal in FILA_RESPONSABILIDAD_SIN_DEFINIR.texto
+
+
 def test_parametro_mas_cercano_empate_no_decide():
     """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
 
