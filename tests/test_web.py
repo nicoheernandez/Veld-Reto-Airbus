@@ -293,6 +293,7 @@ def test_el_enlace_al_informe_solo_con_servidor_y_en_otra_pestana():
     assert '$("#entregar").hidden = $("#informe").hidden = !conEntrega();' in html
     assert re.search(r"const entrega = avisos\.length && conEntrega\(\) \?[^;]*data-go=\"informe\"", html, re.S)
     assert re.search(r'const TITULO_INFORME = "[^"]*guardado en el servidor', html)
+    assert re.search(r"a\.btn \{[^}]*color: var\(--text\)", html)  # como los botones, no azul de enlace
 
 
 def test_el_informe_refleja_la_correccion_guardada(web):
