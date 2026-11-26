@@ -13,8 +13,9 @@ Tres ideas mandan en el diseño:
 ```mermaid
 flowchart LR
     PDF[("PDF")] --> EX["Extractor<br/>prosa, tablas, figuras"]
-    NORMA[("Part-IS")] --> TR
-    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM + búsqueda"]
+    NORMA[("Part-IS y<br/>STD-SEC-001")] --> TR
+    NORMA --> AU
+    EX -->|"requisitos, parámetros,<br/>cabeceras"| AU["Auditor<br/>LLM con Part-IS y<br/>STD-SEC-001 en el prompt"]
     AU --> FI["Figuras<br/>visión"]
     FI --> RE["Reglas<br/>código"]
     RE --> TR["Trazabilidad<br/>verifica las citas"]
@@ -33,12 +34,12 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 
 | Pieza | Qué hace | Dónde | Estado |
 | --- | --- | --- | --- |
-| Extractor | PDF → `Requisito` con ubicación exacta (prosa, filas de tabla, pies de figura), `Parametro` de STD-SEC-001 y cabeceras. Caché por hash | `src/agentes/extractor.py` | Hecho; el OCR de escaneados está escrito pero apagado |
-| Auditor | Contrasta cada requisito con la norma (LLM + búsqueda) | `src/agentes/auditor.py` | Solo demo |
+| Extractor | PDF → `Requisito` con ubicación exacta (prosa, filas de tabla, pies de figura), `Parametro` de STD-SEC-001 y cabeceras. Caché por hash | `src/agentes/extractor.py` | Hecho, con OCR de escaneados |
+| Auditor | Contrasta cada requisito con la norma: LLM con los 13 puntos IS.I.OR.200-260 y STD-SEC-001 por apartados en el prompt; citas verificadas en código | `src/agentes/auditor.py` | Hecho |
 | Reglas | Recomendaciones, referencias rotas, duplicados, P × I, plazos, valores frente al estándar, cruce de personal y cuentas | `src/agentes/reglas.py` | Hecho; faltan cruces entre otros registros |
 | Proveedores | Declaraciones de proveedores (cuestionario): respuestas que no son un «Sí», subcontratas sin autorizar, certificados caducados, formación vencida. Va en la etapa de reglas, detrás de ellas, sin repetir documento y ubicación; si falla, siguen las reglas | `src/agentes/proveedores.py` | Hecho (!19) |
-| Cruces | Valor de una tabla frente a su requisito, matriz de verificación e informe de verificación frente a la especificación. Igual que proveedores: en la etapa de reglas, detrás de proveedores (`REGLAS_EXTRA` en `src/grafo.py`) | `src/agentes/cruces.py` | Hecho (!20) |
-| Figuras | Describe los diagramas con un modelo de visión | `src/agentes/figuras.py` | Solo demo |
+| Cruces | Valor de una tabla frente a su requisito, matriz de verificación e informe de verificación frente a la especificación. Igual que proveedores: en la etapa de reglas, detrás de proveedores (`REGLAS_EXTRA` en `src/grafo.py`) | `src/agentes/cruces.py` | Hecho (!20, !23) |
+| Figuras | Describe los diagramas con un modelo de visión | `src/agentes/figuras.py` | Hecho |
 | Trazabilidad | Comprueba en código cada cita y la cobertura de cláusulas | `src/agentes/trazabilidad.py` | Hecho |
 | Crítico | Pide reevaluar lo dudoso y filtra antes del CSV | `src/agentes/critico.py` | Bucle hecho; la consistencia con LLM, pendiente |
 | Informe | CSV oficial (una fila por defecto), JSON y HTML | `src/informe/` | Hecho |
@@ -81,7 +82,7 @@ python -m src.grafo datos/corpus --tiempo-max 40 # a los 40 min cierra con lo qu
 python -m evaluacion.evaluar --sin-nucleo        # P, R, F1 y fallos con el puntuador oficial
 ```
 
-Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El código de salida es 0 solo si la auditoría ha terminado y el CSV es válido. Que falte una etapa (hoy, el auditor) no es un fallo grave: se apunta en `Errores` y el CSV sale con el resto.
+Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El código de salida es 0 solo si la auditoría ha terminado y el CSV es válido. Que falte una etapa (por ejemplo, el auditor sin Azure) no es un fallo grave: se apunta en `Errores` y el CSV sale con el resto.
 
 **`respuestas.csv` es válido en todo momento.** Se reescribe tras cada etapa, entero (un temporal que sustituye al anterior) y solo si pasa `validar_csv`, con las citas ya comprobadas: si la ejecución muere a mitad, queda el de la última etapa terminada. Con `--tiempo-max MIN`, al llegar a esos minutos (desde que arranca, con la comprobación de Azure) se corta la etapa en curso y lo que falta se hace sin LLM: reglas, trazabilidad, crítico e informe, unos segundos. Si se corta el auditor, sale el CSV de solo reglas (medido: corte al minuto con el auditor en frío, 4 s de cierre, F1 0,557 sin núcleo). Se apunta en `Errores`, y el código es 0 si el CSV es válido. Si el cierre tampoco acaba en 2 min, vale el CSV de la última etapa, y si se corta antes de terminar la extracción no hay nada que auditar: CSV vacío y código 1.
 
@@ -114,20 +115,39 @@ Qué sale en el CSV: solo los «No cumple» que no estén rechazados. Un «Requi
 
 El resto, con su motivo, en `docs/decisiones.md`.
 
-## Resultados y límites conocidos (25/11, 75 PDF)
+## Entrega desatendida
 
-Solo extractor y reglas, **sin auditor, sin OCR y sin visión**:
+El corpus oculto se audita con un solo comando, sin intervención y sin la clave:
 
-| | |
-| --- | --- |
-| Tiempo | 231 s en frío y unos 10 s con caché, en un portátil |
-| Extracción | 62 documentos con requisitos, 8 086 requisitos |
-| `--sin-nucleo` | F1 0,386 · precisión 0,827 · recall 0,251 (43 de 171) · cláusula correcta 93 % |
+```bash
+PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
+# PowerShell: $env:PYTHONHASHSEED = "0"; python -m src.grafo <carpeta del corpus> --tiempo-max 38
+```
 
-- **13 documentos escaneados sin auditar** (8 proveedores y 5 de auditorías) hasta que se active el OCR. En la clave son 25 de los 171 defectos; el resto de ubicaciones de la clave están todas en la extracción.
-- **Sin auditor no hay cobertura, contradicciones ni requisitos vagos**, y sin visión no hay defectos de figuras.
-- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Fuera hay picos sospechosos, como 20 filas en `REG-EXC-2026`, y los 9 falsos positivos medidos vienen de la regla de valores en prosa.
-- El corpus se procesa en serie. El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco sí se conserva para la siguiente ejecución).
+Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 11 min en los 75 PDF. `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
+
+## Resultados (75 PDF, puntuador oficial)
+
+Medidas con `python -m evaluacion.medir` sobre `main`, **en frío** (caché vacía) y **sin núcleo**, que es como se calcula la nota. Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas.
+
+| Fecha | `main` (commit) | Qué entra | F1 | P | R | Aciertos | Cláusula | Grafo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 25/11 23:21 | 1638833 (= 0da0181 + evaluación) | Extractor y reglas; sin auditor, OCR ni visión | 0,386 | 0,827 | 0,251 | 43/171 | 93 % | 231 s |
+| 26/11 08:59 | 88a9ced | Grafo completo: auditor, OCR y visión de figuras | 0,682 | 0,948 | 0,532 | 91/171 | 97 % | 404 s |
+| 26/11 11:25 | 0861b20 | Reglas de registros, cobertura y proveedores (!19, !22) | 0,884 | 0,986 | 0,801 | 137/171 | 98 % | 622 s |
+| 26/11 12:01 | **0941670** | Trazabilidad del auditor (!21) y cruces (!20, !23) | **0,925** | **1,000** | **0,860** | **147/171** | **98 %** | **650 s** |
+
+- Con núcleo (213 defectos), 0941670 da F1 0,874 · P 0,994 · R 0,779 · cláusula 97 % · 166/213.
+- 0941670 tarda 650 s: extractor 92 s, auditor 475 s, figuras 71 s, reglas 9 s y el resto, 1 s.
+- La de 0861b20 se midió con `src.grafo` directamente, sin fijar `PYTHONHASHSEED`; las demás, con semilla 0.
+- La lista completa, con los aciertos por canal y por familia, está en `evaluacion/NOTAS.md`.
+
+## Límites conocidos
+
+- **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan los hallazgos fuera de ella: en 0941670, 300 en 49 documentos, 6,12 por documento frente a 9,28 en los de la clave, la misma proporción que antes de los cruces.
+- **El auditor no es determinista.** Con el mismo código, sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 min a 17 min en el peor caso medido.
+- **Quedan 24 defectos sin detectar sin núcleo**, y todos tienen su requisito extraído: 20 son de tablas o cruces donde una regla no dispara, 3 son del auditor (contradicciones entre requisitos y cobertura) y 1 es de visión.
+- El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco se conserva para la siguiente ejecución).
 
 ## Cómo trabajamos
 
