@@ -529,12 +529,20 @@ def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
 
 
 def test_recuento_resumen_vs_detalle_no_cuadra():
+    """Un solo Hallazgo por tabla resumen, no uno por categoría: la clave de desarrollo trata todo
+
+    el resumen de una tabla (p. ej. "Tabla 2 (§3) ↔ tabla de resultados") como un único defecto;
+    emitir varios por la misma tabla hacía que solo uno se quedara el acierto y el resto contaran
+    como falsos positivos del mismo defecto real (visto en el corpus real: 3 aciertos, 4 FP).
+    """
     hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
     ubs = {h.ubicacion: h for h in hs}
-    assert "Tabla 4 (§6), Alto" in ubs and "Tabla 4 (§6), Bajo" in ubs
-    assert ubs["Tabla 4 (§6), Alto"].documento == "EVR-DEMO"
-    assert ubs["Tabla 4 (§6), Alto"].tipo == "Inconsistencia"
-    assert "2" in ubs["Tabla 4 (§6), Alto"].justificacion and "3" in ubs["Tabla 4 (§6), Alto"].justificacion
+    assert ubs.keys() == {"Tabla 4 (§6)"}
+    h = ubs["Tabla 4 (§6)"]
+    assert h.documento == "EVR-DEMO"
+    assert h.tipo == "Inconsistencia"
+    assert "2" in h.justificacion and "3" in h.justificacion
+    assert "Alto" in h.justificacion and "Bajo" in h.justificacion
 
 
 def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
@@ -543,9 +551,15 @@ def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
     assert ubs == set()
 
 
+def test_recuento_resumen_vs_detalle_clausula_por_concepto():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 4 (§6)")
+    assert h.clausula == "IS.I.OR.205"  # "Nivel" (riesgos) -> IS.I.OR.205, no el 210 genérico
+
+
 def test_recuento_resumen_vs_detalle_cita_texto_real():
     for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
-        r = next(x for x in REGISTROS if x.id.startswith("EVR-DEMO") and x.ubicacion == h.ubicacion)
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
         assert h.citas[0].texto_literal in r.texto
 
 

@@ -1682,13 +1682,23 @@ def _fila_resumen(r: Requisito) -> tuple[str, str, int] | None:
     return cab_cat, etiqueta, int(col_numero[1])
 
 
+_CLAUSULA_POR_CONCEPTO_RECUENTO = {"resultado": "IS.I.OR.245", "nivel": "IS.I.OR.205"}
+
+
 def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Una tabla resumen ("Nivel" / "Número de riesgos": Alto 6, Medio 11, Bajo 17…) frente al
 
     recuento real de una tabla de detalle del MISMO documento que comparte columna por vocabulario
-    (p. ej. también tiene "Nivel"): si lo que declara el resumen por categoría no coincide con lo
-    que de verdad hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta
-    como categoría a buscar (es un agregado, no una etiqueta de fila de detalle).
+    (p. ej. también tiene "Nivel"): si lo que declara el resumen no coincide con lo que de verdad
+    hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta como categoría
+    a buscar (es un agregado, no una etiqueta de fila de detalle).
+
+    **Un solo `Hallazgo` por tabla resumen**, no uno por categoría que no cuadra: la clave de
+    desarrollo trata todo el resumen de una tabla como un único defecto (p. ej. "Tabla 2 (§3) ↔
+    tabla de resultados" cubre a la vez "Conforme", "No conforme" y "Total verificados"); emitir
+    un hallazgo por categoría generaba 2-3 filas que compiten por el mismo defecto de la clave —
+    el puntuador solo empareja una, y las demás contaban como falsos positivos del mismo defecto
+    real (visto en el corpus real: 3 aciertos, 4 FP, con las categorías de más contando como FP).
     """
     por_doc_tabla: dict[tuple[str | None, str | None], list[tuple[Requisito, str, str, int]]] = {}
     for r in requisitos:
@@ -1717,16 +1727,24 @@ def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
         if cab_detalle is None:
             continue  # ninguna columna de las tablas de detalle coincide por vocabulario: no se adivina
         reales = Counter(_singular(d.columnas[cab_detalle]) for d in candidatas if d.columnas.get(cab_detalle))
+        discrepancias = []
         for r, _, etiqueta, declarado in categorias:
             real = reales.get(_singular(etiqueta), 0)
-            if real == declarado:
-                continue
-            out.append(_hallazgo(
-                len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
-                f"El resumen declara {declarado} «{etiqueta}» en «{cab_cat}», pero la columna «{cab_detalle}» "
-                f"de la tabla de detalle contiene {real}.",
-                f"{cab_cat}: {etiqueta}", "recuento",
-            ))
+            if real != declarado:
+                discrepancias.append((r, etiqueta, declarado, real))
+        if not discrepancias:
+            continue
+        r_ancla = discrepancias[0][0]
+        ubicacion = f"{tabla_resumen} (§{r_ancla.seccion})" if tabla_resumen and r_ancla.seccion else r_ancla.ubicacion
+        r_sintetico = r_ancla.model_copy(update={"ubicacion": ubicacion})
+        detalle_texto = "; ".join(f"{declarado} «{etiqueta}» (detalle: {real})" for _, etiqueta, declarado, real in discrepancias)
+        clausula = _CLAUSULA_POR_CONCEPTO_RECUENTO.get(next(iter(_tokens(cab_cat)), ""), _punto(r_ancla))
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.INCONSISTENCIA, clausula,
+            f"El resumen de «{cab_cat}» no coincide con la columna «{cab_detalle}» de la tabla de "
+            f"detalle: {detalle_texto}.",
+            f"{cab_cat}: {discrepancias[0][1]}", "recuento",
+        ))
     return out
 
 
