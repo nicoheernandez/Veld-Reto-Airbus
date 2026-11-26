@@ -257,3 +257,47 @@ def test_la_linea_anota_la_semilla_y_el_grafo_la_recibe(monkeypatch, tmp_path):
     monkeypatch.setattr(medir, "RESPUESTAS", tmp_path / "respuestas.csv")
     _, ruta, consola = medir.ejecutar_grafo("datos/corpus", [], "7")
     assert visto["semilla"] == "7" and ruta == tmp_path / "respuestas.csv" and "Servicios" in consola
+
+
+def test_ensayo_de_entrega_con_salida_propia_y_alarma(monkeypatch, tmp_path):
+    from evaluacion import medir
+    salida = tmp_path / "ensayo"
+    visto = {}
+
+    def grafo_simulado(carpeta, extra, semilla="0", respuestas=None):
+        visto["extra"], visto["respuestas"] = extra, respuestas
+        salida.mkdir()
+        (salida / "ejecucion.log").write_text(
+            "10:00:00 INFO auditor: 1900.0 s · 10 requisitos · 3 hallazgos\n"
+            "10:31:40 ERROR Tiempo agotado (--tiempo-max 38 min) durante «auditor»: se cierra con lo que había\n",
+            encoding="utf-8")
+        respuestas.write_text("documento,ubicacion,tipo,clausula,justificacion\n", encoding="utf-8")
+        return 1900.0, respuestas, ""
+
+    monkeypatch.setattr(medir, "ejecutar_grafo", grafo_simulado)
+    monkeypatch.setattr(medir, "evaluar", lambda *a, **k: {
+        "f1": 0.5, "precision": 0.5, "recall": 0.5, "clausula_correcta": 0.8, "aciertos": 1, "defectos_clave": 2,
+        "fuera_de_clave": {"hallazgos": 0, "documentos": 0}})
+    monkeypatch.setattr(medir, "registrar", lambda *a, **k: None)
+    impreso = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: impreso.append(" ".join(map(str, a))))
+    assert medir.main(["datos/corpus", "--salida", str(salida), "--args-grafo", "--tiempo-max 38"]) == 0
+    assert visto["extra"] == ["--tiempo-max", "38", "--salida", str(salida.resolve())]
+    assert visto["respuestas"] == salida.resolve() / "respuestas.csv"
+    linea = next(l for l in impreso if l.startswith("- 20"))
+    assert "auditor 1900 s" in linea and "⚠ ALARMA: más de 30 min" in linea
+    assert "⚠ degradada: Tiempo agotado (--tiempo-max 38 min) durante «auditor»" in linea
+
+
+def test_apartar_caches_mueve_sin_borrar(monkeypatch, tmp_path):
+    from evaluacion import medir
+    raiz = tmp_path / "repo"
+    (raiz / "cache" / "ocr").mkdir(parents=True)
+    (raiz / "cache" / "ocr" / "x.json").write_text("{}", encoding="utf-8")
+    (raiz / "datos" / "cache" / "auditor").mkdir(parents=True)
+    monkeypatch.setattr(medir, "RAIZ", raiz)
+    movidas = medir.apartar_caches(tmp_path / "copia")
+    assert len(movidas) == 2 and not (raiz / "cache").exists() and not (raiz / "datos" / "cache").exists()
+    assert (tmp_path / "copia" / "cache" / "ocr" / "x.json").exists()
+    assert (tmp_path / "copia" / "datos_cache" / "auditor").is_dir()
+    assert medir.apartar_caches(tmp_path / "otra") == []  # sin cachés, nada que mover
