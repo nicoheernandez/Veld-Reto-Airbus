@@ -78,6 +78,8 @@ Hechas (con tests):
 - `tratamiento_riesgo_vencido_sin_iniciar` (evaluaciones de riesgos): fila con "Plazo" y "Estado"
   cuyo plazo ya pasó la fecha de corte del informe y el tratamiento sigue "Planificado"/"Previsto"
   (nunca iniciado), sin ningún `Parametro`.
+- `activo_riesgo_no_en_inventario` (evaluaciones de riesgos): el "Activo" de una fila del registro
+  de riesgos no figura en la tabla de inventario de activos del mismo documento.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -1913,6 +1915,45 @@ def tratamiento_riesgo_vencido_sin_iniciar(
     return out
 
 
+_ACTIVO_PALABRAS = {"activo"}
+
+
+def activo_riesgo_no_en_inventario(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de registro de riesgos (columnas "Activo" y "Nivel") cuyo activo no figura en la tabla
+
+    de inventario del MISMO documento (columnas "Activo" y "Propietario", sin "Nivel": así se
+    distingue del registro de riesgos sin nombrar ninguna tabla por su número). Cruce dentro del
+    propio documento, nunca por nombre de documento. Sin tabla de inventario en el documento, no
+    se puede comprobar: no se adivina.
+    """
+    inventario: dict[str, set[str]] = {}
+    filas_riesgo: list[tuple[Requisito, str, str]] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        activo = _col_por_palabras(r, _ACTIVO_PALABRAS)
+        if not activo or not activo[1]:
+            continue
+        nivel = _col_por_palabras(r, _NIVEL_RIESGO_PALABRAS)
+        propietario = _col_por_palabras(r, _PROPIETARIO_PALABRAS)
+        if propietario and not nivel:
+            inventario.setdefault(r.documento, set()).add(_sin_acentos(activo[1].strip().lower()))
+        elif nivel:
+            filas_riesgo.append((r, activo[0], activo[1]))
+    out = []
+    for r, cab, val in filas_riesgo:
+        activos_doc = inventario.get(r.documento)
+        if not activos_doc or _sin_acentos(val.strip().lower()) in activos_doc:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.205"),
+            f"El riesgo se refiere al activo «{val.strip()}» ({cab}), que no figura en el "
+            "inventario de activos del documento.",
+            f"{cab}: {val}", "activo_no_inventario",
+        ))
+    return out
+
+
 RE_FECHA_ANTERIOR = re.compile(
     r"anterior\D{0,20}?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})", re.IGNORECASE,
 )
@@ -2150,6 +2191,7 @@ REGLAS_ACTIVAS = [
     ("riesgo_alto_sin_tratamiento", lambda req, par, doc: riesgo_alto_sin_tratamiento(req)),
     ("plazo_evaluacion_periodica", lambda req, par, doc: plazo_evaluacion_periodica(req, par, doc) if par else []),
     ("tratamiento_riesgo_vencido_sin_iniciar", lambda req, par, doc: tratamiento_riesgo_vencido_sin_iniciar(req, doc)),
+    ("activo_riesgo_no_en_inventario", lambda req, par, doc: activo_riesgo_no_en_inventario(req)),
     ("valor_prosa_vs_estandar", lambda req, par, doc: valor_prosa_vs_estandar(req, par, doc) if par else []),
     ("plazo_registro", lambda req, par, doc: plazo_registro(req, par, doc) if par else []),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en

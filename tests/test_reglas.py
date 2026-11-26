@@ -1876,3 +1876,45 @@ def test_tratamiento_riesgo_vencido_sin_documentos_no_hace_nada():
 def test_tratamiento_riesgo_vencido_cita_texto_real():
     for h in reglas.tratamiento_riesgo_vencido_sin_iniciar([FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR], [DOC_EVR_DEMO]):
         assert h.citas[0].texto_literal in FILA_TRATAMIENTO_VENCIDO_SIN_INICIAR.texto
+
+
+# EVR-C2L (issue-35): activo del registro de riesgos que no está en el inventario del documento.
+FILA_INVENTARIO_SERVIDOR = Requisito(
+    id="A-03", texto="ID: A-03 · Activo: Servidor principal · Propietario: T. Herrero · Criticidad: Media",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 2 (§4), A-03", tabla="Tabla 2",
+    columnas={"ID": "A-03", "Activo": "Servidor principal", "Propietario": "T. Herrero", "Criticidad": "Media"},
+)
+FILA_RIESGO_ACTIVO_EN_INVENTARIO = Requisito(
+    id="R-01", texto="ID: R-01 · Activo: Servidor principal · Amenaza: Acceso no autorizado · Nivel: Alto",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 3 (§5), R-01", tabla="Tabla 3",
+    columnas={"ID": "R-01", "Activo": "Servidor principal", "Amenaza": "Acceso no autorizado", "Nivel": "Alto"},
+)
+FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO = Requisito(
+    id="R-21", texto="ID: R-21 · Activo: Consola de mantenimiento remoto · Amenaza: Acceso no autorizado · Nivel: Medio",
+    canal="tabla", documento="EVR-DEMO", ubicacion="Tabla 3 (§5), R-21", tabla="Tabla 3",
+    columnas={"ID": "R-21", "Activo": "Consola de mantenimiento remoto", "Amenaza": "Acceso no autorizado", "Nivel": "Medio"},
+)
+
+
+def test_activo_riesgo_no_en_inventario_detecta_el_caso():
+    filas = [FILA_INVENTARIO_SERVIDOR, FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO]
+    hs = reglas.activo_riesgo_no_en_inventario(filas)
+    assert len(hs) == 1
+    assert hs[0].tipo == "Trazabilidad incorrecta"
+    assert hs[0].ubicacion == "Tabla 3 (§5), R-21"
+
+
+def test_activo_riesgo_en_inventario_no_es_defecto():
+    filas = [FILA_INVENTARIO_SERVIDOR, FILA_RIESGO_ACTIVO_EN_INVENTARIO]
+    assert reglas.activo_riesgo_no_en_inventario(filas) == []
+
+
+def test_activo_riesgo_sin_tabla_de_inventario_no_hace_nada():
+    """Sin inventario en el documento no se puede comprobar: no se adivina."""
+    assert reglas.activo_riesgo_no_en_inventario([FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO]) == []
+
+
+def test_activo_riesgo_no_en_inventario_cita_texto_real():
+    filas = [FILA_INVENTARIO_SERVIDOR, FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO]
+    for h in reglas.activo_riesgo_no_en_inventario(filas):
+        assert h.citas[0].texto_literal in FILA_RIESGO_ACTIVO_FUERA_DE_INVENTARIO.texto
