@@ -547,15 +547,62 @@ def _unir_filas_partidas(filas: list[list[str]]) -> list[list[str]]:
             continue
         # Continuación: la clave de arriba quedó cortada en un guion, o es la misma clave (celda unida que DI repite)
         # y esta fila completa una celda que arriba terminaba en guion ('AES-' + '256').
-        cortada = prev is not None and prev[0].rstrip().endswith("-")
-        misma = prev is not None and f and f[0].strip() == prev[0].strip() and any(
+        cortada = prev is not None and (prev[0].rstrip().endswith("-") or (  # 'IF-' / 'MPS-01'
+            re.fullmatch(r"[A-Za-z]{1,6}\s*[.:-]?", prev[0].strip() or "-") is not None and f[0].strip()[:1].isdigit()))  # 'P.' / '21'
+
+        # o una celda de dos renglones que DI parte en dos filas con la misma clave: cada celda nueva está vacía, es
+        # igual a la de arriba o la continúa (arriba no termina en signo de cierre y aquí empieza en minúscula).
+        def sigue(a: str, b: str) -> bool:
+            return not b.strip() or b.strip() == a.strip() or (
+                a.strip() and not re.search(r"[.?!;:)»]$", a.strip()) and b.strip()[:1].islower())
+
+        misma = prev is not None and f and f[0].strip() == prev[0].strip() and (any(
             a.rstrip().endswith("-") and b.strip() and b.strip() != a.strip() for a, b in zip(prev, f))
+            or (all(sigue(a, b) for a, b in zip(prev[1:], f[1:])) and any(
+                b.strip() and b.strip() != a.strip() for a, b in zip(prev[1:], f[1:]))))
         if prev is not None and f and f[0].strip() and (cortada or misma):
             prev = out[-1]
             out[-1] = [a if (b.strip() and a.rstrip().endswith(b.strip())) else _unir_celdas(a, b)
                        for a, b in zip(prev, f + [""] * (len(prev) - len(f)))]
             continue
         out.append(f)
+    return out
+
+
+RE_ID_CANONICO = re.compile(r"([A-Z]{1,6})-(\d{1,5})")
+RE_ID_DEFORMADO = re.compile(r"([A-Za-z]{1,6})\s*[.\-:+_,]{0,2}\s*(\d{1,5})\.?")
+
+
+def normalizar_ids_columna(valores: list[str]) -> list[str]:
+    """Columna de IDs casi uniforme ('P-02', 'P-03'…) en la que el OCR leyó algunos con otro separador o con la letra
+    cambiada ('P. 01', 'P+ 16', 'R 07', 'p. 28', 'P. 32.'): se escriben como la mayoría. Solo si al menos 3 valores
+    tienen ya la forma canónica, el 80 % de ellos comparte prefijo y número de cifras, y el 80 % de toda la columna tiene
+    ese aspecto (prefijo igual o con una letra cambiada, cualquier separador, mismas cifras): es una columna de IDs."""
+    llenos = [v.strip() for v in valores if v.strip()]
+    canon = [m for v in llenos if (m := RE_ID_CANONICO.fullmatch(v))]
+    if len(canon) < 3:
+        return valores
+    (pref, n_pref), = Counter(m.group(1) for m in canon).most_common(1)
+    (cifras, n_cif), = Counter(len(m.group(2)) for m in canon).most_common(1)
+    if n_pref * 10 < len(canon) * 8 or n_cif * 10 < len(canon) * 8:
+        return valores
+
+    def parecido(v: str) -> bool:
+        m = RE_ID_DEFORMADO.fullmatch(v)
+        letras = m.group(1).upper() if m else ""
+        return bool(m) and len(m.group(2)) == cifras and len(letras) == len(pref) and sum(
+            a != b for a, b in zip(letras, pref)) <= 1
+
+    if sum(parecido(v) for v in llenos) * 10 < len(llenos) * 8:
+        return valores
+    out = []
+    for v in valores:
+        m = RE_ID_DEFORMADO.fullmatch(v.strip())
+        if m and not RE_ID_CANONICO.fullmatch(v.strip()) and len(m.group(2)) == cifras:
+            letras = m.group(1).upper()
+            if letras == pref or (len(letras) == len(pref) and sum(a != b for a, b in zip(letras, pref)) == 1):
+                v = f"{pref}-{m.group(2)}"
+        out.append(v)
     return out
 
 
@@ -1852,6 +1899,15 @@ def _hay_texto_entre(pdf: Pdf, desde: tuple[int, float], hasta: tuple[int, float
     return any(desde < (l.pagina, l.y0) < hasta for l in pdf.lineas)
 
 
+def misma_cabecera(a: list[str], b: list[str], difuso: bool = False) -> bool:
+    """¿Es `a` la cabecera `b` repetida? Con OCR, basta con que se parezcan en un 90 % ('proveedor.' / 'proveedor')."""
+    if _norm(a) == _norm(b):
+        return True
+    from difflib import SequenceMatcher
+
+    return difuso and len(a) == len(b) and SequenceMatcher(None, " ".join(_norm(a)), " ".join(_norm(b))).ratio() >= 0.9
+
+
 def es_resto_de_fila(anterior: list[str], fila: list[str]) -> bool:
     """¿Es `fila` (primera de una página de continuación) el final de la última fila de la página anterior?
 
@@ -1898,7 +1954,7 @@ def tablas_logicas(pdf: Pdf, apartados: list[_Apartado], pies: list[Pie]) -> lis
         previa = out[-1] if out else None
         if pendiente is None and previa and pagina > previa.paginas[-1] and len(t.filas[0]) == len(previa.cabecera) \
                 and fin_anterior and not _hay_texto_entre(pdf, fin_anterior, (pagina, y)):
-            filas = t.filas[1:] if _norm(t.filas[0]) == _norm(previa.cabecera) else t.filas
+            filas = t.filas[1:] if misma_cabecera(t.filas[0], previa.cabecera, pdf.ocr) else t.filas
             if filas and previa.filas and es_resto_de_fila(previa.filas[-1], filas[0]):
                 previa.filas[-1] = [_unir_celdas(a, b) for a, b in zip(previa.filas[-1], filas[0])]
                 filas = filas[1:]
@@ -2035,6 +2091,9 @@ def _tablas(pdf: Pdf, doc: Documento, apartados: list[_Apartado], pies: list[Pie
     out: list[Requisito] = []
     for t in tablas_logicas(pdf, apartados, pies):
         sin_columnas_vacias(t)
+        if pdf.ocr and t.filas:  # IDs deformados por el OCR, con la tabla ya unida entre páginas
+            ids = normalizar_ids_columna([f[0] if f else "" for f in t.filas])
+            t.filas = [[ids[i], *f[1:]] if f else f for i, f in enumerate(t.filas)]
         cab = _cabeceras_unicas(t.cabecera)
         ubic = _ubic_tabla(t)
         nombre = f"Tabla {t.numero}" if t.numero is not None else None

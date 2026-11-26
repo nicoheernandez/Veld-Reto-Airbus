@@ -283,7 +283,11 @@ def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> 
             if not celdas:
                 continue
             clave = " · ".join(celdas)[:80]
-            cubre = any(r.columnas and all(any(c in _norm(v) for v in r.columnas.values()) for c in celdas) for r in reqs)
+            # Un ID que el OCR deformó ('p. 01') se compara por su forma normalizada ('p-01'), como lo guarda el extractor.
+            formas = [{c} | ({_norm(f"{m.group(1)}-{m.group(2)}")} if pdf.ocr and (m := ex.RE_ID_DEFORMADO.fullmatch(c)) else set())
+                      for c in celdas]
+            cubre = any(r.columnas and all(any(x in _norm(v) for x in fs for v in r.columnas.values()) for fs in formas)
+                        for r in reqs)
             # La fila de cabecera repetida en cada página no es una fila.
             es_cabecera = [_norm(c) for c in fila] == [_norm(c) for c in tabla.filas[0]]
             if not es_cabecera:
@@ -295,8 +299,8 @@ def candidatos_documento(pdf, doc, reqs: list[Requisito], codigos: set[str]) -> 
     textos = " ".join(r.texto or "" for r in reqs if r.canal != "tabla")  # la tabla entera copia filas: no cuenta
     for n, linea in lineas_crudas(doc.ruta):
         t = linea.strip()
-        if t in pdf.margenes:
-            continue
+        if t in pdf.margenes or (pdf.ocr and ex.normalizar_ocr(t) in pdf.margenes):
+            continue  # cabecera o pie de página (el extractor guarda su texto ya normalizado)
         for x in RE_ID_GENERICO.findall(t):
             if es_codigo_doc(x):
                 continue

@@ -20,17 +20,20 @@
   cada PDF lo que tiene forma de ubicación y si algún Requisito lo cubre: IDs al principio de una línea de prosa, IDs de la
   primera columna (o de cabecera ID/Código/Nº/#) de una tabla, pies «Tabla N»/«Figura N», títulos de apartado y cada fila;
   y, sobre el texto crudo (PyMuPDF u OCR), cada ID y cada título «n.m Título». No cuentan la portada, el historial ni las
-  aprobaciones, ni las columnas «Ref.» (apuntan a otro registro). 26/11: 16 112/16 112 en los 75 PDF (~1,5 min).
+  aprobaciones, ni las columnas «Ref.» (apuntan a otro registro). 26/11: 16 154/16 156 en los 75 PDF (~1,5 min); los 2
+  que faltan son IDs que el OCR leyó «R 07» y el extractor ya escribe P-07 (el detector no cambia letras).
 - **Escaneados sintéticos** (medir el OCR con cualquier familia): `python -m src.agentes.diagnostico_extraccion
   --escaneados-sinteticos <PDF de texto>… [--ppp 170]` convierte cada PDF en imágenes, lo pasa por el OCR real y compara
   documento, IDs, ubicaciones, filas y parámetros con la versión de texto. Imágenes e informe en
   `cache/escaneados_sinteticos/` (la rasterización se reutiliza: no es determinista y cambiaría el hash). 26/11, 6 PDF a
-  170 ppp: SRS-SEC-MPS 97,2 %, REG-ACC-2026 100 %, POL-SEC-002 100 %, MAN-ISMS-001 100 %, LISTA-DOC 98,3 %, STD-SEC-001
+  170 ppp: SRS-SEC-MPS 100 %, REG-ACC-2026 100 %, POL-SEC-002 100 %, MAN-ISMS-001 100 %, LISTA-DOC 98,3 %, STD-SEC-001
   99,6 % (36/36 parámetros); al empezar, 36,8 / 41,9 / 53,4 / 81,5 / 3,9 / 96,9 %. Lo que queda son caracteres que el OCR
   no distingue (‘↔︎’, ‘–’ por ‘-’, ‘×’ por ‘x’).
 - **Correcciones del OCR** (`normalizar_ocr`, `corregir_columna`, `_unir_filas_partidas`, márgenes difusos): « - » → « — »
   (en los PDF de texto el guion nunca va entre espacios), 'AMN- 01' → 'AMN-01', '...' → '…', 'ul111' → 'u1111' si la
-  columna tiene una forma clara, celdas que DI parte en varias filas, cabeceras de página leídas con variantes, y un título
+  columna tiene una forma clara, IDs de una columna casi uniforme con otro separador ('P. 01', 'P+ 16', 'R 07' → 'P-01'…;
+  sobre la tabla ya unida entre páginas), celdas que DI parte en varias filas ('IF-'/'MPS-'/'01', 'P.'/'21', celda de dos
+  renglones con la misma clave), cabecera repetida que se parece en un 90 %, cabeceras de página leídas con variantes, y un título
   numerado sin rol debe empezar en mayúscula. Document Intelligence que no termina a tiempo → `TimeoutError` (antes un
   error raro); el despliegue de visión no admite `temperature=0` → se llama sin ella (el plan B no funcionaba).
 - **Texto**: la última columna estrecha de una tabla con bordes salía vacía (se buscaba su celda con el ancho alargado):

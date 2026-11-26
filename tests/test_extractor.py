@@ -1396,6 +1396,36 @@ def test_similitud_suma_los_titulos_de_la_tabla_de_correspondencia(monkeypatch):
 def test_modo_por_defecto_es_respaldo():
     assert ex.MODO_CLAUSULA == "respaldo"  # medido el 26/11: reproduce las 36 de STD-SEC-001 (la similitud sola, 12)
 
+def test_normalizar_ids_columna_deformados_por_el_ocr():
+    col = ["P. 01", "P-02", "P-03", "P. 04", "R 07", "P+ 16", "P 18", "p. 28", "P. 32.", "P .. 08", "P-09", ""]
+    assert ex.normalizar_ids_columna(col) == ["P-01", "P-02", "P-03", "P-04", "P-07", "P-16", "P-18", "P-28", "P-32",
+                                              "P-08", "P-09", ""]
+    pocas = ["P. 01", "P-02", "P. 03"]  # menos de 3 canónicos: no se sabe la forma
+    assert ex.normalizar_ids_columna(pocas) == pocas
+    mezcla = ["P-02", "P-03", "P-04", "Alta", "Baja", "Media", "Nota 7", "Otro"]  # no es una columna de IDs
+    assert ex.normalizar_ids_columna(mezcla) == mezcla
+    certificaciones = ["ISO/IEC 27001", "ISO 9001", "ISO 22301"]
+    assert ex.normalizar_ids_columna(certificaciones) == certificaciones
+
+
+def test_unir_filas_partidas_prefijo_y_celda_de_dos_renglones():
+    filas = [["Ref.", "Pregunta", "Respuesta"],
+             ["P-20", "¿Uno?", "Sí"],
+             ["P.", "¿Realiza copias", "Sí"], ["21", "diarias?", ""],  # la clave partida: 'P.' / '21'
+             ["P-25", "¿Mantiene un inventario de", "Sí"], ["P-25", "componentes de terceros?", ""],  # dos renglones
+             ["P-26", "¿Otra?", "No"], ["P-26", "Duplicado plantado", "Sí"]]  # misma clave, otra fila: se queda
+    assert ex._unir_filas_partidas(filas) == [
+        ["Ref.", "Pregunta", "Respuesta"], ["P-20", "¿Uno?", "Sí"], ["P. 21", "¿Realiza copias diarias?", "Sí"],
+        ["P-25", "¿Mantiene un inventario de componentes de terceros?", "Sí"],
+        ["P-26", "¿Otra?", "No"], ["P-26", "Duplicado plantado", "Sí"]]
+
+
+def test_misma_cabecera_con_ocr_se_parece():
+    a = ["Ref.", "Pregunta", "Respuesta del proveedor.", "Evidencia"]
+    b = ["Ref.", "Pregunta", "Respuesta del proveedor", "Evidencia"]
+    assert ex.misma_cabecera(a, b, difuso=True) and not ex.misma_cabecera(a, b)
+    assert not ex.misma_cabecera(["Código", "Equipo"], ["Cuenta", "Empleado"], difuso=True)
+
 # ---------------------------------------------------------------- No regresión de la cobertura (corpus real)
 
 
