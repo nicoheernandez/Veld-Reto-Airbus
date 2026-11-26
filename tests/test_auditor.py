@@ -1,6 +1,7 @@
 """Tests del auditor (puesto 2). Sin red: el LLM se sustituye por un doble."""
 
 import json
+import time
 
 from src.agentes import auditor
 from src.agentes.comun import cargar_fixture
@@ -82,6 +83,12 @@ def llm(monkeypatch):
     return instalar
 
 
+def _llamada_lote(falso, ubicacion):
+    """La llamada de lote que lleva esa ubicación. Las llamadas van en paralelo: el orden de `falso.llamadas` no es fijo."""
+    return next(m for m in falso.llamadas
+                if m[0]["content"].startswith(auditor.PROMPT_SISTEMA[:40]) and f"«{ubicacion}»" in m[1]["content"])
+
+
 def _auditar(reqs, **kw):
     return auditor.auditar(reqs, PARAMETROS, DOCUMENTOS, normas=NORMAS, cache=kw.pop("cache", None), **kw)
 
@@ -103,7 +110,7 @@ def test_lotes_por_documento_y_una_llamada_de_contradicciones(llm):
 def test_prompt_lleva_normas_parametros_y_tipo_de_documento(llm):
     falso = llm()
     _auditar([_req(1)])
-    sistema, usuario = falso.llamadas[0][0]["content"], falso.llamadas[0][1]["content"]
+    sistema, usuario = (m["content"] for m in _llamada_lote(falso, "DEM-SEC-001 (§6.1)"))
     assert all(c.id in sistema for c in NORMAS)
     assert PARAMETROS[0].texto in sistema
     assert "Especificación de ejemplo" in usuario and "«DEM-SEC-001 (§6.1)»" in usuario
@@ -208,8 +215,8 @@ def test_nodo_real_con_none_funciona(llm, monkeypatch):
     res = auditor.nodo({"requisitos": [_req(1)], "parametros": None, "documentos_info": None})
     [h] = res["hallazgos"]
     assert h.ubicacion == "DEM-SEC-001 (§6.1)" and "auditor: veredicto inicial" in h.traza
-    assert "(no disponibles)" in falso.llamadas[0][0]["content"]  # sin STD
-    assert "desconocido" in falso.llamadas[0][1]["content"]  # sin documentos_info
+    sistema, usuario = (m["content"] for m in _llamada_lote(falso, "DEM-SEC-001 (§6.1)"))
+    assert "(no disponibles)" in sistema and "desconocido" in usuario  # sin STD ni documentos_info
 
 
 # ---------------------------------------------------------------- STD por apartados (Clausula tipo estandar)
@@ -228,7 +235,7 @@ def test_estandar_por_apartados_va_al_prompt_y_su_cita_apunta_al_apartado(llm):
     literal = STD[0].texto.split(".")[0]
     falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", cita_norma=f"«{literal}»")})
     [h] = auditor.auditar([_req(1)], PARAMETROS, DOCUMENTOS, estandar=STD, normas=NORMAS, cache=None)
-    sistema = falso.llamadas[0][0]["content"]
+    sistema = _llamada_lote(falso, "DEM-SEC-001 (§6.1)")[0]["content"]
     assert f"### {STD[0].id}" in sistema and STD[0].texto in sistema
     assert f"- [{PARAMETROS[0].fuente}]" not in sistema  # con apartados no va la lista de parámetros
     assert h.citas[1].clausula_id == STD[0].id and h.citas[1].tipo.value == "estandar"
@@ -382,7 +389,7 @@ def test_lote_lleva_la_clausula_que_declara_el_apartado(llm):
     cab = Requisito(id="§6.1", texto="Introducción del apartado.", documento="SRS-SEC-DEMO", ubicacion="§6.1",
                     seccion="6.1", clausula_declarada="IS.I.OR.235")
     _auditar([cab, _req(1), _req(2)])
-    lote = falso.llamadas[0][1]["content"]
+    lote = _llamada_lote(falso, "DEM-SEC-001 (§6.1)")[1]["content"]
     assert "apartado: 6.1 (el apartado declara IS.I.OR.235) | cláusula declarada: IS.I.OR.210" in lote
     pares = next(m for m in falso.llamadas if m[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]))
     assert "el apartado declara" not in pares[1]["content"]  # contradicciones: sin cambios
@@ -628,3 +635,21 @@ def test_tiempo_agotado_como_mucho_2_reintentos(cliente):
     with pytest.raises(auditor.FalloTransitorio, match="tras 2 reintentos"):
         auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
     assert falso.llamadas == 1 + auditor.MAX_REINTENTOS_TIEMPO == 3 and len(esperas) == 2
+
+
+def test_hallazgos_en_orden_fijo_aunque_los_lotes_terminen_en_otro_orden(llm, monkeypatch):
+    """`pool.map` devuelve las respuestas en el orden de las tareas: el resultado no depende de cuál termina antes."""
+    import random
+
+    falso = llm(lote={f"DEM-SEC-{i:03d} (§6.{i})": _defecto(f"DEM-SEC-{i:03d}") for i in (2, 13, 25)})
+    original = falso.__call__
+
+    def lento(mensajes, esquema):
+        time.sleep(random.uniform(0, 0.02))
+        return original(mensajes, esquema)
+
+    monkeypatch.setattr(auditor, "llamar_llm", lento)
+    reqs = [_req(i) for i in range(1, 31)]
+    resultados = {tuple((h.id, h.ubicacion) for h in _auditar(reqs)) for _ in range(5)}
+    assert len(resultados) == 1
+    assert [u for _, u in next(iter(resultados))] == ["DEM-SEC-002 (§6.2)", "DEM-SEC-013 (§6.13)", "DEM-SEC-025 (§6.25)"]
