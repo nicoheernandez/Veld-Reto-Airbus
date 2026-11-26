@@ -1463,3 +1463,79 @@ def test_cobertura_no_baja(monkeypatch):
         exactas, extraibles, fallos = diag.cobertura(reqs, docs, kit / "clave_desarrollo.csv", sin_nucleo)
         detalle = "\n".join(f"{r.gold['doc']} · {r.gold['ubicacion']} · {r.motivo}" for r in fallos if r.estado != "no_extraible")
         assert exactas >= umbral[clave]["exactas"], f"{clave}: {exactas}/{extraibles} < {umbral[clave]['exactas']}\n{detalle}"
+
+
+# ---------------------------------------------------------------- Ruido del OCR en celdas, columnas y portada (issue-12)
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("IS.I.OR 210", "IS.I.OR.210"), ("IS.I.OR:240", "IS.I.OR.240"), ("IS.LOR.220", "IS.I.OR.220"),
+    ("15.1.OR.245", "IS.I.OR.245"), ("ISJ.OR.245", "IS.I.OR.245"), ("IS,I.OR.220", "IS.I.OR.220"),
+    ("Part-IS.I.OR.235", "Part-IS.I.OR.235"), ("IS.D.OR.200", "IS.D.OR.200"),  # IS.D.OR no se toca
+    ("Part-IS.I.OR", "Part-IS.I.OR"), ("¿Aplica MFA en todos los accesos à sistemas?", "¿Aplica MFA en todos los accesos a sistemas?"),
+    ("Tipo®", "Tipo"),
+])
+def test_normalizar_ocr_clausulas_acentos_y_simbolos(leido, esperado):
+    assert ex.normalizar_ocr(leido) == esperado
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("R: Ferrer", "R. Ferrer"), ("K Vidal", "K. Vidal"), ("L, Garrido", "L. Garrido"), ("G. Rivas.", "G. Rivas"),
+    ("No:", "No"), ("Observación,", "Observación"), ("EV-AUD-478.", "EV-AUD-478"), (".H-02-05", "H-02-05"),
+    ("Si; se conservan 24 meses.", "Sí; se conservan 24 meses."), ("SI", "Sí"), ("Si.", "Sí."),
+    ("Si puede suponer un riesgo", "Si puede suponer un riesgo"),  # el 'si' condicional no lleva tilde
+    ("Sí; en todos los equipos y servidores.", "Sí; en todos los equipos y servidores."),  # frase: su punto se queda
+    ("No.", "No."), ("—", "—"), ("", ""), ("Habitualmente sí; en urgencias", "Habitualmente sí; en urgencias"),
+])
+def test_limpiar_celda_ocr(leido, esperado):
+    assert ex.limpiar_celda_ocr(leido) == esperado
+
+
+def test_limpiar_celda_ocr_cabecera_conserva_abreviaturas():
+    assert ex.limpiar_celda_ocr("Ref.", cabecera=True) == "Ref."
+    assert ex.limpiar_celda_ocr("P res.", cabecera=True) == "P res."
+    assert ex.limpiar_celda_ocr("Ref.,", cabecera=True) == "Ref."
+    assert ex.limpiar_celda_ocr("Función:", cabecera=True) == "Función"
+
+
+def test_normalizar_forma_columna_ids_de_varias_partes():
+    col = ["H-01-01", "H-01-02", "Ho01-11", "H4-03-12", "H-03-01:", "H-01-14", "—", ""]
+    assert ex.normalizar_forma_columna(col) == ["H-01-01", "H-01-02", "H-01-11", "H-03-12", "H-03-01", "H-01-14",
+                                                "—", ""]
+    assert ex.normalizar_forma_columna(["ARD-2025-01", "ARD-2025-02", "ARD-2025-03", "ARD-2025-09.", "ARD-2024:05"]) == [
+        "ARD-2025-01", "ARD-2025-02", "ARD-2025-03", "ARD-2025-09", "ARD-2024-05"]
+    assert ex.normalizar_forma_columna(["EV-AUD-654", "EV-AUD-708", "EV-AUD-129", "EVIAUD-836", "—"]) == [
+        "EV-AUD-654", "EV-AUD-708", "EV-AUD-129", "EV-AUD-836", "—"]
+    assert ex.normalizar_forma_columna(["P-13", "P-14", "p.2 15", "P-16"]) == ["P-13", "P-14", "P-15", "P-16"]
+
+
+def test_normalizar_forma_columna_no_toca_lo_que_no_es_una_columna_de_ids():
+    pocas = ["H-01-01", "Ho01-02", "H4-01-03"]  # menos de 3 con la forma buena
+    assert ex.normalizar_forma_columna(pocas) == pocas
+    texto = ["H-01-01", "H-01-02", "H-01-03", "Alta", "Baja", "Media", "Nota 7", "Otro"]
+    assert ex.normalizar_forma_columna(texto) == texto
+    otra_cifra = ["VUL-2026-001", "VUL-2026-002", "VUL-2026-003", "VUL-26-004"]  # otro número de cifras: se queda
+    assert ex.normalizar_forma_columna(otra_cifra) == otra_cifra
+
+
+def test_normalizar_fechas_columna():
+    col = ["2026-04-26", "2026-03-25", "2026.03-12", "2026/04-13", "Abierto", "2026-02-12", "2026-01-05 09:48"]
+    assert ex.normalizar_fechas_columna(col) == ["2026-04-26", "2026-03-25", "2026-03-12", "2026-04-13", "Abierto",
+                                                 "2026-02-12", "2026-01-05 09:48"]
+    pocas = ["2026.03-12", "2026/04-13", "2026-01-01"]  # menos de 3 ISO: no se sabe si la columna es ISO
+    assert ex.normalizar_fechas_columna(pocas) == pocas
+
+
+def test_normalizar_categorias_columna_solo_puntuacion():
+    col = ["NC menor", "NC menor", "NC'menor", "NC mayor", "Observación", "Observación", "Observación,", "NC merior"]
+    assert ex.normalizar_categorias_columna(col) == [
+        "NC menor", "NC menor", "NC menor", "NC mayor", "Observación", "Observación", "Observación", "NC merior"]
+    # 'NC mayor' (una vez) se parece a 'NC menor' pero tiene otras letras: es otra categoría y no se toca
+
+
+@pytest.mark.parametrize("leido, esperado", [
+    ("1.0 N.º 4179/2026", "1.0"), ("1:0", "1.0"), ("1.0 UNCLASSIFIED — DOCUMENTO SINTÉTICO", "1.0"),
+    ("3.0", "3.0"), ("v2.1", "2.1"), ("3", "3"), ("", None), (None, None), ("Borrador", "Borrador"),
+])
+def test_version_portada(leido, esperado):
+    assert ex.version_portada(leido) == esperado
