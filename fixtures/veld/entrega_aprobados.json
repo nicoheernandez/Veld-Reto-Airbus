@@ -1,0 +1,20 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/entrega",
+    "cuerpo": {
+      "alcance": "aprobados"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "alcance": "aprobados",
+    "filas": 1,
+    "problemas": [],
+    "ficheros": [
+      "respuestas_revisado.csv",
+      "respuestas_entrega_revisado.csv"
+    ],
+    "fecha": "2026-11-26T19:50:00+01:00"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/hallazgos/H-002?documento=SRS-SEC-DEMO"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "id": "H-002",
+    "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
+    "documento": "SRS-SEC-DEMO",
+    "familia": "01_especificaciones",
+    "ubicacion": "DEM-SEC-002 (§6.5)",
+    "tipo": "Cobertura faltante",
+    "veredicto": "No cumple",
+    "clausula": "IS.I.OR.245",
+    "origen": "auditor",
+    "confianza": 0.88,
+    "justificacion": "Registra los eventos pero no fija el periodo de retención de los registros.",
+    "salud": {
+      "estado": "ambar",
+      "motivos": [
+        "Cita STD-SEC-001 v2.0; según LISTA-DOC la versión en vigor es la 3.0"
+      ],
+      "confianza_ocr": null
+    },
+    "estado_revision": "pendiente",
+    "en_csv": true,
+    "requisito_ids": [
+      "DEM-SEC-002"
+    ],
+    "citas": [
+      {
+        "clausula_id": "IS.I.OR.245",
+        "texto_literal": "durante un periodo de retención definido",
+        "tipo": "norma",
+        "verificada": true
+      }
+    ],
+    "canal": null,
+    "documentos": [],
+    "recomendacion": null,
+    "texto_resaltado": "registrar los eventos de auditoría",
+    "comentario_revisor": null,
+    "rondas_reflexion": 0,
+    "traza": [
+      "auditor: veredicto inicial",
+      "trazabilidad: 1 de 1 citas verificadas",
+      "trazabilidad: 1 de 1 citas verificadas",
+      "trazabilidad: 1 de 1 citas verificadas",
+      "exportado en lote, sin revisar"
+    ],
+    "requisito": {
+      "id": "DEM-SEC-002",
+      "texto": "El sistema deberá registrar los eventos de auditoría de todos los accesos administrativos.",
+      "ubicacion": "DEM-SEC-002 (§6.5)",
+      "pagina": null,
+      "clausula_declarada": "IS.I.OR.245"
+    },
+    "requisitos_cruce": [],
+    "revision": null
+  }
+}
