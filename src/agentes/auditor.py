@@ -31,7 +31,7 @@ import json
 import logging
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -41,7 +41,8 @@ from pydantic import BaseModel, Field
 
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS
-from src.esquemas import Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, TipoClausula, Veredicto
+from src.esquemas import (Cita, Clausula, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo,
+                          Veredicto)
 
 log = logging.getLogger("auditor")
 
@@ -64,6 +65,17 @@ corporativo STD-SEC-001. Jerarquía: Part-IS > STD-SEC-001 > documentos de la or
 
 Para cada requisito del lote decide si su obligación CONTRADICE o DEBILITA lo que exige la Part-IS o el estándar \
 (tipo "No cumple"). Solo señalas defectos claros, con evidencia literal; ante la duda, no lo señales.
+
+Señala además como tipo "No verificable" el requisito cuya obligación entera se reduce a una cualidad sin criterio \
+comprobable: no nombra un control, un objeto o un resultado concreto que se pueda inspeccionar o probar, solo un \
+adjetivo o una intención («de la mejor manera posible», «con la máxima diligencia», «en todo momento», «óptimo»). \
+NO es No verificable:
+- un requisito que exige un control concreto aunque use un calificativo («una configuración de referencia \
+documentada y verificada periódicamente», «la competencia adecuada a su función», «personal suficiente»: es la \
+redacción de la propia Part-IS y se verifica con evidencias);
+- un requisito con valores medibles, aunque sean laxos (eso lo compara el código con el estándar);
+- un requisito redactado como recomendación («se recomienda», «debería»): lo revisa el código.
+En "No verificable", `clausula` es el punto del tema del requisito y `cita_norma` un fragmento literal de ese punto.
 
 Reglas:
 - Un requisito más exigente que la norma o el estándar NO es defecto. Que un requisito no trate un tema tampoco: \
@@ -97,6 +109,40 @@ al menos una vez al año → más exigente: sin defecto.
 3. «EJ-SEC-031 (§6.6)»: «La gestión de las copias de seguridad la realizará el proveedor de alojamiento.» → \
 sin defecto: contratar una actividad está permitido; solo sería defecto si se dijera que la organización deja \
 de ser responsable de ella.
+4. «EJ-SEC-052 (§6.9)»: «El sistema garantizará una disponibilidad óptima en cualquier circunstancia.» → \
+No verificable: no fija objetivo, medida ni método con que comprobarlo.
+5. «EJ-SEC-053 (§6.9)»: «Los registros de auditoría se revisarán periódicamente por el responsable de seguridad.» → \
+sin defecto como No verificable: nombra un control concreto y un responsable, y se comprueba con evidencias.
+"""
+
+PROMPT_COBERTURA = """Eres auditor de cumplimiento de seguridad de la información en aviación. Recibes TODOS los \
+requisitos de un documento, agrupados por apartado, y los puntos de la Part-IS (IS.I.OR) que cada apartado declara \
+desarrollar. Tu tarea: encontrar obligaciones de esos puntos declarados que NINGÚN requisito del documento cubre \
+(tipo "Cobertura faltante").
+
+Reglas:
+- Revisa solo los puntos que el documento declara desarrollar. Busca obligaciones sustantivas y enteras del texto del \
+punto, por ejemplo: la recuperación tras un incidente (además de detección y respuesta), la notificación a la \
+autoridad competente (además del reporte interno), la definición de medidas de tratamiento de los riesgos \
+evaluados (además de su evaluación).
+- Que falte un detalle, un plazo o un matiz NO es cobertura faltante. Tampoco lo es una obligación que otro \
+requisito cubre con otras palabras, ni una que el título o la introducción del apartado mencionan: cuenta lo que \
+exigen los requisitos.
+- Solo si es claro: lee todos los requisitos antes de afirmar que algo falta. Ante la duda, no lo señales.
+- Una entrada por obligación ausente. Si no falta nada, devuelve `faltantes` vacía.
+- `clausula`: el punto IS.I.OR.2xx al que pertenece la obligación ausente.
+- `apartado`: el apartado del documento donde debería estar («§6.6»), tal como aparece en la lista.
+- `justificacion`: una frase en español: qué cubre el documento y qué obligación falta.
+- `cita_norma`: fragmento copiado letra a letra del texto (en inglés) del punto IS.I.OR con la obligación ausente.
+- `confianza`: 0.9 si ningún requisito trata nada parecido; 0.6 si alguno lo roza.
+
+Ejemplo (inventado): un documento cuyo apartado «§4.3» declara IS.I.OR.215 y cuyos requisitos solo regulan quién \
+analiza los eventos notificados, sin dar a nadie un canal para notificarlos → faltante: el canal de reporte \
+interno para todo el personal, IS.I.OR.215, apartado «§4.3».
+
+## Part-IS (IS.I.OR)
+
+{normas}
 """
 
 PROMPT_CONTRADICCIONES = """Eres auditor de documentación de seguridad de la información en aviación. Recibes \
@@ -149,6 +195,21 @@ class DefectoLLM(BaseModel):
 
 class RespuestaLote(BaseModel):
     defectos: list[DefectoLLM] = Field(description="Vacía si no hay defectos")
+
+
+class FaltanteLLM(BaseModel):
+    """Una obligación de un punto declarado que ningún requisito del documento cubre."""
+
+    obligacion: str = Field(description="La obligación ausente, en pocas palabras")
+    clausula: str = Field(description="Punto 'IS.I.OR.2xx' al que pertenece")
+    apartado: str = Field(description="Apartado del documento donde debería estar, p. ej. '§6.6'")
+    justificacion: str = Field(description="Una frase: qué cubre el documento y qué falta")
+    cita_norma: str = Field(description="Fragmento literal del punto IS.I.OR con la obligación ausente")
+    confianza: float = Field(description="0 a 1")
+
+
+class RespuestaCobertura(BaseModel):
+    faltantes: list[FaltanteLLM] = Field(description="Vacía si no falta nada")
 
 
 # ---------------------------------------------------------------- Normativa
@@ -345,6 +406,12 @@ def _a_hallazgo(d: DefectoLLM, documento: str, candidatos: list[Requisito], para
     clausula = m.group(0) if m and m.group(0) in puntos else None
     traza = [f"auditor: {d.tipo} propuesto por el LLM (confianza {d.confianza:.2f})"]
     primero = citados[0]
+    declarada = next((p for p in RE_PUNTO.findall(primero.clausula_declarada or "") if p in puntos), None)
+    if d.tipo == TipoHallazgo.NO_VERIFICABLE.value and declarada and declarada != clausula:
+        # No verificable no discute el tema del requisito (eso sería Trazabilidad incorrecta): va con la cláusula que
+        # el propio requisito declara.
+        traza.append(f"auditor: No verificable con la cláusula declarada {declarada} (el LLM proponía {d.clausula})")
+        clausula = declarada
     citas = [Cita(clausula_id=f"{documento} {primero.id}", texto_literal=d.cita_literal, tipo=TipoClausula.DOCUMENTO)]
     if par:
         citas.append(Cita(clausula_id=f"{documento} {citados[1].id}", texto_literal=d.cita_norma,
@@ -403,14 +470,85 @@ def _lotes(requisitos: list[Requisito]) -> dict[str, list[list[Requisito]]]:
     """Prosa por documento en lotes de `TAM_LOTE`. Si el documento tiene requisitos con ID, solo se juzgan esos: sus
     apartados sueltos (introducción, definiciones…) son contexto, no obligaciones, y emparejarlos da contradicciones
     falsas. Los documentos sin IDs se juzgan por apartado."""
-    por_doc: dict[str, list[Requisito]] = defaultdict(list)
-    for r in requisitos:
-        if r.canal == "prosa":
-            por_doc[r.documento or "SIN-DOCUMENTO"].append(r)
+    por_doc = _prosa_por_doc(requisitos)
     for doc, rs in por_doc.items():
         con_id = [r for r in rs if not _es_apartado(r)]
         por_doc[doc] = con_id or rs
     return {doc: [rs[i:i + TAM_LOTE] for i in range(0, len(rs), TAM_LOTE)] for doc, rs in por_doc.items()}
+
+
+def _prosa_por_doc(requisitos: list[Requisito]) -> dict[str, list[Requisito]]:
+    """Toda la prosa (requisitos con ID y apartados) por documento; figuras, tablas y registros fuera."""
+    por_doc: dict[str, list[Requisito]] = defaultdict(list)
+    for r in requisitos:
+        if r.canal == "prosa":
+            por_doc[r.documento or "SIN-DOCUMENTO"].append(r)
+    return dict(por_doc)
+
+
+def _num_apartado(texto: str) -> str | None:
+    m = re.search(r"\d+(?:\.\d+)*", texto or "")
+    return m.group(0) if m else None
+
+
+def _puntos_declarados(rs: list[Requisito]) -> set[str]:
+    return {p for r in rs for p in RE_PUNTO.findall(r.clausula_declarada or "")}
+
+
+def mensaje_cobertura(doc: str, tipo: str, rs: list[Requisito]) -> str | None:
+    """Requisitos del documento agrupados por apartado, con los puntos que declara cada apartado. None si el
+    documento no declara ningún punto IS.I.OR (no hay contra qué medir su cobertura) o tiene menos de 2 unidades."""
+    if len(rs) < 2 or not _puntos_declarados(rs):
+        return None
+    apartados = {r.seccion: r for r in rs if _es_apartado(r) and r.seccion}
+    con_id = [r for r in rs if not _es_apartado(r)]
+    bloques: dict[str, list[str]] = defaultdict(list)
+    for r in con_id or rs:
+        bloques[_num_apartado(r.seccion or r.ubicacion or "") or "?"].append(f"- {_ubicacion(r)}: {r.texto}")
+    lineas = []
+    for num, items in bloques.items():
+        cab = apartados.get(num)
+        declara = (cab.clausula_declarada if cab and cab.clausula_declarada else
+                   " / ".join(sorted({p for r in con_id if _num_apartado(r.seccion or "") == num
+                                      for p in RE_PUNTO.findall(r.clausula_declarada or "")})))
+        lineas.append(f"### §{num}" + (f" (declara {declara})" if declara else "") + "\n" + "\n".join(items))
+    return f"Documento: {doc}\nTipo de documento: {tipo}\n\nRequisitos por apartado:\n\n" + "\n\n".join(lineas) + "\n"
+
+
+def _a_hallazgo_cobertura(f: FaltanteLLM, documento: str, rs: list[Requisito], puntos: set[str]) -> Hallazgo | None:
+    """Ubicación con el formato de la clave: 'Capítulo N (documento completo)' si el documento tiene requisitos con ID
+    (N = su capítulo); si está organizado por apartados, el '§N' que indica el LLM, si existe en el documento."""
+    m = RE_PUNTO.search(f.clausula.replace(" ", ""))
+    clausula = m.group(0) if m else None
+    if clausula not in puntos or clausula not in _puntos_declarados(rs):
+        log.info("auditor: cobertura descartada, %s no es un punto que declare %s", f.clausula, documento)
+        return None
+    con_id = [r for r in rs if not _es_apartado(r)]
+    if con_id:
+        capitulos = Counter((_num_apartado(r.seccion or "") or "").split(".")[0] for r in con_id)
+        capitulo = capitulos.most_common(1)[0][0]
+        if not capitulo:
+            return None
+        ubicacion, rid = f"Capítulo {capitulo} (documento completo)", f"Capítulo {capitulo}"
+    else:
+        num = _num_apartado(f.apartado)
+        unidad = next((r for r in rs if num and _num_apartado(r.seccion or r.ubicacion or "") == num), None)
+        if unidad is None:
+            log.info("auditor: cobertura descartada, el apartado %s no existe en %s", f.apartado, documento)
+            return None
+        ubicacion, rid = f"§{num}", unidad.id
+    confianza = min(max(f.confianza, 0.0), 1.0)
+    traza = [f"auditor: cobertura faltante «{f.obligacion}» ({clausula}, confianza {confianza:.2f})"]
+    veredicto = Veredicto.NO_CUMPLE
+    if confianza < UMBRAL_CONFIANZA:
+        veredicto = Veredicto.REVISAR
+        traza.append("auditor: confianza baja → Requiere revisión")
+    return Hallazgo(
+        id="A-000", tipo=TipoHallazgo.COBERTURA, requisito_ids=[rid], veredicto=veredicto,
+        justificacion=f.justificacion, confianza=confianza, documento=documento, ubicacion=ubicacion,
+        clausula=clausula, canal="prosa", origen="auditor", traza=traza,
+        citas=[Cita(clausula_id=clausula, texto_literal=f.cita_norma, tipo=TipoClausula.NORMA)],
+    )
 
 
 def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
@@ -433,24 +571,39 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
     sistema = mensaje_sistema(normas, parametros, estandar)
     sistema_pares = PROMPT_CONTRADICCIONES.format(puntos="\n".join(f"- {c.id}: {c.titulo}" for c in normas))
 
-    tareas = []  # (documento, candidatos, mensajes, par)
+    sistema_cobertura = PROMPT_COBERTURA.format(normas=_texto_normas(normas))
+    esquemas = {"lote": RespuestaLote, "pares": RespuestaLote, "cobertura": RespuestaCobertura}
+
+    def mensajes(sist: str, usuario: str) -> list[dict]:
+        return [{"role": "system", "content": sist}, {"role": "user", "content": usuario}]
+
+    tareas = []  # (documento, candidatos, mensajes, clase)
+    prosa = _prosa_por_doc(requisitos)
     for doc, lotes in _lotes(requisitos).items():
         tipo = _tipo_documento(doc, docs)
         for lote in lotes:
             usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo, requisitos="\n".join(map(_texto_requisito, lote)))
-            tareas.append((doc, lote, [{"role": "system", "content": sistema}, {"role": "user", "content": usuario}], False))
+            tareas.append((doc, lote, mensajes(sistema, usuario), "lote"))
         todos = [r for lote in lotes for r in lote]
         if len(todos) >= 2:
             usuario = PROMPT_LOTE.format(documento=doc, tipo=tipo, requisitos="\n".join(map(_texto_requisito, todos)))
-            tareas.append((doc, todos, [{"role": "system", "content": sistema_pares}, {"role": "user", "content": usuario}], True))
+            tareas.append((doc, todos, mensajes(sistema_pares, usuario), "pares"))
+        if usuario_cob := mensaje_cobertura(doc, tipo, prosa[doc]):
+            tareas.append((doc, prosa[doc], mensajes(sistema_cobertura, usuario_cob), "cobertura"))
 
     with ThreadPoolExecutor(max_workers=MAX_PARALELO) as pool:
-        respuestas = list(pool.map(lambda t: _llamar_con_cache(t[2], RespuestaLote, cache), tareas))
+        respuestas = list(pool.map(lambda t: _llamar_con_cache(t[2], esquemas[t[3]], cache), tareas))
 
     mejores: dict[tuple[str, str], Hallazgo] = {}
-    for (doc, candidatos, _, par), resp in zip(tareas, respuestas):
-        for d in resp.defectos if resp else []:
-            h = _a_hallazgo(d, doc, candidatos, parametros, puntos, par, estandar, normas)
+    for (doc, candidatos, _, clase), resp in zip(tareas, respuestas):
+        if resp is None:
+            continue
+        if clase == "cobertura":
+            nuevos = [_a_hallazgo_cobertura(f, doc, candidatos, puntos) for f in resp.faltantes]
+        else:
+            nuevos = [_a_hallazgo(d, doc, candidatos, parametros, puntos, clase == "pares", estandar, normas)
+                      for d in resp.defectos]
+        for h in nuevos:
             if h is None:
                 continue
             clave = (doc, h.ubicacion)

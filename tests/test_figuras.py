@@ -271,3 +271,15 @@ def test_nodo_sin_exportar_figuras_ni_figuras_json_no_cambia_nada(tmp_path, monk
     monkeypatch.setattr(figuras, "NORMATIVA", tmp_path / "no_hay.json")
     estado = {"requisitos": [req_extractor(1, "2.3")], "documentos_info": [Documento(codigo="X", ruta="x.pdf")]}
     assert figuras.nodo(estado) == {}
+
+
+def test_nodo_avisa_si_alguna_figura_se_queda_sin_revisar(carpeta, tmp_path, monkeypatch):
+    monkeypatch.setattr(figuras, "vision_azure", VisionSimulada(falla_en="Figura 1 (§2.3)"))
+    monkeypatch.setattr(figuras, "FIGURAS_JSON", carpeta / "figuras.json")
+    monkeypatch.setattr(figuras, "CACHE", tmp_path / "cache.json")
+    monkeypatch.setattr(figuras, "NORMATIVA", tmp_path / "no_hay.json")
+    res = figuras.nodo({"requisitos": [req_extractor(1, "2.3"), req_extractor(2, "3.1")]})
+    assert res["avisos"] == ["figuras: 1 de 2 figuras sin revisar (falla la visión o falta su PNG; detalle en el log de figuras)"]
+    monkeypatch.setattr(figuras, "vision_azure", VisionSimulada())
+    monkeypatch.setattr(figuras, "CACHE", tmp_path / "otra.json")
+    assert "avisos" not in figuras.nodo({"requisitos": [req_extractor(1, "2.3")]})

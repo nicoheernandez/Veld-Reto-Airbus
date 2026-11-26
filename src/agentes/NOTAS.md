@@ -135,3 +135,19 @@
 - Medición (C2L/MPS/MDR, extractor de main): auditor solo 14/14, P 1,00 · R 0,24 · F1 0,39, cláusula 100 %;
   combinado con reglas F1 0,69. Corpus completo: 1 635 unidades → 259 llamadas, ~8 min.
 - Pendiente: No verificable, Trazabilidad incorrecta (cláusula declarada que no corresponde) y Cobertura faltante.
+
+### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
+La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
+Los huecos de C2L y MPS son **un requisito de la plantilla que se ha quitado de un SRS**. MPS no tiene el requisito de
+recuperación que sí tienen C2L-SEC-040 y MDR-SEC-047, y C2L no tiene «medida de tratamiento con responsable y plazo»,
+que sí está en MPS-SEC-011 y MDR-SEC-010. Mirando solo ese documento, el LLM lo da por cubierto porque hay requisitos
+parecidos alrededor. Probé a obligarle a revisar punto por punto y fue peor: entre 15 y 20 «faltantes» por documento,
+y seguía sin encontrar estos dos.
+
+Propuesta: **comparar con los documentos hermanos de la misma familia**.
+- Código: busca los requisitos que tienen equivalente en la mayoría de los SRS y no en este. Compara textos sin el
+  nombre del subsistema, en todo el documento y no solo en el mismo apartado.
+- LLM: recibe esos candidatos y decide cuál es una obligación sustantiva de los puntos que declara el documento.
+- Cláusula: la que declara el requisito de la plantilla.
+Generaliza al corpus oculto (misma estructura, 10 SRS) y no añade llamadas, porque los candidatos van en la llamada de
+cobertura que ya existe. Con esto la cláusula de la cobertura debería pasar de 1 de 3 a 3 de 3.

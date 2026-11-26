@@ -9,9 +9,10 @@
 - 25/11 noche · Informe HTML (paso 12, `html.py`): familias × tipos, cláusulas, documentos y detalle con el texto resaltado, en un solo archivo sin JavaScript. Sus cifras son las del CSV: un defecto = una fila (`elegir`).
 - 25/11 noche · Lo que no se ha podido leer se ve (`lote`): con los 75 PDF y sin OCR, 13 escaneados no tienen requisitos. El informe y el panel los marcan «sin auditar» en vez de no nombrarlos.
 - 25/11 noche · Un PDF dañado no deja el CSV vacío: el grafo se lo salta con un aviso, y sale «sin auditar» con el nombre de su archivo (`ilegibles`).
+- 26/11 · `escribir_csv` escribe en un temporal y lo cambia por el anterior con `os.replace`: un corte nunca deja un CSV a medias. Si está abierto (Excel), reintenta dos veces y va a `respuestas_<hora>.csv`. Con `parcial=True` (CSV progresivo del grafo, tras cada etapa) solo sustituye si pasa `validar_csv` y nunca cambia de nombre.
 
 ## Pendiente
-- CSV progresivo por documento (paso 10).
+- CSV progresivo por documento (paso 10): hoy es por etapa; si se corta el auditor se pierde lo de esa etapa.
 
 ## Decisiones
 - Lo que el revisor rechaza no sale en el CSV. Un «Requiere revisión» solo sale si el revisor lo corrige a «No cumple» y tiene citas. Un hallazgo sin documento tampoco: se apunta en `errores`.

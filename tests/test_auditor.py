@@ -53,8 +53,9 @@ def _defecto(ubicacion, tipo="No cumple", clausula="IS.I.OR.210", confianza=0.9,
 class LLMFalso:
     """Responde según el mensaje de sistema: lote normal o búsqueda de contradicciones."""
 
-    def __init__(self, lote=None, pares=None, fallos=0):
+    def __init__(self, lote=None, pares=None, fallos=0, cobertura=None):
         self.lote, self.pares, self.fallos, self.llamadas = lote or {}, pares or [], fallos, []
+        self.cobertura = cobertura or []
 
     def __call__(self, mensajes, esquema):
         self.llamadas.append(mensajes)
@@ -62,6 +63,9 @@ class LLMFalso:
             self.fallos -= 1
             raise ValueError("JSON inválido")
         usuario = mensajes[1]["content"]
+        uso = {"entrada": 100, "salida": 10, "razonamiento": 0, "segundos": 0.1}
+        if esquema is auditor.RespuestaCobertura:
+            return auditor.RespuestaCobertura(faltantes=self.cobertura), uso
         if mensajes[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]):
             defectos = self.pares
         else:
@@ -90,9 +94,10 @@ def test_lotes_por_documento_y_una_llamada_de_contradicciones(llm):
     falso = llm()
     reqs = [_req(i) for i in range(1, 24)] + [_req(1, doc="SRS-SEC-OTRO")] + [_req(50, canal="tabla")]
     assert _auditar(reqs) == []
-    # SRS-SEC-DEMO: 23 → 3 lotes + 1 de pares; SRS-SEC-OTRO: 1 lote y sin pares (un solo requisito); tablas fuera
-    assert len(falso.llamadas) == 5
-    assert auditor.consumo["llamadas"] == 5 and auditor.consumo["entrada"] == 500
+    # SRS-SEC-DEMO: 23 → 3 lotes + 1 de pares + 1 de cobertura; SRS-SEC-OTRO: 1 lote (un solo requisito: ni pares
+    # ni cobertura); tablas fuera
+    assert len(falso.llamadas) == 6
+    assert auditor.consumo["llamadas"] == 6 and auditor.consumo["entrada"] == 600
 
 
 def test_prompt_lleva_normas_parametros_y_tipo_de_documento(llm):
@@ -271,3 +276,55 @@ def test_solo_entra_la_prosa_figuras_tablas_y_registros_no(llm):
     _auditar([figura, fila, cruce, _req(1)])
     assert len(falso.llamadas) == 1 and "«DEM-SEC-001 (§6.1)»" in falso.llamadas[0][1]["content"]
     assert all(x not in falso.llamadas[0][1]["content"] for x in ("Figura 1", "VUL-2026-001", "CRU-SEC-001"))
+
+
+# ---------------------------------------------------------------- Cobertura faltante (una llamada por documento)
+
+
+def _faltante(clausula="IS.I.OR.210", apartado="§6.2", confianza=0.9):
+    return auditor.FaltanteLLM(obligacion="tratamiento", clausula=clausula, apartado=apartado,
+                               justificacion="Evalúa riesgos pero no exige tratarlos.",
+                               cita_norma="texto de la norma", confianza=confianza)
+
+
+def test_cobertura_en_documento_con_ids_va_al_capitulo(llm):
+    falso = llm(cobertura=[_faltante()])
+    [h] = _auditar([_req(1), _req(2)])
+    assert h.tipo.value == "Cobertura faltante" and h.clausula == "IS.I.OR.210"
+    assert h.ubicacion == "Capítulo 6 (documento completo)" and h.veredicto == Veredicto.NO_CUMPLE
+    assert h.citas[0].clausula_id == "IS.I.OR.210" and h.citas[0].tipo.value == "norma"
+    [cob] = [m for m in falso.llamadas if m[0]["content"].startswith(auditor.PROMPT_COBERTURA[:200])]
+    assert "### §6.1 (declara IS.I.OR.210)" in cob[1]["content"] and "El sistema registrará los accesos." in cob[1]["content"]
+
+
+def test_cobertura_de_un_punto_no_declarado_se_descarta(llm):
+    llm(cobertura=[_faltante(clausula="IS.I.OR.230")])  # el documento solo declara IS.I.OR.210
+    assert _auditar([_req(1), _req(2)]) == []
+
+
+def test_cobertura_en_documento_por_apartados_va_al_apartado(llm):
+    pol = [Requisito(id=f"§{n}", texto=t, documento="POL-DEMO", ubicacion=f"§{n}", seccion=str(n),
+                     clausula_declarada="IS.I.OR.205") for n, t in ((4, "Se identificarán los activos."),
+                                                                     (5, "Se evaluará la probabilidad de cada amenaza."))]
+    llm(cobertura=[_faltante(clausula="IS.I.OR.205", apartado="§5"), _faltante(clausula="IS.I.OR.205", apartado="§9")])
+    [h] = _auditar(pol)  # el §9 no existe en el documento: se descarta
+    assert h.ubicacion == "§5" and h.requisito_ids == ["§5"]
+
+
+def test_sin_puntos_declarados_no_hay_llamada_de_cobertura(llm):
+    falso = llm(cobertura=[_faltante()])
+    reqs = [r.model_copy(update={"clausula_declarada": None}) for r in (_req(1), _req(2))]
+    assert _auditar(reqs) == []
+    assert all(not m[0]["content"].startswith(auditor.PROMPT_COBERTURA[:200]) for m in falso.llamadas)
+
+
+def test_no_verificable_del_lote_se_convierte(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="No verificable")})
+    [h] = _auditar([_req(1)])
+    assert h.tipo.value == "No verificable" and h.ubicacion == "DEM-SEC-001 (§6.1)"
+
+
+def test_no_verificable_usa_la_clausula_declarada_por_el_requisito(llm):
+    llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001", tipo="No verificable", clausula="IS.I.OR.205")})
+    [h] = _auditar([_req(1)])  # _req declara IS.I.OR.210
+    assert h.clausula == "IS.I.OR.210" and any("cláusula declarada" in t for t in h.traza)

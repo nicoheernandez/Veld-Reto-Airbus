@@ -5,6 +5,8 @@ Sin red: el extractor y el auditor reales se simulan con monkeypatch y las salid
 
 import csv
 import json
+import re
+import threading
 import uuid
 
 import pytest
@@ -547,11 +549,12 @@ def test_si_el_grafo_revienta_se_rescata_el_csv(simular, salida, normativa, monk
     assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
 
 
-def test_ctrl_c_deja_el_csv_con_lo_que_habia(simular, salida, normativa, monkeypatch):
+@pytest.mark.parametrize("tiempo_max", [None, 5])  # con límite, el grafo corre en otro hilo: tiene que ser igual
+def test_ctrl_c_deja_el_csv_con_lo_que_habia(simular, salida, normativa, monkeypatch, tiempo_max):
     simular([REQ, RECOMENDACION], [hallazgo()])
     monkeypatch.setattr(critico, "consistencia", falla(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        ejecutar(modo_lote=True)
+        ejecutar(modo_lote=True, tiempo_max=tiempo_max)
     assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
 
 
@@ -562,6 +565,154 @@ def test_tiempos_y_log_por_etapa(salida):
     assert all(f"{etapa}: " in texto for etapa in grafo.ETAPAS)
     assert f"{len(final['requisitos'])} requisitos · {len(final['hallazgos'])} hallazgos" in texto
     assert not grafo.log.handlers  # no se quedan abiertos
+
+
+# ---------------------------------------------------------------- CSV progresivo
+
+
+def mirar_csv(monkeypatch, carpeta, modulo, funcion, vistos):
+    """Cada vez que se llama a `modulo.funcion`, apunta antes las ubicaciones que tiene ya respuestas.csv."""
+    original = getattr(modulo, funcion)
+
+    def espia(*args, **kw):
+        vistos.append(ubicaciones(carpeta))  # y que es válido
+        return original(*args, **kw)
+
+    monkeypatch.setattr(modulo, funcion, espia)
+
+
+def test_el_csv_se_reescribe_valido_tras_cada_etapa(simular, salida, normativa, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    vistos = []
+    mirar_csv(monkeypatch, salida, reglas, "nodo", vistos)  # tras el auditor y las figuras
+    mirar_csv(monkeypatch, salida, critico, "consistencia", vistos)  # tras las reglas y la trazabilidad
+    ejecutar(modo_lote=True)
+    assert vistos == [{"DEM-SEC-001 (§6.1)"}, {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}]
+    log = (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert re.search(r"INFO extractor: [\d.]+ s · 2 requisitos · 0 hallazgos · CSV 0 filas", log)
+    assert re.search(r"INFO reglas: [\d.]+ s · 2 requisitos · 2 hallazgos · CSV 2 filas", log)
+    assert re.search(r"INFO informe: [\d.]+ s · 2 requisitos · 2 hallazgos\n", log)  # el informe escribe el final
+
+
+def test_el_csv_parcial_filtra_las_citas_como_el_final(simular, salida, monkeypatch):
+    inventada = Cita(clausula_id="IS.I.OR.245", texto_literal="esto no lo dice la norma")
+    simular([REQ], [hallazgo(citas=[inventada])])
+    vistos = []
+    mirar_csv(monkeypatch, salida, reglas, "nodo", vistos)  # antes de pasar por la trazabilidad
+    final = correr()
+    assert vistos == [set()] and ubicaciones(salida) == set()
+    assert final["hallazgos"][0].veredicto == "Requiere revisión"
+
+
+def test_si_el_csv_parcial_no_se_puede_escribir_la_auditoria_sigue(simular, salida, monkeypatch, caplog):
+    simular([REQ], [hallazgo()])
+    monkeypatch.setattr(grafo, "entregar", falla(PermissionError(13, "abierto en Excel")))
+    final = correr()
+    assert final["errores"] == [] and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}  # el final lo escribe el informe
+    assert "CSV parcial: no se ha podido escribir, se queda el anterior (PermissionError" in caplog.text
+
+
+# ---------------------------------------------------------------- Límite de tiempo (--tiempo-max)
+
+LIMITE = 0.02  # minutos: 1,2 s, de sobra para las etapas simuladas que no se cuelgan
+
+
+class Colgadas:
+    """Funciones que se quedan esperando, como una llamada al LLM que no vuelve, hasta `soltar()`."""
+
+    def __init__(self, monkeypatch):
+        self.monkeypatch, self.evento, self.llamadas = monkeypatch, threading.Event(), []
+
+    def colgar(self, modulo, funcion, devuelve=None):
+        def colgada(*args, **kw):
+            self.llamadas.append(funcion)
+            self.evento.wait(30)
+            return devuelve
+
+        self.monkeypatch.setattr(modulo, funcion, colgada, raising=False)
+
+    def soltar(self):
+        """Suelta las colgadas y espera a que acaben los hilos cortados."""
+        self.evento.set()
+        for hilo in threading.enumerate():
+            if hilo.name.startswith(grafo.HILO):
+                hilo.join(10)
+
+
+@pytest.fixture
+def colgadas(monkeypatch):
+    c = Colgadas(monkeypatch)
+    yield c
+    c.soltar()  # antes de deshacer los monkeypatch: los hilos cortados aún los usan
+
+
+def test_al_agotar_el_tiempo_se_cierra_sin_llm_con_lo_que_habia(simular, salida, normativa, colgadas):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    colgadas.colgar(auditor, "nodo", devuelve={"hallazgos": [hallazgo()]})
+    final, _ = ejecutar(modo_lote=True, tiempo_max=LIMITE)
+    assert colgadas.llamadas == ["nodo"]  # el cierre no vuelve a llamar al auditor
+    assert ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"} and final["informe"] and not final.get("error_grave")
+    [error] = final["errores"]
+    assert error.startswith(f"Tiempo agotado (--tiempo-max {LIMITE:g} min) durante «auditor»: se cierra con lo que había")
+    assert final["avisos"] == []  # no es «desactivado por opción»
+    assert f"ERROR {error}" in (salida / "ejecucion.log").read_text(encoding="utf-8")
+    assert {"documentos_info.json", "informe.html"} <= {p.name for p in salida.iterdir()}  # el informe también sale
+    colgadas.soltar()  # el auditor vuelve con su hallazgo, tarde
+    assert not grafo.quedan_hilos() and ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}  # lo cortado no escribe
+
+
+def test_si_el_tiempo_se_agota_al_reevaluar_se_mantiene_el_veredicto(simular, salida, normativa, colgadas):
+    simular([REQ], [hallazgo(confianza=0.4)])  # dudoso: el crítico pide reevaluarlo
+    colgadas.colgar(auditor, "reevaluar")
+    final, _ = ejecutar(modo_lote=True, tiempo_max=LIMITE)
+    [h] = final["hallazgos"]
+    assert h.veredicto == "No cumple" and ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}
+    assert f"Tiempo agotado (--tiempo-max {LIMITE:g} min) durante «auditor»: no se reevalúa, se mantiene el veredicto" in h.traza
+
+
+def test_si_el_tiempo_se_agota_en_la_extraccion_el_csv_sale_vacio_y_es_grave(simular, salida, normativa, corpus, colgadas,
+                                                                              capsys):
+    simular()  # lo que pide el grafo tras el nodo del extractor, cuando se suelte
+    colgadas.colgar(extractor, "nodo", devuelve={"requisitos": [RECOMENDACION]})
+    assert grafo.main([str(corpus), "--tiempo-max", str(LIMITE)]) == 1
+    assert ubicaciones(salida) == set()
+    assert f"Tiempo agotado (--tiempo-max {LIMITE:g} min) durante «extractor»" in capsys.readouterr().err
+
+
+def test_si_el_cierre_tampoco_acaba_queda_el_csv_de_la_ultima_etapa(simular, salida, normativa, colgadas, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    monkeypatch.setattr(grafo, "RESERVA_CIERRE", 0.5)
+    colgadas.colgar(figuras, "nodo")  # se corta en las figuras, con el auditor ya hecho
+    colgadas.colgar(reglas, "nodo")  # y el cierre se cuelga en las reglas
+    final, _ = ejecutar(modo_lote=True, tiempo_max=LIMITE)
+    assert "el cierre tampoco ha terminado en 0.5 s" in final["error_grave"]
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)"}  # lo del auditor, con las citas comprobadas
+
+
+def test_con_tiempo_de_sobra_el_limite_no_cambia_nada(simular, salida, normativa):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    sin, _ = ejecutar(modo_lote=True)
+    con, _ = ejecutar(modo_lote=True, tiempo_max=5)
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"} and not grafo.quedan_hilos()
+    assert (con["errores"], con["avisos"], con.get("error_grave")) == ([], [], None)
+    assert [(h.id, h.veredicto) for h in con["hallazgos"]] == [(h.id, h.veredicto) for h in sin["hallazgos"]]
+
+
+def test_cli_tiempo_max_cierra_valida_y_sale_con_0(simular, salida, normativa, corpus, colgadas, capsys):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    colgadas.colgar(auditor, "nodo", devuelve={"hallazgos": []})
+    assert grafo.main([str(corpus), "--tiempo-max", str(LIMITE)]) == 0
+    texto = capsys.readouterr().out
+    assert f"Errores (1):\n  Tiempo agotado (--tiempo-max {LIMITE:g} min) durante «auditor»" in texto
+    assert "Filas del CSV: 1" in texto and "Formato del CSV: OK" in texto
+    assert grafo.quedan_hilos()  # el auditor sigue colgado: por eso `python -m src.grafo` sale con os._exit
+
+
+@pytest.mark.parametrize("valor", ["0", "-3", "nan"])
+def test_cli_tiempo_max_tiene_que_ser_positivo(capsys, valor):
+    with pytest.raises(SystemExit):
+        grafo.main(["--demo", "--tiempo-max", valor])
+    assert "--tiempo-max" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- CLI desatendida
