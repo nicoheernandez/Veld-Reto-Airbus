@@ -138,18 +138,34 @@ de `src/esquemas.py`; integración en `main` en ventanas fijas, con los tests en
 
 ## 7. Resultados
 
-| Versión | Fecha | F1 sin núcleo | Precisión | Recall | Cláusula correcta | F1 con núcleo | Tiempo (75 PDF) |
+Puntuador oficial sobre los 75 PDF. Detalle de cada medida (aciertos, tiempo por etapa, semilla) en
+`evaluacion/NOTAS.md`, sección «Evolución de la referencia».
+
+| Versión | Fecha · commit | F1 sin núcleo | Precisión | Recall | Cláusula correcta | F1 con núcleo | Tiempo (75 PDF) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Solo reglas, nivel 1 | [PENDIENTE] | | | | | | |
-| Fase A (75 PDF) | [PENDIENTE] | | | | | | |
-| Fase B (MVP cerrado) | [PENDIENTE] | | | | | | |
-| Entrega final | [PENDIENTE] | | | | | | |
+| Fase A: solo reglas | 25/11 23:21 · `0da0181` | 0,386 | 0,827 | 0,251 | 93 % | 0,356 | 231 s en frío |
+| Fase B: auditor, OCR, figuras y cruces | 26/11 08:59 · `88a9ced` | 0,682 | 0,948 | 0,532 | 97 % | 0,642 | 404 s en frío |
+| Integración de las 11:00 (registros, cobertura, OCR) | 26/11 10:04 · `9cf3548` | 0,818 | 0,992 | 0,696 | 98 % | 0,764 | — |
+| + Trazabilidad incorrecta del auditor | 26/11 10:05 · `9cf3548` + issue-23 | 0,833 | 1,000 | 0,713 | 98 % | 0,777 | — |
+| Entrega final | [PENDIENTE: tras la tanda de las 14:00] | | | | | | |
 
-Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido».
-[PENDIENTE: recall por canal y por familia de la versión final, y qué falta para llegar.]
+Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido»; lo superamos desde la
+fase B. Desde el jueves a las 09:30 medimos con `PYTHONHASHSEED=0`: sin fijarla, el orden de un `set` movía el F1
+±0,005 entre ejecuciones del mismo código y una rama parecía mejor o peor por azar.
 
-**Coste y tiempo.** [PENDIENTE: latencia y tokens por llamada (`evaluacion/latencia.py`), TPM/RPM del despliegue,
-tokens y segundos por documento y por familia, coste estimado por documento.]
+**Qué aporta cada pieza** (main `88a9ced`, sin núcleo): solo reglas 0,557 · reglas + auditor 0,641 · reglas +
+visión 0,593 · todo 0,682. El auditor suma 16 aciertos y la visión 7 (las 7 figuras con defecto, 0 falsos positivos).
+
+**Dónde estamos y qué falta** (última medida, sin núcleo). Por canal: prosa 33/35 · cruzado 41/47 · figura 7/7 ·
+tabla 41/82. Por familia: registros 61/61 · especificaciones 49/58 · riesgos 9/15 · proveedores 0/18 · verificación
+1/7 · interfaces 1/5 · auditorías 1/7. Lo que falta está en las tablas: la extracción las lee bien (cobertura 85 %
+sin OCR y el resto con OCR), pero faltan reglas para las respuestas de las declaraciones de proveedores y para los
+cruces tabla ↔ requisito; el auditor solo juzga prosa.
+
+**Coste y tiempo.** Los 75 PDF en frío tardan 404 s (extractor 66 s, auditor 250 s, figuras 70 s, reglas 4 s),
+muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
+por llamada. Cuota del despliegue: 4 875 peticiones y 4,9 M tokens por minuto, lejos de ser el límite.
+[PENDIENTE: tokens por documento y coste estimado.]
 
 ## 8. Trazabilidad y explicabilidad
 
@@ -171,7 +187,18 @@ y cuándo, resumen por familia y tipo, cláusulas más incumplidas, métricas, e
   en nombre de nadie. Ante la duda, «Requiere revisión».
 - **Privacidad:** todo dentro del Azure de la plataforma; documentos sintéticos; claves solo en `.env`.
 - **Juego limpio:** la clave de desarrollo solo se usa para medir; no entra en el código ni en los prompts.
-- **Límites conocidos:** [PENDIENTE: qué tipos de defecto o familias se nos escapan y por qué.]
+- **Límites conocidos:**
+  - **La visión de figuras no es determinista.** El modelo no admite temperatura 0 y en el corpus oculto no hay
+    caché. En 4 pasadas sin caché, la Figura 3 (§2.5) de SRS-SEC-MDR, defecto real de la clave, sale 1 de 4 veces
+    (6–7 de las 7 figuras con defecto por pasada, 0 falsos positivos). Un prompt más estricto, que obliga a listar
+    cada afirmación de la prosa antes de comparar, la deja estable en 7/7, pero mete unos 6 falsos positivos fuera
+    de la clave; unir dos pasadas tampoco compensa. Nos quedamos con el prompt actual.
+  - Tres figuras del núcleo no se detectan porque la prosa de su apartado no enumera lo que falta (p. ej. un ciclo
+    PDCA sin «Actuar»): señalarlas exigiría que el modelo opinara sin texto que lo respalde.
+  - Declaraciones de proveedores (0 de 18 en la clave) y buena parte de los defectos de tablas (41 de 82): la
+    extracción los tiene, pero falta la regla o el cruce que los detecte.
+  - La precisión medida (1,000) solo vale para los 14 documentos con clave; fuera salen 5,4 hallazgos por
+    documento frente a 9,1 dentro. [PENDIENTE: precisión estimada con la revisión de 30 filas sin clave.]
 
 ## 11. Siguientes pasos
 

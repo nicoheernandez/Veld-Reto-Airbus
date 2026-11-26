@@ -11,6 +11,29 @@ La que cuenta para la nota es la de **sin núcleo**; objetivo de la organizació
   - Sobreajuste: 4,55 hallazgos por documento sin clave frente a 7,12 en los de la clave; no hay señal de que las reglas solo funcionen en los documentos con clave.
 - 2026-11-26 08:59 · main-88a9ced completo en frío (ensayo) (88a9ced) · sin núcleo: F1 0.682 · P 0.948 · R 0.532 · cláusula 97% · 91/171 · con núcleo: F1 0.642 · P 0.954 · R 0.484 · cláusula 96% · 103/213 · fuera de clave 222 hallazgos en 45 docs · grafo 404 s
 
+## Evolución de la referencia (puntuador oficial, 75 PDF)
+La que cuenta es **sin núcleo** (171 defectos). Desde el 26/11 09:30 se mide con `PYTHONHASHSEED=0` (`medir --semilla`):
+antes, el orden de un `set` en la regla de recuento movía el F1 ±0,005 entre ejecuciones del mismo código.
+«En frío» = cachés apartadas (extracción, OCR, auditor y figuras); «con caché» = mismo código ya ejecutado.
+
+| Fecha y hora | Commit | Qué hay | F1 | P | R | Cláusula | Aciertos | F1 con núcleo | Tiempo 75 PDF |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 25/11 23:21 | main `0da0181` | Solo reglas (auditor sin implementar; sin OCR ni visión) | 0,386 | 0,827 | 0,251 | 93 % | 43/171 | 0,356 | 231 s en frío (puesto 5) · 8 s con caché |
+| 26/11 08:59 | main `88a9ced` | + auditor, OCR, figuras, cruces de registros, panel (ensayo en frío, sin semilla) | 0,682 | 0,948 | 0,532 | 97 % | 91/171 | 0,642 | **404 s en frío** (extractor 66 · auditor 250 · figuras 70 · reglas 4) |
+| 26/11 09:30 | main `88a9ced` | Lo mismo con semilla 0 (base comparable) | 0,677 | 0,929 | 0,532 | 97 % | 91/171 | 0,638 | 10 s con caché |
+| 26/11 10:04 | main `9cf3548` | + issue-32 `4ab3e84` (registros), 22 (cobertura y no verificable), 12 (OCR), 53, 42 | 0,818 | 0,992 | 0,696 | 98 % | 119/171 | 0,764 | 205 s (auditor con caché parcial) |
+| 26/11 10:05 | `9cf3548` + issue-23 `01b9955` (rama local) | + Trazabilidad incorrecta del auditor | 0,833 | 1,000 | 0,713 | 98 % | 122/171 | 0,777 | 12 s con caché |
+| (final) | | Tras la tanda de las 14:00 | | | | | | | |
+
+Contribución de cada pieza sobre main `88a9ced` (26/11 09:02, con caché, sin semilla; `--sin-auditor` y `--sin-figuras`):
+solo reglas 0,557 (P 0,932 · R 0,398) · reglas + auditor 0,641 (P 0,923 · R 0,491) · reglas + figuras 0,593 (P 0,915 ·
+R 0,439) · todo 0,682 (P 0,948 · R 0,532). El auditor aporta +16 aciertos y la visión +7 (7 de 7 figuras, 0 FP).
+
+Última medida (`9cf3548` + issue-23), recall por canal: prosa 33/35 · cruzado 41/47 · figura 7/7 · **tabla 41/82**.
+Por familia: 05_registros 61/61 · 01_especificaciones 49/58 · 08_riesgos 9/15 · **04_proveedores 0/18** ·
+06_verificación 1/7 · 07_interfaces 1/5 · 09_auditorías 1/7. Fuera de la clave: 5,44 hallazgos por documento frente a
+9,13 en los de la clave (pendiente de la revisión de 30 filas sin clave para estimar la precisión fuera).
+
 ## Cuota y latencia de Azure OpenAI
 (Paso 3 del puesto 4. Los límites TPM/RPM salen del portal de Azure; la latencia, de `evaluacion/latencia.py`.)
 Medido el 25/11 a las 20:40 con `evaluacion/latencia.py` (3 llamadas mínimas con salida estructurada) y las
