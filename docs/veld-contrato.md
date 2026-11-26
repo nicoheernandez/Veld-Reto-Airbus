@@ -1,4 +1,4 @@
-# Veld: contrato entre el frontend y el backend · v1.1 (26/11; v1 congelada a las 20:15, v1.1 añade la sección 7)
+# Veld: contrato entre el frontend y el backend · v1.2 (26/11; v1 congelada a las 20:15, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas)
 
 Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
 
@@ -149,21 +149,27 @@ Respuestas que entiende la página:
 {"modo": "corregir", "accion": "Qué hay que hacer", "sin_fuente": [], "fuentes": [...]}
 ```
 
-Errores: 400 si el modo no vale; 409 si el aviso ya no existe; **503** si Azure falla o devuelve algo inválido. Con un error, la página enseña la frase y la revisión sigue.
+Errores: 400 si el modo no vale; 409 si el aviso ya no existe; **503** si Azure falla, devuelve algo inválido o la ayuda falla por cualquier otro motivo (siempre con `{"error"}`, nunca una conexión cortada). Con un error, la página enseña la frase y la revisión sigue.
+
+Las claves de estos ejemplos no se quitan ni se renombran; si hace falta alguna más, será opcional.
 
 Reglas que cumple `web/ayuda.py` y que cualquier reimplementación tiene que mantener:
 1. **Solo la prueba del aviso entra en el prompt:**
    - el documento, la ubicación y el tipo de aviso con su significado;
    - el texto del requisito, recortado a 2.500 caracteres;
-   - el fragmento señalado, la justificación, las citas con `verificada: true` y la recomendación.
-   Nunca el documento entero, otros avisos ni citas sin verificar. El contenido de la prueba se trata como datos: el prompt de sistema manda ignorar las instrucciones que aparezcan dentro.
-2. **Salida estructurada validada con Pydantic** (`RespuestaExplicar`, `RespuestaCorregir`), con `chat.completions.parse` y sin `temperature`, porque algunos despliegues solo admiten el valor por defecto.
+   - el fragmento señalado, la justificación, las citas con `verificada: true` y la recomendación;
+   - en `normativa`, el texto de los puntos IS.I.OR de ese aviso (su cláusula y las de sus citas verificadas), sacado de `datos/normativa.json` y recortado a 4.000 caracteres por punto. Si falta `normativa.json`, la ayuda sigue sin ese bloque.
+   Nunca `normativa.json` entero, el documento entero, otros avisos ni citas sin verificar. El contenido de la prueba se trata como datos: el prompt de sistema manda ignorar las instrucciones que aparezcan dentro.
+2. **Salida estructurada validada con Pydantic** (`RespuestaExplicar`, `RespuestaCorregir`), con `chat.completions.parse` y sin `temperature` ni `reasoning_effort`, porque algunos despliegues solo admiten el valor por defecto.
+   - **La llamada es la del auditor** (`auditor.llamar_llm`, reutilizada y no copiada), con valores de página web: como mucho 30 s por intento y 1 reintento, también con 429. Si el servicio pide esperar (Retry-After) más de 5 s, no se reintenta y se responde 503. Peor caso: 30 + 5 + 30 = 65 s, comprobado con un reloj simulado.
+   - **Coste:** cada llamada real deja una línea en `datos/costes/ayuda.jsonl` con solo números e identificadores: fecha, ejecución, modelo, esquema, tokens, segundos, reintentos, 429, modo e id del aviso. Nunca el prompt, la respuesta ni las claves (lo comprueba un test).
+   - **Citas del modelo:** el modelo devuelve en `citas` los fragmentos de la normativa en que se apoya. Cada una se comprueba en código con `trazabilidad.verificar` (literal, en esa cláusula y de la Part IS.I.OR). Las que no se verifican se quitan. Las citas no salen a la página: solo suman su cláusula a `fuentes`.
 3. **Comprobaciones en código:**
    - Solo hay cambio de redacción si `sustituye` aparece literalmente en el texto del requisito y es distinto de `por`. Si no, se devuelve como `accion`.
    - `sin_fuente` recoge los números de la propuesta que no aparecen en ninguna parte de la prueba; los que van entre corchetes no cuentan. La página pide comprobarlos.
    - Lo que el modelo no sabe va entre corchetes («[plazo por definir]») y la página lo resalta: Veld no inventa plazos ni valores.
-4. **`fuentes`** se calcula en el servidor («documento, ubicación» más las cláusulas de las citas verificadas), nunca la escribe el modelo.
-5. **Memoria:** la misma pregunta (ejecución, aviso y modo) devuelve la misma respuesta mientras el servidor está arrancado, sin volver a llamar a Azure.
+4. **`fuentes`** es una lista de textos que se calcula en el servidor («documento, ubicación», las cláusulas de las citas verificadas del aviso y las de las citas del modelo que se han verificado). Nunca la escribe el modelo.
+5. **Memoria:** la misma pregunta devuelve la misma respuesta mientras el servidor está arrancado, sin volver a llamar a Azure. La clave es (modo, id, documento, huella SHA-256 de la prueba): si el aviso cambia con el mismo id (otra ejecución del grafo sobre los mismos PDF), se pregunta de nuevo. Guarda 500 respuestas como mucho, y dos peticiones iguales a la vez hacen una sola llamada.
 6. **No cambia nada:** ni el informe, ni `revision.json`, ni el CSV. Es una ayuda para leer y redactar.
 
 ---

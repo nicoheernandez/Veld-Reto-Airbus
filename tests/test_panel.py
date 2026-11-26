@@ -52,7 +52,8 @@ def test_guardar_y_leer_quien_cuando_y_comentario(tmp_path):
     assert (d["A"].estado, d["A"].revisor, d["A"].comentario, d["A"].ubicacion) == ("aprobado", "Ana", "visto", "R-1 (§6.4)")
     assert (d["B"].estado, d["B"].revisor, d["B"].comentario) == ("rechazado", "Luis", None)
     assert datetime.fromisoformat(d["A"].fecha).tzinfo is not None
-    assert [f.name for f in tmp_path.iterdir()] == ["revision.json"]
+    # sin temporales ni cerrojos; el registro encadenado va aparte (issue-401)
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["revision.json", "revision_registro.jsonl"]
 
 
 def test_sin_archivo_no_hay_decisiones_y_el_formato_antiguo_se_ignora(tmp_path):
