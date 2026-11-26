@@ -178,7 +178,7 @@ def test_leer_log_separa_etapas_caidas_errores_y_tiempos(tmp_path):
     assert r["etapas_caidas"] == ["auditor"]
     assert r["errores"] == ["H-003 no sale en el CSV: le falta la ubicación"]
     assert r["tiempos"] == {"extractor": 30.0, "auditor": 30.5, "informe": 0.5}
-    assert leer_log(tmp_path / "no_existe.log") == {"etapas_caidas": [], "errores": [], "tiempos": {}}
+    assert leer_log(tmp_path / "no_existe.log") == {"etapas_caidas": [], "errores": [], "avisos": [], "tiempos": {}}
 
 
 def test_csv_de_esta_ejecucion_acepta_el_renombrado_y_no_uno_viejo(tmp_path):
@@ -216,3 +216,20 @@ def test_origenes_solo_de_lo_que_sale_en_el_csv_y_el_de_mas_confianza(tmp_path):
     ruta = tmp_path / "hallazgos.json"
     ruta.write_text(json.dumps(hallazgos), encoding="utf-8")
     assert origenes(ruta) == {("D", "R-01"): "regla:plazos"}
+
+
+def test_degradada_por_servicio_que_no_conecta_o_figuras_sin_revisar(tmp_path):
+    from evaluacion.medir import degradaciones, leer_log, linea_notas
+    log = tmp_path / "ejecucion.log"
+    log.write_text("10:00:00 WARNING figuras: 12 de 59 figuras sin revisar (falla la visión o falta su PNG; …)\n"
+                   "10:00:01 WARNING figuras desactivadas por opción\n"  # --sin-figuras es a propósito: no degrada
+                   "10:00:02 WARNING SUP-SEC-HAL: código tomado del nombre del archivo\n", encoding="utf-8")
+    consola = ("Servicios de Azure: chat configurado · visión configurado · OCR SIN CONFIGURAR (falta AZURE_DOCINTEL_KEY)\n"
+               "  chat: conecta (1.2 s)\n  visión: NO CONECTA: 401\n")
+    d = degradaciones(consola, leer_log(log)["avisos"])
+    assert d == ["OCR sin servicio", "visión sin servicio", "figuras: 12 de 59 figuras sin revisar"]
+    assert degradaciones("Servicios de Azure: chat configurado\n  chat: conecta (1 s)\n", []) == []
+    r = {"f1": 0.5, "precision": 0.5, "recall": 0.5, "clausula_correcta": 0.8, "aciertos": 1, "defectos_clave": 2,
+         "fuera_de_clave": {"hallazgos": 0, "documentos": 0}}
+    assert linea_notas("v", "abc", r, r, 10, [], d).endswith("⚠ degradada: OCR sin servicio; visión sin servicio; "
+                                                             "figuras: 12 de 59 figuras sin revisar")

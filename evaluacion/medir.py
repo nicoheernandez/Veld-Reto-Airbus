@@ -4,7 +4,9 @@
 2. Comprueba que el CSV es de esta ejecución: nunca se mide un CSV viejo. Si `respuestas.csv` estaba abierto
    en Excel, el informe escribe `respuestas_HHMMSS.csv` y se mide ese.
 3. Lee `salidas/ejecucion.log`: el grafo sigue aunque falle una etapa (y sale con código 0), así que aquí se
-   detectan las etapas caídas y se saca el tiempo de cada una (límite de 45 min).
+   detectan las etapas caídas y se saca el tiempo de cada una (límite de 45 min). También detecta una ejecución
+   degradada sin etapa caída: un servicio de Azure sin configurar o que no conecta (lo escribe la CLI en la consola,
+   que aquí se capta sin dejar de verse) o figuras que la visión no ha revisado (avisos del log).
 4. Evalúa con el puntuador oficial con y sin núcleo, igual que `evaluacion.evaluar`.
 5. Imprime la línea para `evaluacion/NOTAS.md` y, con --anotar, la añade en «Referencia en main». Si cayó
    alguna etapa no la anota (sería una referencia falsa), salvo con --aunque-falle, y entonces lo marca.
@@ -38,6 +40,12 @@ PENDIENTE = "- (sin medición real todavía)"
 RE_ERROR = re.compile(r"^\d{2}:\d{2}:\d{2} ERROR (.*)$")
 RE_CAIDA = re.compile(r"^(\w+): ([A-Za-z_][\w.]*): ")
 RE_TIEMPO = re.compile(r"^\d{2}:\d{2}:\d{2} INFO (\w+): (\d+(?:\.\d+)?) s · ")
+RE_AVISO = re.compile(r"^\d{2}:\d{2}:\d{2} WARNING (.*)$")
+# Lo que deja una ejecución a medias sin que caiga ninguna etapa (el grafo sigue y sale con 0):
+# - en la consola, `src/servicios.py`: «visión SIN CONFIGURAR (falta …)» o «  visión: NO CONECTA: …»;
+# - en el log, los avisos de la etapa de figuras cuando la visión no revisa todas.
+RE_SERVICIO_MAL = re.compile(r"(\w+) SIN CONFIGURAR|^\s*(\w+): NO CONECTA")
+RE_AVISO_DEGRADA = re.compile(r"^figuras: (no se ha revisado ninguna de las \d+|\d+ de \d+ figuras sin revisar)")
 
 
 def version_git() -> str:
@@ -58,10 +66,17 @@ def csv_de_esta_ejecucion(inicio: float, respuestas: Path = RESPUESTAS) -> Path 
     return max(nuevos, key=lambda c: c.stat().st_mtime) if nuevos else None
 
 
-def ejecutar_grafo(carpeta: str, extra: list[str]) -> tuple[float, Path]:
-    """Lanza `python -m src.grafo <carpeta>` y devuelve los segundos y el CSV escrito. Si falla, aborta sin evaluar."""
+def ejecutar_grafo(carpeta: str, extra: list[str]) -> tuple[float, Path, str]:
+    """Lanza `python -m src.grafo <carpeta>` y devuelve los segundos, el CSV escrito y lo que escribió en la consola
+    (se sigue viendo en directo). Si falla, aborta sin evaluar."""
     inicio = time.time()
-    proc = subprocess.run([sys.executable, "-m", "src.grafo", carpeta, *extra], cwd=RAIZ)
+    proc = subprocess.Popen([sys.executable, "-m", "src.grafo", carpeta, *extra], cwd=RAIZ, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    consola = []
+    for linea in proc.stdout:
+        print(linea, end="", flush=True)
+        consola.append(linea)
+    proc.wait()
     duracion = time.time() - inicio
     if proc.returncode != 0:
         raise SystemExit(f"El grafo terminó con error (código {proc.returncode}) tras {duracion:.0f} s: no se mide.")
@@ -70,16 +85,29 @@ def ejecutar_grafo(carpeta: str, extra: list[str]) -> tuple[float, Path]:
         raise SystemExit(f"El grafo no ha escrito {RESPUESTAS} en esta ejecución: no se mide un CSV viejo.")
     if ruta != RESPUESTAS:
         print(f"AVISO: {RESPUESTAS.name} estaba bloqueado (¿abierto en Excel?); se mide {ruta.name}.")
-    return duracion, ruta
+    return duracion, ruta, "".join(consola)
+
+
+def degradaciones(consola: str, avisos: list[str]) -> list[str]:
+    """Servicios de Azure que no están o no conectan (consola de la CLI) y figuras sin revisar (avisos del log)."""
+    salida = []
+    for linea in consola.splitlines():
+        if m := RE_SERVICIO_MAL.search(linea):
+            servicio = f"{m.group(1) or m.group(2)} sin servicio"
+            if servicio not in salida:
+                salida.append(servicio)
+    salida += [m.group(0) for a in avisos if (m := RE_AVISO_DEGRADA.match(a))]
+    return salida
 
 
 def leer_log(ruta: Path = LOG) -> dict:
-    """Etapas caídas, otros errores y segundos por etapa de `ejecucion.log` (el de la última ejecución)."""
+    """Etapas caídas, otros errores, avisos y segundos por etapa de `ejecucion.log` (el de la última ejecución)."""
     etapas: list[str] = []
     errores: list[str] = []
+    avisos: list[str] = []
     tiempos: dict[str, float] = {}
     if not ruta.exists():
-        return {"etapas_caidas": etapas, "errores": errores, "tiempos": tiempos}
+        return {"etapas_caidas": etapas, "errores": errores, "avisos": avisos, "tiempos": tiempos}
     try:
         from src.grafo import ETAPAS
         nombres = set(ETAPAS)
@@ -96,11 +124,13 @@ def leer_log(ruta: Path = LOG) -> dict:
                     etapas.append(caida.group(1))
             else:
                 errores.append(mensaje)
-    return {"etapas_caidas": etapas, "errores": errores, "tiempos": tiempos}
+        elif m := RE_AVISO.match(linea):
+            avisos.append(m.group(1))
+    return {"etapas_caidas": etapas, "errores": errores, "avisos": avisos, "tiempos": tiempos}
 
 
 def linea_notas(version: str, commit: str, con: dict, sin: dict, segundos: float | None,
-                etapas_caidas: list[str] | None = None) -> str:
+                etapas_caidas: list[str] | None = None, degradada: list[str] | None = None) -> str:
     def m(r: dict) -> str:
         return (f"F1 {r['f1']:.3f} · P {r['precision']:.3f} · R {r['recall']:.3f} · "
                 f"cláusula {r['clausula_correcta']:.0%} · {r['aciertos']}/{r['defectos_clave']}")
@@ -111,6 +141,8 @@ def linea_notas(version: str, commit: str, con: dict, sin: dict, segundos: float
         partes.append(f"grafo {segundos:.0f} s")
     if etapas_caidas:
         partes.append(f"⚠ cayeron: {', '.join(etapas_caidas)}")
+    if degradada:
+        partes.append(f"⚠ degradada: {'; '.join(degradada)}")
     return "- " + " · ".join(partes)
 
 
@@ -136,13 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--args-grafo", default="", help="Argumentos extra para src.grafo, entre comillas")
     p.add_argument("--anotar", action="store_true", help="Añade la línea a evaluacion/NOTAS.md")
     p.add_argument("--aunque-falle", action="store_true",
-                   help="Con --anotar: anota aunque haya caído alguna etapa (la línea lo marca)")
+                   help="Con --anotar: anota aunque haya caído o se haya degradado alguna etapa (la línea lo marca)")
     args = p.parse_args(argv)
 
     if args.solo_evaluar:
-        segundos, respuestas, ejecucion = None, RESPUESTAS, None
+        segundos, respuestas, ejecucion, consola = None, RESPUESTAS, None, ""
     else:
-        segundos, respuestas = ejecutar_grafo(args.carpeta, shlex.split(args.args_grafo))
+        segundos, respuestas, consola = ejecutar_grafo(args.carpeta, shlex.split(args.args_grafo))
         ejecucion = leer_log()
     if not respuestas.exists():
         print(f"No está {respuestas}: ejecuta antes el grafo.")
@@ -155,19 +187,22 @@ def main(argv: list[str] | None = None) -> int:
         resultados[sin_nucleo] = r
 
     caidas = ejecucion["etapas_caidas"] if ejecucion else []
+    degradada = degradaciones(consola, ejecucion["avisos"]) if ejecucion else []
     if ejecucion:
         if ejecucion["tiempos"]:
             print("Tiempo por etapa: " + " · ".join(f"{e} {s:.0f} s" for e, s in ejecucion["tiempos"].items()))
         for e in caidas:
             print(f"AVISO: la etapa «{e}» cayó y el grafo siguió sin ella (detalle en {LOG.relative_to(RAIZ)}).")
+        for d in degradada:
+            print(f"AVISO: ejecución degradada: {d}.")
         if ejecucion["errores"]:
             print(f"{len(ejecucion['errores'])} errores más en el log, p. ej.: {ejecucion['errores'][0]}")
-    linea = linea_notas(args.version, version_git(), resultados[False], resultados[True], segundos, caidas)
+    linea = linea_notas(args.version, version_git(), resultados[False], resultados[True], segundos, caidas, degradada)
     print(linea)
     print("\nFallos para repartir por puesto: python -m evaluacion.evaluar --sin-nucleo")
     if args.anotar:
-        if caidas and not args.aunque_falle:
-            print("NO se anota: con etapas caídas la referencia sería falsa. Arréglalo o usa --aunque-falle.")
+        if (caidas or degradada) and not args.aunque_falle:
+            print("NO se anota: con etapas caídas o degradadas la referencia sería falsa. Arréglalo o usa --aunque-falle.")
             return 2
         anotar(linea)
         print(f"Anotado en {NOTAS.relative_to(RAIZ)}")
