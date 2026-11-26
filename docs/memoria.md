@@ -148,6 +148,7 @@ Puntuador oficial sobre los 75 PDF. Detalle de cada medida (aciertos, tiempo por
 | Integración de las 11:00 (registros, cobertura, OCR) | 26/11 10:04 · `9cf3548` | 0,818 | 0,992 | 0,696 | 98 % | 0,764 | — |
 | + Trazabilidad incorrecta del auditor | 26/11 10:05 · `9cf3548` + issue-23 | 0,833 | 1,000 | 0,713 | 98 % | 0,777 | — |
 | + Declaraciones de proveedores (CSV de prueba de las 13:00) | 26/11 11:25 · `0861b20` | 0,884 | 0,986 | 0,801 | 98 % | 0,832 | 622 s en frío |
+| + Cruces tabla ↔ requisito y verificación ↔ especificación | 26/11 12:01 · `0941670` | 0,925 | 1,000 | 0,860 | 98 % | 0,874 | 658 s en frío |
 | Entrega final | [PENDIENTE: tras la tanda de las 14:00] | | | | | | |
 
 Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido»; lo superamos desde la
