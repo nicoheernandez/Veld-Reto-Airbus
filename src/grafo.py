@@ -1,7 +1,7 @@
 """Grafo de agentes en LangGraph · puesto 5.
 
-Supervisor → Extractor → Auditor (LLM) → Figuras (visión) → Reglas (código, y detrás proveedores y cruces) →
-Trazabilidad → Crítico ⇄ Auditor
+Supervisor → Extractor → Salud (semáforo por documento, sin LLM) → Auditor (LLM) → Figuras (visión) → Reglas (código,
+y detrás proveedores y cruces) → Trazabilidad → Crítico ⇄ Auditor
 (reflexión) → Revisión humana (interrupt) → Informe (CSV de entrega).
 
 El supervisor es determinista y solo mira banderas de etapa, nunca si hay datos: cero requisitos
@@ -46,7 +46,7 @@ from src import esquemas
 from src.agentes import auditor, critico, extractor, figuras, reglas, trazabilidad
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
-from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, Veredicto
+from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento, Veredicto
 from src.informe import carpeta_salida, entregar, generar, rescatar, validar_csv
 
 NORMATIVA = DATOS / "normativa.json"
@@ -58,6 +58,8 @@ HILO = "auditoria-"  # nombre de los hilos de una ejecución con límite de tiem
 # Módulos de reglas extra (puesto 1) en src/agentes/, en este orden, dentro de la etapa de reglas y detrás de ellas:
 # declaraciones de proveedores (!19) y cruces tabla ↔ requisito y verificación ↔ especificación (!20).
 REGLAS_EXTRA = ("proveedores", "cruces")
+SALUD = "salud"  # src/agentes/salud.py (puesto 1): semáforo por documento, detrás del extractor
+SIN_SALUD = "salud: falta el módulo src/agentes/salud.py o su nodo; los documentos salen sin semáforo"
 log = logging.getLogger("auditoria")
 
 
@@ -87,9 +89,11 @@ class Estado(TypedDict, total=False):
     clausulas: list[Clausula]
     hallazgos: list[Hallazgo]
     clausulas_sin_cubrir: list[str]
+    salud: list[SaludDocumento]  # semáforo por documento: no cambia qué se audita ni da filas en el CSV
     # Control del flujo: una bandera por etapa
     siguiente: str
     extraccion_hecha: bool
+    salud_hecha: bool
     auditor_hecho: bool
     figuras_hechas: bool
     reglas_hechas: bool
@@ -110,6 +114,8 @@ class Estado(TypedDict, total=False):
 def supervisor(estado: Estado) -> dict:
     if not estado.get("extraccion_hecha"):
         paso = "extractor"
+    elif not estado.get("salud_hecha"):
+        paso = "salud"
     elif not estado.get("auditor_hecho") or estado.get("reevaluar"):
         paso = "auditor"
     elif not estado.get("figuras_hechas"):
@@ -325,6 +331,37 @@ def con_extra(nombre: str, estado: dict, hallazgos: list[Hallazgo]) -> tuple[lis
     return [*hallazgos, *nuevos], []
 
 
+def paso_salud(estado: Estado) -> dict:
+    """Semáforo por documento: `evaluar` de `src/agentes/salud.py` (puesto 1), justo detrás del extractor. Sin LLM.
+
+    Firma: `evaluar(rutas, documentos=None, requisitos=None, avisos=None) -> list[dict]`, un dict por PDF con `archivo`,
+    `codigo`, `estado` y `motivos`. No relee los PDF: recibe copias de lo que dejó el extractor. Como las reglas extra,
+    se busca con `getattr` y el módulo se importa al usarlo. Solo devuelve `salud`: no cambia qué se audita y no da filas
+    en el CSV. Si el módulo no está o falla, queda un error y se sigue sin semáforo; un semáforo que no valida se
+    descarta con un error y los demás se quedan. En demo, sin módulo, sale el de fixtures/.
+    """
+    try:
+        evaluar = getattr(modulo_extra(SALUD), "evaluar", None)
+        if not callable(evaluar):
+            if estado.get("demo"):
+                return {"salud": cargar_fixture("salud_ejemplo", SaludDocumento), "salud_hecha": True}
+            return {"salud": [], "salud_hecha": True, "errores": [SIN_SALUD]}
+        dados = evaluar(list(estado.get("documentos") or []), documentos=list(estado.get("documentos_info") or []),
+                        requisitos=list(estado.get("requisitos") or []), avisos=list(estado.get("avisos") or []))
+        salud, malos = [], []
+        for s in dados or []:
+            try:
+                salud.append(SaludDocumento.model_validate(s))
+            except ValidationError:
+                malos.append(str(s.get("archivo", "?")) if isinstance(s, dict) else repr(s)[:60])
+    except Exception as e:  # noqa: BLE001 - sin semáforo la auditoría es la misma
+        log.debug("salud: detalle del fallo", exc_info=True)
+        return {"salud": [], "salud_hecha": True, "errores": [f"{SALUD}: {type(e).__name__}: {e}"]}
+    # «salud: 2 semáforos…» no tiene la forma «etapa: Excepción: …»: evaluacion.medir no lo cuenta como etapa caída
+    errores = [f"{SALUD}: {len(malos)} semáforos no validan y se quitan ({', '.join(malos[:5])})"] if malos else []
+    return {"salud": salud, "salud_hecha": True, "errores": errores}
+
+
 def paso_reglas(estado: Estado) -> dict:
     """Reglas en código y, detrás, las de `REGLAS_EXTRA` en orden (ver `con_extra`): cada una ve lo de las anteriores."""
     entrada = {**estado, "requisitos": estado.get("requisitos", []), "hallazgos": estado.get("hallazgos", [])}
@@ -433,6 +470,7 @@ def _sin_informe(estado: Estado, e: Exception) -> dict:
 
 ETAPAS = {  # nodo → (función, qué deja si falla)
     "extractor": (paso_extractor, _sin_extractor),
+    "salud": (paso_salud, lambda estado, e: {"salud": [], "salud_hecha": True}),
     "auditor": (paso_auditor, _sin_auditor),
     "figuras": (paso_figuras, lambda estado, e: {"hallazgos": estado.get("hallazgos", []), "figuras_hechas": True}),
     "reglas": (paso_reglas, lambda estado, e: {"hallazgos": estado.get("hallazgos", []), "reglas_hechas": True}),

@@ -269,6 +269,7 @@ def generar(estado: dict) -> dict:
         requisitos=estado["requisitos"],
         hallazgos=estado["hallazgos"],
         clausulas_sin_cubrir=estado.get("clausulas_sin_cubrir", []),
+        salud=estado.get("salud") or [],
     )
     ruta_json, ruta_html = carpeta / "informe.json", carpeta / "informe.html"
     ruta_json.write_text(inf.model_dump_json(indent=2), encoding="utf-8")
