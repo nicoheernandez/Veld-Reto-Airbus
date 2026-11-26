@@ -1576,6 +1576,37 @@ def _codigo_fichero(ruta: Path) -> str | None:
     return m.group(1) if m else None
 
 
+def distancia_edicion(a: str, b: str) -> int:
+    """Levenshtein (insertar, borrar o cambiar un carácter)."""
+    if len(a) < len(b):
+        a, b = b, a
+    previa = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        fila = [i]
+        for j, cb in enumerate(b, 1):
+            fila.append(min(previa[j] + 1, fila[j - 1] + 1, previa[j - 1] + (ca != cb)))
+        previa = fila
+    return previa[-1]
+
+
+def max_errores_codigo(codigo: str) -> int:
+    """Cuántos caracteres puede haber cambiado el OCR en un código para corregirlo: 1 en uno corto ('EVR-IAM'), 2 a
+    partir de 10 caracteres ('SUP-SEC-HAL'). Más que eso ya es otro documento."""
+    return 2 if len(codigo) >= 10 else 1
+
+
+def codigo_mas_parecido(leido: str, conocidos, excluir=()) -> str | None:
+    """El código de `conocidos` más cercano a `leido` si está a pocos caracteres (`max_errores_codigo`) y no hay
+    empate; None si `leido` ya es uno de ellos o si no hay ninguno claro."""
+    if not leido or leido in conocidos:
+        return None
+    cerca = sorted((distancia_edicion(leido, c), c) for c in set(conocidos) - set(excluir) if c)
+    cerca = [(d, c) for d, c in cerca if d <= max_errores_codigo(c)]
+    if not cerca or (len(cerca) > 1 and cerca[0][0] == cerca[1][0]):
+        return None
+    return cerca[0][1]
+
+
 RE_VERSION_PORTADA = re.compile(r"\s*[vV]?\s*(\d+)\s*[.:,]\s*(\d+)(?![\d.])")
 
 
@@ -1605,6 +1636,12 @@ def _documento_de(pdf: Pdf, ruta: Path) -> tuple[Documento, list[str]]:
     avisos: list[str] = []
     if leido:
         avisos.append(f"{codigo}: código de la portada corregido del OCR ('{leido}')")
+    # Escaneado: si el código leído en la portada está a uno o dos caracteres del que da el nombre del archivo
+    # ('SAS-SEC-MPS', 'REGFOR-2026'), manda el del nombre, que no pasa por el OCR. Uno muy distinto se respeta.
+    if codigo and pdf.escaneado and (fichero := _codigo_fichero(ruta)) and codigo_mas_parecido(codigo, [fichero]):
+        avisos.append(f"{fichero}: código de la portada mal leído por el OCR ('{codigo}'); se usa el del nombre del "
+                      f"archivo")
+        codigo = fichero
     if not codigo and pdf.escaneado:
         codigo = _codigo_fichero(ruta) or ""
         motivo = "portada ilegible con OCR y visión" if pdf.ocr else motivo_sin_ocr()
@@ -1654,9 +1691,45 @@ def _documentos(rutas) -> list[Documento]:
         with PYMUPDF:
             extraer_o_aviso(r)  # un PDF ilegible se salta aquí y se avisa en `avisos()`
     ocr_en_curso.join()
-    docs = [ext.documento.model_copy() for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
-    marcar_vigentes(docs, lista_maestra(docs))
+    exts = [ext for r in pdfs if (ext := extraer_o_aviso(r)[0]) is not None]
+    lista = lista_maestra([e.documento for e in exts])
+    corregir_codigos_con_lista(exts, lista)
+    docs = [e.documento.model_copy() for e in exts]
+    marcar_vigentes(docs, lista)
     return docs
+
+
+def renombrar_extraccion(ext: "Extraccion", nuevo: str, aviso: str) -> None:
+    """Cambia el código de un documento ya extraído en todo lo que lo lleva (documento, requisitos, figuras). Toca la
+    extracción en memoria, que es la que devuelven `extraer_pdf()` y `requisitos_documento()` en este proceso."""
+    viejo = ext.documento.codigo
+    ext.documento.codigo = nuevo
+    for r in ext.requisitos:
+        if r.documento == viejo:
+            r.documento = nuevo
+    for meta, _ in ext.figuras:
+        if meta.get("documento") == viejo:
+            meta["documento"] = nuevo
+    ext.avisos.append(aviso)
+
+
+def corregir_codigos_con_lista(exts: list["Extraccion"], lista: dict[str, list[dict]]) -> None:
+    """Escaneado cuyo código no está en LISTA-DOC (ni lo confirma el nombre del archivo): si hay un código de la lista a
+    uno o dos caracteres que no tenga ya otro documento del lote, es ese ('SUPSEC-HAL' → 'SUP-SEC-HAL'). Así un
+    carácter mal leído no deja fuera al documento de los cruces ni de la clave."""
+    if not lista:
+        return
+    usados = {e.documento.codigo for e in exts}
+    for e in exts:
+        d = e.documento
+        if not (d.escaneado and d.codigo) or d.codigo in lista or RE_SUFIJO_VERSION.sub("", d.codigo) in lista:
+            continue
+        if d.ruta and _codigo_fichero(Path(d.ruta)) == d.codigo:
+            continue  # el nombre del archivo lo confirma: es un documento que la lista no recoge
+        if nuevo := codigo_mas_parecido(d.codigo, lista, excluir=usados):
+            renombrar_extraccion(e, nuevo, f"{nuevo}: código de la portada mal leído por el OCR ('{d.codigo}'); se "
+                                           f"usa el de LISTA-DOC más parecido")
+            usados.add(nuevo)
 
 
 # ---------------------------------------------------------------- 4a. LISTA-DOC → vigente

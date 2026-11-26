@@ -255,6 +255,47 @@ def test_escaneado_con_codigo_corregido_avisa(tmp_path, monkeypatch):
     assert "GZZ-SEC-QQ: código de la portada corregido del OCR ('GZZ:SEC-QQ')" in ext.avisos
 
 
+def test_escaneado_con_codigo_mal_leido_manda_el_del_nombre(tmp_path, monkeypatch):
+    """Un carácter mal leído en la portada ('GZZ-SEC-QO') no cambia de documento: manda el código del nombre."""
+    res = respuesta_ocr()
+    for p in res["pages"]:
+        for l in p["lines"]:
+            if l["content"] == "GZZ-SEC-QQ":
+                l["content"] = "GZZ-SEC-QO"
+    monkeypatch.setattr(ex, "OCR_ACTIVO", True)
+    monkeypatch.setattr(ex, "_analizar", lambda datos: res)
+    ext = ex.extraer_pdf(pdf_escaneado(tmp_path / "Doc_1_GZZ-SEC-QQ_escaneado.pdf"))
+    assert ext.documento.codigo == "GZZ-SEC-QQ"
+    assert {r.documento for r in ext.requisitos} <= {"GZZ-SEC-QQ"}
+    assert any("mal leído por el OCR ('GZZ-SEC-QO')" in a for a in ext.avisos)
+
+
+@pytest.mark.parametrize("leido, conocidos, esperado", [
+    ("SAS-SEC-MPS", ["SRS-SEC-MPS", "SRS-SEC-MDR"], "SRS-SEC-MPS"),
+    ("REGFOR-2026", ["REG-FOR-2026", "REG-VUL-2026"], "REG-FOR-2026"),
+    ("EVI-IAM", ["EVR-IAM", "EVR-C2L"], "EVR-IAM"),
+    ("SRS-SEC-MPS", ["SRS-SEC-MPS"], None),          # ya es válido
+    ("EVX-QQQ", ["EVR-IAM"], None),                   # demasiado lejos: es otro documento
+    ("SRS-SEC-MXS", ["SRS-SEC-MPS", "SRS-SEC-MDS"], None),  # empate: no se adivina
+])
+def test_codigo_mas_parecido(leido, conocidos, esperado):
+    assert ex.codigo_mas_parecido(leido, conocidos) == esperado
+
+
+def test_lista_doc_corrige_el_codigo_de_un_escaneado():
+    """Sin código en el nombre del archivo, el árbitro es LISTA-DOC: el código más parecido que nadie tenga ya."""
+    def ext(codigo, ruta, escaneado=True):
+        d = Documento(codigo=codigo, ruta=ruta, escaneado=escaneado)
+        return ex.Extraccion(d, [Requisito(id="P-01", texto="x", documento=codigo)], [({"documento": codigo}, b"")])
+    mal, otro, confirmado = (ext("SUPSEC-HAL", "Doc_1_declaracion.pdf"), ext("SUP-SEC-AER", "a.pdf"),
+                             ext("AUD-2026-03", "Doc_9_AUD-2026-03_x.pdf"))
+    lista = {"SUP-SEC-HAL": [{}], "SUP-SEC-AER": [{}], "AUD-2026-02": [{}]}
+    ex.corregir_codigos_con_lista([mal, otro, confirmado], lista)
+    assert mal.documento.codigo == "SUP-SEC-HAL" and mal.requisitos[0].documento == "SUP-SEC-HAL"
+    assert mal.figuras[0][0]["documento"] == "SUP-SEC-HAL" and "LISTA-DOC" in mal.avisos[-1]
+    assert confirmado.documento.codigo == "AUD-2026-03"  # lo confirma el nombre del archivo: no se toca
+
+
 @pytest.mark.parametrize("nombre, codigo", [
     ("Doc_016_STD-SEC-001_estandar_corporativo.pdf", "STD-SEC-001"),
     ("Doc_051_LOG-INC-2025-S2_registro.pdf", "LOG-INC-2025-S2"),
