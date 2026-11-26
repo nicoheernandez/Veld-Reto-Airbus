@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -91,6 +92,12 @@ def quitar(carpeta: Path, k: str) -> None:
     provisional.write_text(json.dumps({x: d.model_dump(mode="json", exclude_none=True) for x, d in sorted(decisiones.items())},
                                       indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(provisional, carpeta / ARCHIVO)
+    try:  # registro encadenado aparte (src/seguridad/registro.py), solo tras borrar con éxito; nunca rompe el deshacer
+        from src.seguridad.registro import anotar
+
+        anotar(carpeta, "deshacer", k)
+    except Exception as e:  # noqa: BLE001 — la misma línea que revision.guardar: solo el tipo de error
+        logging.getLogger("auditoria").error("revision_registro: %s", type(e).__name__)
 
 
 def asistente_configurado() -> bool:
