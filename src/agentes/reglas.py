@@ -58,10 +58,14 @@ Hechas (con tests):
   satisfactorio con tiempo real por encima del RTO, o copia fallida no repetida.
 - `incidencia_copia_fuera_de_plazo` (REG-BKP): plazo entre "Fecha" y "Corregida" de una incidencia
   de copia frente al `Parametro` de reacción a un fallo puntual.
+- `notificacion_incidente_fuera_de_plazo` (LOG-INC ↔ REG-NOT): un incidente "Notificable: Sí" sin
+  ninguna notificación citada, con una que no existe, o enviada más tarde del plazo de
+  STD-SEC-001 desde la detección.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-NOT (su plazo real es contra la fecha de
-detección del incidente en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un
-cruce distinto).
+Pendiente (ver docs/puestos/puesto-3.md, fase B): sin probar contra la clave de desarrollo —
+`notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
+LOG-INC-2026, núcleo, ni REG-NOT-2026 están en los 19 documentos de la clave): validado solo con
+tests y a mano contra el corpus real (ver `notas-claude/estado.md`).
 """
 
 from __future__ import annotations
@@ -1414,6 +1418,88 @@ def incidencia_copia_fuera_de_plazo(requisitos: list[Requisito], parametros: lis
     return out
 
 
+_DETECCION_INC_PALABRAS = {"deteccion"}
+_NOTIFICABLE_PALABRAS = {"notificable"}
+_REF_NOTIFICACION_PALABRAS = {"ref"}
+_INCIDENTE_COL_PALABRAS = {"incidente"}
+_ENVIO_NOTIFICACION_PALABRAS = {"envio"}
+
+
+def notificacion_incidente_fuera_de_plazo(
+    requisitos: list[Requisito], parametros: list[Parametro] | None = None,
+) -> list[Hallazgo]:
+    """LOG-INC ↔ REG-NOT, uniendo por el identificador que la propia fila de incidente cita en su
+
+    columna "Ref. notificación" — buscado por la columna "ID" de cualquier fila del lote que
+    tenga también "Incidente" y "Envío de la notificación" (nunca por nombre de documento). Para
+    un incidente "Notificable: Sí", tres defectos:
+    - no se cita ninguna notificación (Cobertura faltante);
+    - se cita una que no existe en el registro de notificaciones (Trazabilidad incorrecta);
+    - existe, pero se envió más tarde del plazo de STD-SEC-001 desde la detección (No cumple;
+      hace falta el `Parametro` de notificación; sin él no se calcula este último caso).
+    """
+    tabla = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    por_notificacion: dict[str, Requisito] = {}
+    for r in tabla:
+        incidente = _col_por_palabras(r, _INCIDENTE_COL_PALABRAS)
+        envio = _col_por_palabras(r, _ENVIO_NOTIFICACION_PALABRAS)
+        id_notificacion = _valor_columna_id(r)
+        if incidente and envio and id_notificacion:
+            por_notificacion[id_notificacion] = r
+
+    parametro = next(
+        (p for p in (parametros or []) if p.unidad in A_HORAS and "notificacion" in _tokens(p.clave)), None,
+    )
+
+    out: list[Hallazgo] = []
+    for r in tabla:
+        notificable = _col_por_palabras(r, _NOTIFICABLE_PALABRAS)
+        if not notificable or _sin_acentos(notificable[1].strip().lower()) not in {"si", "sí"}:
+            continue  # no es notificable, o la celda no es interpretable: no se adivina
+        ref = _col_por_palabras(r, _REF_NOTIFICACION_PALABRAS)
+        codigo_ref = _codigo_citado(ref[1]) if ref else None
+        if codigo_ref is None:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.COBERTURA, _punto(r, "IS.I.OR.230"),
+                "Incidente notificable sin ninguna notificación a la autoridad competente registrada.",
+                f"{notificable[0]}: {notificable[1]}", "notificacion_incidente",
+            ))
+            continue
+        r_not = por_notificacion.get(codigo_ref)
+        if r_not is None:
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.230"),
+                f"Se cita la notificación {codigo_ref}, que no existe en el registro de notificaciones.",
+                f"{ref[0]}: {codigo_ref}", "notificacion_incidente",
+            ))
+            continue
+        deteccion = _col_por_palabras(r, _DETECCION_INC_PALABRAS)
+        if not (deteccion and parametro):
+            continue
+        envio = _col_por_palabras(r_not, _ENVIO_NOTIFICACION_PALABRAS)
+        f_deteccion = _fecha_hora(deteccion[1])
+        f_envio = _fecha_hora(envio[1]) if envio and envio[1] else None
+        if f_deteccion is None or f_envio is None:
+            continue
+        horas = (f_envio - f_deteccion).total_seconds() / 3600
+        if horas < 0:
+            continue
+        try:
+            cumple = comparar_parametro(horas, "horas", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo_cruzado(
+            len(out) + 1, r, [r_not], TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r, "IS.I.OR.230"),
+            f"Detección el {deteccion[1]}; {r_not.documento} registra el envío de la notificación "
+            f"{horas:.0f} horas después, supera el máximo de {parametro.valor} {parametro.unidad} de "
+            f"{parametro.fuente}.",
+            f"{deteccion[0]}: {deteccion[1]}", "notificacion_incidente",
+        ))
+    return out
+
+
 def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
 
@@ -1551,6 +1637,7 @@ def aplicar(
     out += vulnerabilidad_cerrada_sin_verificar(requisitos)
     out += prueba_restauracion_incoherente(requisitos)
     out += incidencia_copia_fuera_de_plazo(requisitos, parametros)
+    out += notificacion_incidente_fuera_de_plazo(requisitos, parametros)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)

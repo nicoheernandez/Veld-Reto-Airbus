@@ -1155,3 +1155,102 @@ def test_incidencia_copia_fuera_de_plazo_sin_parametros_no_hace_nada():
 def test_incidencia_copia_fuera_de_plazo_cita_texto_real():
     for h in reglas.incidencia_copia_fuera_de_plazo([FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO], [PARAM_REACCION_FALLO]):
         assert h.citas[0].texto_literal in FILA_BKP_INCIDENCIA_FUERA_DE_PLAZO.texto
+
+
+# LOG-INC <-> REG-NOT (issue-32, mandatado): sin defectos en la clave de desarrollo (ni LOG-INC-2026
+# -- núcleo -- ni REG-NOT-2026 están en los 19 documentos de datos/kit/clave_desarrollo.csv), así
+# que se valida solo con fixture propio, no contra la clave.
+PARAM_NOTIFICACION_AUTORIDAD = Parametro(
+    clave="notificacion_de_incidentes_por_el_proveedor", valor=24, unidad="horas",
+    texto="Notificación de incidentes: máximo de prueba de 24 horas.",
+    fuente="STD-SEC-001 (ficticio, test) §8", clausula="IS.I.OR.230", comparacion="max",
+)
+FILA_INC_SIN_NOTIFICACION = Requisito(
+    id="INC-DEMO-01", texto="ID: INC-DEMO-01 · Detección: 2026-01-01 00:00 · Sistema: XIG · Severidad: Media · "
+                             "Notificable: Sí · Ref. notificación: —",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-01", "Detección": "2026-01-01 00:00", "Sistema": "XIG", "Severidad": "Media",
+              "Notificable": "Sí", "Ref. notificación": "—"},
+)
+FILA_INC_NOTIFICACION_INEXISTENTE = Requisito(
+    id="INC-DEMO-02", texto="ID: INC-DEMO-02 · Detección: 2026-01-02 00:00 · Notificable: Sí · Ref. notificación: NOT-9999",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-02", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-02", "Detección": "2026-01-02 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-9999"},
+)
+FILA_NOT_DEMO_01 = Requisito(
+    id="NOT-DEMO-01", texto="ID: NOT-DEMO-01 · Incidente: INC-DEMO-03 · Envío de la notificación: 2026-01-05 03:00",
+    canal="tabla", documento="REG-NOT-DEMO", ubicacion="Tabla 1, NOT-DEMO-01", tabla="Tabla 1",
+    columnas={"ID": "NOT-DEMO-01", "Incidente": "INC-DEMO-03", "Envío de la notificación": "2026-01-05 03:00"},
+)
+FILA_INC_FUERA_DE_PLAZO = Requisito(
+    id="INC-DEMO-03", texto="ID: INC-DEMO-03 · Detección: 2026-01-01 00:00 · Notificable: Sí · Ref. notificación: NOT-DEMO-01",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-03", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-03", "Detección": "2026-01-01 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-DEMO-01"},
+)
+FILA_NOT_DEMO_02 = FILA_NOT_DEMO_01.model_copy(update={
+    "id": "NOT-DEMO-02", "texto": "ID: NOT-DEMO-02 · Incidente: INC-DEMO-04 · Envío de la notificación: 2026-01-01 10:00",
+    "columnas": {"ID": "NOT-DEMO-02", "Incidente": "INC-DEMO-04", "Envío de la notificación": "2026-01-01 10:00"},
+})
+FILA_INC_DENTRO_DE_PLAZO = Requisito(
+    id="INC-DEMO-04", texto="ID: INC-DEMO-04 · Detección: 2026-01-01 00:00 · Notificable: Sí · Ref. notificación: NOT-DEMO-02",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-04", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-04", "Detección": "2026-01-01 00:00", "Notificable": "Sí", "Ref. notificación": "NOT-DEMO-02"},
+)
+FILA_INC_NO_NOTIFICABLE = Requisito(
+    id="INC-DEMO-05", texto="ID: INC-DEMO-05 · Detección: 2026-01-01 00:00 · Notificable: No · Ref. notificación: —",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-DEMO-05", tabla="Tabla 1",
+    columnas={"ID": "INC-DEMO-05", "Detección": "2026-01-01 00:00", "Notificable": "No", "Ref. notificación": "—"},
+)
+
+
+def test_notificacion_incidente_sin_ninguna_notificacion():
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_SIN_NOTIFICACION])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-01")
+    assert h.documento == "LOG-INC-DEMO"
+    assert h.tipo == "Cobertura faltante"
+    assert h.clausula == "IS.I.OR.230"
+
+
+def test_notificacion_incidente_citada_no_existe():
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_NOTIFICACION_INEXISTENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-02")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "NOT-9999" in h.justificacion
+
+
+def test_notificacion_incidente_fuera_de_plazo_detecta_el_retraso():
+    filas = [FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    hs = reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, INC-DEMO-03")
+    assert h.documento == "LOG-INC-DEMO"
+    assert h.documentos == ["REG-NOT-DEMO"]
+    assert h.tipo == "No cumple"
+    assert "99" in h.justificacion
+
+
+def test_notificacion_incidente_dentro_de_plazo_no_es_defecto():
+    filas = [FILA_INC_DENTRO_DE_PLAZO, FILA_NOT_DEMO_02]
+    hs = reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD])
+    assert "Tabla 1, INC-DEMO-04" not in {h.ubicacion for h in hs}
+
+
+def test_notificacion_incidente_no_notificable_no_hace_nada():
+    assert reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_NO_NOTIFICABLE], [PARAM_NOTIFICACION_AUTORIDAD]) == []
+
+
+def test_notificacion_incidente_sin_parametros_no_calcula_el_plazo_pero_si_lo_demas():
+    """Sin `Parametro` no se puede calcular el plazo, pero sí los dos defectos categóricos
+
+    (sin notificación citada, o citada una que no existe).
+    """
+    hs = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01])
+    assert hs == []
+    hs2 = reglas.notificacion_incidente_fuera_de_plazo([FILA_INC_SIN_NOTIFICACION])
+    assert len(hs2) == 1
+
+
+def test_notificacion_incidente_cita_texto_real():
+    filas = [FILA_INC_SIN_NOTIFICACION, FILA_INC_NOTIFICACION_INEXISTENTE, FILA_INC_FUERA_DE_PLAZO, FILA_NOT_DEMO_01]
+    for h in reglas.notificacion_incidente_fuera_de_plazo(filas, [PARAM_NOTIFICACION_AUTORIDAD]):
+        r = next(x for x in filas if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
