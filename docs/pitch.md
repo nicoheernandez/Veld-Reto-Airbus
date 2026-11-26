@@ -50,15 +50,17 @@ Con el puntuador oficial, **sin núcleo** (como se calcula la nota) y **en frío
 | 88a9ced | Grafo completo: auditor, OCR y visión | 0,682 | 0,948 | 0,532 | 91/171 | 97 % |
 | 0861b20 | Reglas de registros, cobertura y proveedores | 0,884 | 0,986 | 0,801 | 137/171 | 98 % |
 | 0941670 | Trazabilidad del auditor y cruces | 0,925 | 1,000 | 0,860 | 147/171 | 98 % |
-| **8f50f76** | Cruces 2, cobertura por alcance, concurrencia del auditor, robustez del OCR y salud por documento | **0,944** | **1,000** | **0,895** | **153/171** | **99 %** |
+| 8f50f76 | Cruces 2, cobertura por alcance, concurrencia del auditor, robustez del OCR y salud por documento | 0,944 | 1,000 | 0,895 | 153/171 | 99 % |
+| **[FINAL commit]** | Valores del estándar, auditor estable y salvaguardas del crítico (OCR dudoso, ráfaga, ID mal leído) | **[FINAL F1]** | **[FINAL P]** | **[FINAL R]** | **[FINAL]/171** | **[FINAL] %** |
 
 - Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas, que consideran «muy sólido».
-- **Precisión 1,000 sin núcleo en 8f50f76**: ningún falso positivo en los documentos de la clave.
-- **De dónde salen los 153 aciertos**: 121 de código (90 reglas, 18 proveedores, 13 cruces), 26 del auditor y 6 de visión.
-- **Tiempo: unos 6 min para los 75 PDF** (grafo 357 s en 8f50f76: extractor 101 s, auditor 167 s, figuras 65 s, reglas 12 s),
-  frente al límite de 45 min. El auditor bajó de 475 s a 167 s al hacer las llamadas en paralelo. La entrega desatendida
-  lleva `--tiempo-max 38`.
-- Con núcleo (213 defectos), 8f50f76 da F1 0,894 con P 1,000.
+- **Precisión [FINAL P] sin núcleo en [FINAL commit]**: [FINAL] falsos positivos en los documentos de la clave.
+- **De dónde salen los [FINAL] aciertos**: [FINAL] de código ([FINAL] reglas, [FINAL] proveedores, [FINAL] cruces), [FINAL] del
+  auditor y [FINAL] de visión.
+- **Tiempo: [FINAL tiempo] para los 75 PDF en frío** (ensayo final de las 17:30, grafo [FINAL] s: extractor [FINAL] s, auditor
+  [FINAL] s, figuras [FINAL] s, reglas [FINAL] s), frente al límite de 45 min. El auditor bajó de 475 s a 167 s al hacer las
+  llamadas en paralelo. La entrega desatendida lleva `--tiempo-max 38`.
+- Con núcleo (213 defectos), [FINAL commit] da F1 [FINAL] con P [FINAL] (8f50f76: 0,894 con P 1,000).
 - **[hueco: cifra del corpus oculto, si nos la dan antes del pitch]**
 
 ## 4. Generalización: ¿solo funciona con la clave? [diseño técnico · detección]
@@ -70,9 +72,20 @@ Con el puntuador oficial, **sin núcleo** (como se calcula la nota) y **en frío
 - La extracción se mide también sin la clave: todo lo que en un PDF tiene forma de ubicación debe salir como requisito
   (`docs/decisiones.md`, 26/11).
 - El OCR se ha probado con escaneados sintéticos, corregido solo con reglas genéricas (`docs/decisiones.md`, 26/11).
+- **Robustez: escaneamos los 14 documentos de la clave a cuatro niveles de degradación** y medimos con el puntuador oficial.
+  La regla: perder recall en un documento ilegible es aceptable; inventar defectos, no. Tres salvaguardas del crítico que solo
+  miran números (confianza del OCR, proporción de filas marcadas, ID no encontrado) bajan los falsos positivos sin tocar el
+  CSV de los nativos:
+
+  | Nivel | Aciertos (de 171) | Falsos positivos antes → después |
+  | --- | --- | --- |
+  | n1 · 170 ppp, giro 1° | 153 | 79 → **1** |
+  | n2 · 150 ppp, ruido y desenfoque | 152 | 83 → **3** |
+  | n3 · más ruido, JPEG 35 % y sello | 148 | 65 → 61 → [FINAL n3 tras el MR del puesto 2] |
+  | n4 · 100 ppp, JPEG 25 % y sello (ilegible) | 34 | 26 → **5** |
 
 ## 5. Demo del panel [visualización y usabilidad · justificaciones]
-Guion (`streamlit run app.py` con la salida de 8f50f76):
+Guion (`streamlit run app.py` con la salida del ensayo final, [FINAL commit]):
 1. Resumen: hallazgos por veredicto, cláusulas sin cubrir y revisados.
 2. Filtrar por familia (p. ej. 07_interfaces), documento, tipo y canal.
 3. Abrir un hallazgo: texto resaltado en el documento, citas verificadas de Part-IS o STD-SEC-001 y los pasos de los agentes.
@@ -102,11 +115,17 @@ audita solo, en su propia carpeta de salida:
 (4 s con la caché de OCR; el panel se abre con esa salida).
 - Sale **ámbar**: «confianza media del OCR 56 % (< 80 %); 30 % de palabras con confianza < 50 %; 1 aviso del extractor: código
   tomado del nombre del archivo (portada ilegible con OCR y visión)».
-- Qué enseña: ese documento da 37 filas y **ninguna** coincide con las 18 del PDF limpio, que son justo sus 18 defectos de la
-  clave. Son fechas y nombres mal leídos («2626-03-15», «MFA: 54»). El semáforo dice al revisor de qué filas no fiarse.
-- En los 75 PDF del corpus, 8f50f76 da 74 verdes y 1 ámbar (SUP-SEC-VIG, código de la portada corregido del OCR) y ningún rojo.
+- Qué enseña: sin salvaguardas ese documento daba 271 filas y **ninguna** coincidía con las 18 del PDF limpio, que son justo sus
+  18 defectos de la clave. Son fechas y nombres mal leídos («2626-03-15», «MFA: 54»). Ahora la salvaguarda de OCR dudoso
+  (confianza < 65 %) las manda todas a Requiere revisión, con el motivo: **0 filas inventadas en el CSV**, y el revisor las ve.
+- Ráfaga (n2): una regla que marca más de la mitad de una tabla de 10 filas o más es una tabla mal leída, no defectos; esas
+  filas pasan a revisión con el motivo «ráfaga: … marca n de m filas de Tabla N».
+- En los 75 PDF del corpus, [FINAL commit] da [FINAL] verdes, [FINAL] ámbar y [FINAL] rojos (8f50f76: 74 verdes y 1 ámbar,
+  SUP-SEC-VIG, código de la portada corregido del OCR).
 
-**[hueco: quién conduce la demo; plan B con capturas si falla la red]**
+**[hueco: quién conduce la demo]** Plan B si falla la red o el panel: capturas en `..\pitch-capturas\` (fuera del repo), con la
+salida de `main`: pestañas Hallazgos, Documentos y Entrega; un hallazgo abierto con la cita verificada; un documento en ámbar;
+un hallazgo apartado por la salvaguarda de ráfaga en n2.
 
 ## 6. Impacto económico
 **[hueco]** Pendiente de cifras: horas de auditor por documento, coste por ejecución (tokens y páginas de OCR) y coste por
@@ -116,8 +135,10 @@ hallazgo. El coste por ejecución lo mide el puesto 4 (`evaluacion/coste.py`, is
 Del README:
 - La precisión medida solo vale para los documentos de la clave (14 sin el núcleo).
 - El auditor no es determinista: sus falsos positivos van de 0 a 2 entre ejecuciones.
-- Quedan 18 defectos sin detectar sin núcleo en 8f50f76 (eran 24 en 0941670; los cruces 2 recuperaron 6).
-- Un escaneado muy degradado da filas falsas: el semáforo lo marca, pero no las quita del CSV.
+- Quedan [FINAL] defectos sin detectar sin núcleo en [FINAL commit] (18 en 8f50f76; eran 24 en 0941670).
+- Un escaneado ilegible no inventa defectos, pero se pierde: sus filas van a revisión, no al CSV.
+- Un escaneado medio (n3) aún da falsos positivos: celdas mal leídas que una regla toma por un valor («Sf» por «Sí», fechas
+  rotas, códigos de cambio). [FINAL n3 tras el MR del puesto 2]
 - El CSV es progresivo por etapa, no por documento.
 
 Lo siguiente: **[hueco: lo que salga de la reunión de las 13:30]**
