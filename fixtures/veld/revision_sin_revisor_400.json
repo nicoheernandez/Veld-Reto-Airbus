@@ -1,0 +1,16 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/revision",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "estado": "aprobado",
+      "revisor": ""
+    }
+  },
+  "codigo": 400,
+  "respuesta": {
+    "error": "Falta el nombre del revisor"
+  }
+}

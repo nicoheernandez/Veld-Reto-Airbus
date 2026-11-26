@@ -1,0 +1,34 @@
+# Interfaz web (Veld) · puesto 4, acordado con el puesto 5
+
+Contrato con el backend: `docs/veld-contrato.md` (ejemplos de cada respuesta en `fixtures/veld/`).
+
+Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se queda como respaldo). No toca el grafo ni el CSV, así que no cambia el F1.
+
+## Uso
+1. Primero hay que tener una ejecución: `python -m src.grafo datos/corpus` (o `--demo`).
+2. Arrancar el servidor con `python -m web.servidor` y abrir http://localhost:8000. Para ver otra ejecución, `--salidas DIR`. Para cambiar de puerto, `--puerto N`.
+3. Sin servidor (abriendo `index.html` con doble clic) o con `?demo`, la página enseña los datos de demostración. Con «Abrir carpeta…» se carga una carpeta `salidas` a mano.
+
+## Qué hace el servidor (`web/servidor.py`, solo biblioteca estándar)
+- Sirve la página y, de la carpeta de salidas, solo `informe.json`, `documentos_info.json` y `revision.json`. Cualquier otra ruta da 404, también `respuestas.csv`, `.env` y `../`.
+- `GET /api/estado` devuelve `{"asistente": false, "hallazgos": n}`. Con `asistente: false`, los botones de ayuda con IA no aparecen.
+- `POST /api/revision` recibe aprobar, rechazar o deshacer y los guarda en `revision.json` con `decidir`, `clave` y `guardar` de `src/informe/revision.py`. Es el mismo archivo y la misma clave que el panel de Streamlit, así que las dos interfaces se ven las decisiones mutuamente. Si el aviso ya no está en `informe.json`, responde 409. «Corregido» (editar campos) solo se hace desde Streamlit.
+- La página guarda también cada decisión en el navegador (`localStorage`). Si el servidor falla, avisa y la decisión se puede exportar con «Exportar revisión».
+- `respuestas.csv` no se regenera desde la web: el entregable sale del grafo y, si hace falta, de Streamlit.
+
+## Datos de demostración
+`web/index.html` lleva incrustada la salida de `src.grafo --demo` (solo `fixtures/`). El diseño original traía códigos, ubicaciones y justificaciones del corpus real. No se pueden subir (son parecidos a la clave), así que se sustituyeron. Si cambian los fixtures o el contrato del informe, hay que regenerarla con `python -m web.demo`. El test `test_la_demo_de_la_pagina_sale_solo_de_fixtures` falla si alguien vuelve a pegar datos del corpus.
+
+## Semáforo de salud
+- Sale de `informe.salud` (`src/agentes/salud.py`, puesto 1), emparejado por código o, si no lo trae, por el nombre del PDF, igual que `app.semaforos`.
+- Se ve en el Resumen («Cómo se han leído los documentos», con los ámbar y rojos primero), junto a cada documento en la lista y en Cobertura, y en el detalle con los motivos y la confianza del OCR.
+
+## Ayuda con IA (`web/ayuda.py`, `POST /api/ayuda`)
+- «Explícamelo en sencillo» y «Redacta la corrección». Aparecen solos si `.env` tiene el chat de Azure (`AZURE_OPENAI_*` y `AZURE_OPENAI_DEPLOYMENT_CHAT`); `python -m web.servidor --sin-ia` los apaga.
+- El LLM solo ve la prueba del aviso: texto del requisito, fragmento señalado, justificación, citas verificadas y recomendación. Nada más del documento ni de otros avisos.
+- Salida estructurada validada con Pydantic. La corrección solo puede sustituir un fragmento literal del requisito; si no, se da como acción. Los números que no salen en la prueba vuelven en `sin_fuente` y la página pide comprobarlos. Lo que falta va entre corchetes.
+- Cada respuesta se guarda en memoria por aviso y modo mientras el servidor esté arrancado (misma pregunta, misma respuesta, sin volver a pagar). Si Azure falla: 503 con el motivo y la revisión sigue.
+
+## Comprobado (26/11)
+- `tests/test_web.py`: 19 tests; la batería completa da 966 pasados.
+- En Chrome con la ejecución real (75 documentos, 480 avisos), sobre una copia de `salidas/`: resumen, lista, detalle, cobertura, aprobar y deshacer (llegan a `revision.json`), sin errores de consola.

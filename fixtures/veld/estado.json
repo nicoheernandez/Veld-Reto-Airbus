@@ -1,0 +1,11 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/estado"
+  },
+  "codigo": 200,
+  "respuesta": {
+    "asistente": true,
+    "hallazgos": 8
+  }
+}

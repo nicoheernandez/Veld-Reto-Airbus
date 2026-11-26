@@ -1,0 +1,23 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/ayuda",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "modo": "corregir"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "modo": "corregir",
+    "fuentes": [
+      "SRS-SEC-DEMO, DEM-SEC-002 (§6.5)",
+      "IS.I.OR.245"
+    ],
+    "antes": "El sistema deberá registrar los eventos de auditoría de todos los accesos administrativos.",
+    "sustituye": "registrar los eventos de auditoría",
+    "por": "registrar los eventos de auditoría y conservarlos durante [periodo por definir]",
+    "sin_fuente": []
+  }
+}

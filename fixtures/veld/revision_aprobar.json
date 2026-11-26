@@ -1,0 +1,25 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/revision",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "estado": "aprobado",
+      "revisor": "Auditora ISMS",
+      "comentario": "Confirmado en el PDF"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "clave": "SRS-SEC-DEMO | DEM-SEC-002 (§6.5) | COBERTURA FALTANTE",
+    "documento": "SRS-SEC-DEMO",
+    "ubicacion": "DEM-SEC-002 (§6.5)",
+    "tipo": "Cobertura faltante",
+    "estado": "aprobado",
+    "comentario": "Confirmado en el PDF",
+    "revisor": "Auditora ISMS",
+    "fecha": "2026-11-26T19:50:00+01:00",
+    "correccion": {}
+  }
+}
