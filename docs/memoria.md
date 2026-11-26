@@ -149,6 +149,7 @@ Puntuador oficial sobre los 75 PDF. Detalle de cada medida (aciertos, tiempo por
 | + Trazabilidad incorrecta del auditor | 26/11 10:05 · `9cf3548` + issue-23 | 0,833 | 1,000 | 0,713 | 98 % | 0,777 | — |
 | + Declaraciones de proveedores (CSV de prueba de las 13:00) | 26/11 11:25 · `0861b20` | 0,884 | 0,986 | 0,801 | 98 % | 0,832 | 622 s en frío |
 | + Cruces tabla ↔ requisito y verificación ↔ especificación | 26/11 12:01 · `0941670` | 0,925 | 1,000 | 0,860 | 98 % | 0,874 | 658 s en frío |
+| + Robustez del OCR y auditor en paralelo (8 llamadas a la vez) | 26/11 12:57 · `d586646` | 0,925 | 1,000 | 0,860 | 98 % | 0,871 | 430 s en frío |
 | Entrega final | [PENDIENTE: tras la tanda de las 14:00] | | | | | | |
 
 Referencia de la organización: F1 ≥ 0,60 y ≥ 80 % de cláusulas correctas es «muy sólido»; lo superamos desde la
@@ -163,6 +164,24 @@ tabla 41/82. Por familia: registros 61/61 · especificaciones 49/58 · riesgos 9
 1/7 · interfaces 1/5 · auditorías 1/7. Lo que falta está en las tablas: la extracción las lee bien (cobertura 85 %
 sin OCR y el resto con OCR), pero faltan reglas para las respuestas de las declaraciones de proveedores y para los
 cruces tabla ↔ requisito; el auditor solo juzga prosa.
+
+**Generalización.** La nota se calcula sobre otro corpus, así que no basta con acertar en el nuestro. Cada fila
+indica de dónde sale su cifra:
+
+| Prueba | Qué mide | Resultado | Fuente |
+| --- | --- | --- | --- |
+| Patrones sin IDs | Códigos de documento o IDs del corpus escritos a mano en el código de detección (`reglas.py`, `proveedores.py`, `cruces.py`, `auditor.py`, `figuras.py`) | **0**: los 5 que aparecen son ejemplos en comentarios | búsqueda en main `d586646` |
+| Densidad fuera de la clave | Hallazgos por documento en los 56 documentos sin clave frente a los 19 con clave, en total y por familia (contando los documentos sin hallazgos) | total 6,1 frente a 9,3 (0,66) · especificaciones 17,7 frente a 17,7 · proveedores 7,7 frente a 9,0 · riesgos 4,7 frente a 4,5 · verificación 3,3 frente a 4,0 · **registros 2,9 frente a 15,2 (0,19)** | `evaluacion.evaluar --sin-nucleo` sobre main `0941670` (sobreajuste, issue-47) |
+| Hallazgos fuera de la clave | Cuántos salen en documentos que la clave no cubre | 296 hallazgos en 48 documentos | medida en frío de main `d586646` (`4a44689`, puesto 5) |
+| Variantes de estructura | Copias de SUP-SEC-DAT, SRS-SEC-XIG e IVS-SEC-IAM + SRS-SEC-IAM con otra tabla, otro prefijo de ID y otra redacción: ¿salen los mismos hallazgos de proveedores y cruces? | **17/17** | `python -m src.agentes.diagnostico_extraccion --variantes`, commit `ada29bf` (puesto 1) |
+| Escaneados degradados | Los 14 documentos de la clave rasterizados y degradados por niveles, con el OCR real: hallazgos de proveedores y cruces que se mantienen | limpio, n1 (giro de 1°) y n2 (150 ppp, 2°, ruido): **25/25** · n3 (+ JPEG y sello): 19/25 · n4 (100 ppp): 0/25, ilegible para el OCR | `python -m src.agentes.diagnostico_extraccion --niveles`, commit `12aa8a4`, `src/agentes/NOTAS.md` (puesto 1) |
+
+Lectura: las especificaciones, los proveedores, los riesgos y la verificación generalizan, porque dan la misma
+densidad con clave y sin ella. Los registros no: 9 o 10 reglas solo disparan en tipos de registro que únicamente
+existen en los documentos con clave (ACC, FOR, VUL, BKP), y REG-PER, REG-CAM y REG-NOT salen a cero. Si en el corpus
+oculto los defectos de registros caen en tipos que no cubrimos, el F1 bajará. Es una estimación, no una medida: hacia
+~0,70 en ese caso y ~0,90 si son los mismos tipos. Por eso el equipo acordó que un origen que solo dispara con clave no
+entra sin una regla general, y que en el pitch el F1 de desarrollo va siempre junto a esta tabla.
 
 **Coste y tiempo.** Los 75 PDF en frío tardan 404 s (extractor 66 s, auditor 250 s, figuras 70 s, reglas 4 s),
 muy por debajo de los 45 min del corpus oculto. La visión: 59 figuras, una llamada cada una, 8 a la vez, ~4 s
