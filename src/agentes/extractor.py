@@ -1318,9 +1318,27 @@ def tablas_html(html: str) -> list[list[list[str]]]:
     return out
 
 
-def _caja(poligono: list[float], factor: float) -> tuple[float, float, float, float]:
+def _caja(poligono: list[float], factor: float, giro: tuple[float, float, float] | None = None
+          ) -> tuple[float, float, float, float]:
+    """Caja (x0, y0, x1, y1) en puntos. `giro` = (ángulo de la página en grados, ancho, alto), como lo da Document
+    Intelligence: el polígono se endereza antes, para que una página escaneada torcida no agrande las cajas (la de una
+    tabla girada 2° se come el pie «Tabla N.» que tiene encima)."""
+    if giro and giro[0]:
+        poligono = enderezar(poligono, *giro)
     xs, ys = poligono[0::2], poligono[1::2]
     return (min(xs) * factor, min(ys) * factor, max(xs) * factor, max(ys) * factor)
+
+
+def enderezar(poligono: list[float], angulo: float, ancho: float, alto: float) -> list[float]:
+    """Gira el polígono −`angulo` grados alrededor del centro de la página. En Document Intelligence el ángulo es
+    positivo cuando el texto baja hacia la derecha (y crece hacia abajo)."""
+    a = math.radians(angulo)
+    c, s, cx, cy = math.cos(a), math.sin(a), ancho / 2, alto / 2
+    out: list[float] = []
+    for x, y in zip(poligono[0::2], poligono[1::2]):
+        dx, dy = x - cx, y - cy
+        out += [cx + dx * c + dy * s, cy - dx * s + dy * c]
+    return out
 
 
 def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
@@ -1335,6 +1353,8 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     contenido = res.get("content", "")
     paginas = [p for p in res.get("pages", []) if isinstance(p, dict) and isinstance(p.get("pageNumber"), int)]
     factor = {p["pageNumber"]: (72.0 if p.get("unit", "inch") == "inch" else 1.0) for p in paginas}
+    giros = {p["pageNumber"]: (float(p.get("angle") or 0.0), float(p.get("width") or 0.0), float(p.get("height") or 0.0))
+             for p in paginas}
     alto = (paginas[0].get("height") or 11.0) * factor[paginas[0]["pageNumber"]] if paginas else 842.0
     roles = sorted((s["offset"], s["offset"] + s["length"], p.get("role"))
                    for p in res.get("paragraphs", []) if p.get("role") for s in p.get("spans", []))
@@ -1347,7 +1367,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     avisos = list(res.get("_avisos", []))
     for t in res.get("tables", []):
         try:
-            tabla = _tabla_ocr(t, contenido, factor, exclusiones)
+            tabla = _tabla_ocr(t, contenido, factor, exclusiones, giros)
         except Exception as e:  # noqa: BLE001 - se pierde esa tabla, no el documento
             avisos.append(f"una tabla del OCR no se puede leer ({motivo_error(e)})")
             continue
@@ -1357,7 +1377,7 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
     for p in paginas:
         try:
             texto, de_la_pagina = "\n".join(normalizar_ocr(l["content"]) for l in p.get("lines", [])), \
-                _lineas_ocr(p, factor, rol, exclusiones, de_margen)
+                _lineas_ocr(p, factor, rol, exclusiones, de_margen, giros)
         except Exception as e:  # noqa: BLE001 - se pierde esa página, no el documento
             avisos.append(f"página {p['pageNumber']}: OCR no legible ({motivo_error(e)}); se pierde esa página")
             textos.append("")
@@ -1371,13 +1391,13 @@ def pdf_desde_ocr(res: dict, ruta: Path) -> Pdf:
                margenes=de_margen | ({l.texto for l in lineas} - {l.texto for l in cuerpo}), ocr=True, avisos=avisos)
 
 
-def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabla | None:
+def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict, giros: dict | None = None) -> Tabla | None:
     regiones = t.get("boundingRegions") or []
     if not regiones:
         return None
     for reg in regiones:
         n = reg["pageNumber"]
-        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0)))
+        exclusiones.setdefault(n, []).append(_caja(reg["polygon"], factor.get(n, 72.0), (giros or {}).get(n)))
     html = "".join(contenido[s["offset"]:s["offset"] + s["length"]] for s in t.get("spans", []))
     filas = next(iter(tablas_html(html)), None)
     if filas is None:  # sin HTML: rejilla desde las celdas
@@ -1389,16 +1409,17 @@ def _tabla_ocr(t: dict, contenido: str, factor: dict, exclusiones: dict) -> Tabl
     if not filas:
         return None
     n = regiones[0]["pageNumber"]
-    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0)), filas=filas)
+    return Tabla(pagina=n, bbox=_caja(regiones[0]["polygon"], factor.get(n, 72.0), (giros or {}).get(n)), filas=filas)
 
 
-def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set) -> list[Linea]:
+def _lineas_ocr(p: dict, factor: dict, rol, exclusiones: dict, de_margen: set, giros: dict | None = None
+                ) -> list[Linea]:
     lineas = []
     n, f = p["pageNumber"], factor.get(p["pageNumber"], 72.0)
     for l in p.get("lines", []):
         off = l["spans"][0]["offset"] if l.get("spans") else -1
         r = rol(off)
-        caja = _caja(l["polygon"], f)
+        caja = _caja(l["polygon"], f, (giros or {}).get(n))
         if r in ROLES_MARGEN:
             de_margen.add(normalizar_ocr(l["content"].strip()))
             continue

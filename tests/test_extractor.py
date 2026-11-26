@@ -1664,3 +1664,27 @@ def test_renombrar_cambia_todos_los_textos_del_requisito():
     c = dg.renombrar(r, [(r"\bTabla 5\b", "Tabla 18"), (r"\bP-(\d{2})\b", r"Q-\1"), (r"^Sí\.$", "SÍ")])
     assert (c.id, c.tabla, c.ubicacion, c.referencias) == ("Q-07", "Tabla 18", "Tabla 18 (§6), Q-07", ["Q-07"])
     assert c.columnas == {"Ref.": "Q-07", "Respuesta": "SÍ"} and r.id == "P-07"  # el original no cambia
+
+
+def _girar(poligono, grados, ancho, alto):
+    """Lo que hace el escáner: gira el polígono `grados` (positivo = baja hacia la derecha) alrededor del centro."""
+    return ex.enderezar(poligono, -grados, ancho, alto)
+
+
+def test_enderezar_deshace_el_giro_de_la_pagina():
+    recto = [1.0, 4.0, 7.5, 4.0, 7.5, 5.0, 1.0, 5.0]
+    girado = _girar(recto, 2.0, 8.5, 11.0)
+    assert girado[3] > girado[1] + 0.2  # el borde de arriba baja hacia la derecha, como en el escaneado
+    assert ex.enderezar(girado, 2.0, 8.5, 11.0) == pytest.approx(recto)
+
+
+def test_caja_de_tabla_girada_no_se_come_el_pie_de_encima():
+    """Página girada 2°: sin enderezar, la caja de la tabla sube por encima del pie «Tabla N.» y lo deja fuera."""
+    tabla = _girar([0.6, 2.8, 7.6, 2.8, 7.6, 4.0, 0.6, 4.0], 2.0, 8.27, 11.69)
+    pie = _girar([5.0, 2.62, 7.5, 2.62, 7.5, 2.76, 5.0, 2.76], 2.0, 8.27, 11.69)
+    giro = (2.0, 8.27, 11.69)
+    sin = ex._caja(tabla, 72.0), ex._caja(pie, 72.0)
+    con = ex._caja(tabla, 72.0, giro), ex._caja(pie, 72.0, giro)
+    assert ex._dentro(sin[1], [sin[0]])  # el fallo: el pie cae dentro de la caja agrandada
+    assert not ex._dentro(con[1], [con[0]])
+    assert con[0] == pytest.approx((0.6 * 72, 2.8 * 72, 7.6 * 72, 4.0 * 72))
