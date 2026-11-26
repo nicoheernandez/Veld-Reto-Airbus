@@ -1564,3 +1564,17 @@ def test_sin_clave_alineado_con_las_correcciones_por_columna_del_ocr(tmp_path, m
     fila = next(r for r in reqs if r.ubicacion == "Tabla 5 (§3), H-01-04")
     assert fila.columnas["Tipo"] == "NC menor"
     assert [c for c in dg.candidatos_documento(ex.leer(ruta), doc, reqs, {doc.codigo}) if not c.cubierto] == []
+
+
+def test_quitar_filas_fragmento_que_repite_el_ocr():
+    filas = [["P-21", "¿Copias?", "Sí", "Informe"],
+             ["P-22", "¿Plan de continuidad?", "Sí; probado.", "Informe de la prueba"],
+             ["P-22", "¿Plan de continuidad?", "", "Informe de la prueba"],  # fragmento detrás
+             ["P-23", "", "", "Procedimiento"], ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],  # delante
+             ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],  # exacta: se queda
+             ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]  # otra respuesta: se queda
+    assert ex.quitar_filas_fragmento(filas) == [
+        ["P-21", "¿Copias?", "Sí", "Informe"], ["P-22", "¿Plan de continuidad?", "Sí; probado.", "Informe de la prueba"],
+        ["P-23", "¿Avisa de cambios?", "Sí", "Procedimiento"],
+        ["P-26", "¿Conserva?", "Sí", "Política"], ["P-26", "¿Conserva?", "Sí", "Política"],
+        ["P-27", "¿Devuelve?", "No", ""], ["P-27", "¿Devuelve?", "Sí", ""]]

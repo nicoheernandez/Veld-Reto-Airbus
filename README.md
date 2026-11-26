@@ -37,6 +37,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Auditor | Contrasta cada requisito con la norma (LLM + búsqueda) | `src/agentes/auditor.py` | Solo demo |
 | Reglas | Recomendaciones, referencias rotas, duplicados, P × I, plazos, valores frente al estándar, cruce de personal y cuentas | `src/agentes/reglas.py` | Hecho; faltan cruces entre otros registros |
 | Proveedores | Declaraciones de proveedores (cuestionario): respuestas que no son un «Sí», subcontratas sin autorizar, certificados caducados, formación vencida. Va en la etapa de reglas, detrás de ellas, sin repetir documento y ubicación; si falla, siguen las reglas | `src/agentes/proveedores.py` | Hecho (!19) |
+| Cruces | Valor de una tabla frente a su requisito, matriz de verificación e informe de verificación frente a la especificación. Igual que proveedores: en la etapa de reglas, detrás de proveedores (`REGLAS_EXTRA` en `src/grafo.py`) | `src/agentes/cruces.py` | Hecho (!20) |
 | Figuras | Describe los diagramas con un modelo de visión | `src/agentes/figuras.py` | Solo demo |
 | Trazabilidad | Comprueba en código cada cita y la cobertura de cláusulas | `src/agentes/trazabilidad.py` | Hecho |
 | Crítico | Pide reevaluar lo dudoso y filtra antes del CSV | `src/agentes/critico.py` | Bucle hecho; la consistencia con LLM, pendiente |

@@ -191,3 +191,16 @@ def test_nodo_no_repite_lo_que_ya_hay():
     ya = prv.aplicar(reqs, documentos=docs)
     estado = {"hallazgos": ya, "requisitos": reqs, "documentos_info": docs}
     assert prv.nodo(estado)["hallazgos"] == ya
+
+
+def test_ubicacion_de_la_pregunta_termina_en_su_id_y_una_fila_por_id():
+    """Dos filas con el mismo ID (el OCR repitió una): sale una, la más completa, y la ubicación sin el texto."""
+    a = pregunta("Q-10", "¿Corrige en plazo?", "Los parches se aplican una vez al año.")
+    b = pregunta("Q-10", "¿Corrige en plazo?", "")
+    a.ubicacion, b.ubicacion = "Tabla 9 (§7), Q-10 (Los parches se aplican una vez al año.)", "Tabla 9 (§7), Q-10 ()"
+    reqs, docs = declaracion(b, a)
+    hs = prv.aplicar(reqs, documentos=docs)
+    assert ubicaciones(hs) == ["Tabla 9 (§7), Q-10"]
+    assert hs[0].citas[0].texto_literal == "Los parches se aplican una vez al año."
+    assert prv.ubicacion_pregunta(a, "Q-10") == "Tabla 9 (§7), Q-10"
+    assert prv.ubicacion_pregunta(a, "Q-1") == a.ubicacion  # Q-1 no es Q-10: no se corta
