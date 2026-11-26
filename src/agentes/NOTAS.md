@@ -21,6 +21,24 @@
   primera columna (o de cabecera ID/Código/Nº/#) de una tabla, pies «Tabla N»/«Figura N», títulos de apartado y cada fila;
   y, sobre el texto crudo (PyMuPDF u OCR), cada ID y cada título «n.m Título». No cuentan la portada, el historial ni las
   aprobaciones, ni las columnas «Ref.» (apuntan a otro registro). 26/11: 16 112/16 112 en los 75 PDF (~1,5 min).
+- **Escaneados sintéticos** (medir el OCR con cualquier familia): `python -m src.agentes.diagnostico_extraccion
+  --escaneados-sinteticos <PDF de texto>… [--ppp 170]` convierte cada PDF en imágenes, lo pasa por el OCR real y compara
+  documento, IDs, ubicaciones, filas y parámetros con la versión de texto. Imágenes e informe en
+  `cache/escaneados_sinteticos/` (la rasterización se reutiliza: no es determinista y cambiaría el hash). 26/11, 6 PDF a
+  170 ppp: SRS-SEC-MPS 97,2 %, REG-ACC-2026 100 %, POL-SEC-002 100 %, MAN-ISMS-001 100 %, LISTA-DOC 98,3 %, STD-SEC-001
+  99,6 % (36/36 parámetros); al empezar, 36,8 / 41,9 / 53,4 / 81,5 / 3,9 / 96,9 %. Lo que queda son caracteres que el OCR
+  no distingue (‘↔︎’, ‘–’ por ‘-’, ‘×’ por ‘x’).
+- **Correcciones del OCR** (`normalizar_ocr`, `corregir_columna`, `_unir_filas_partidas`, márgenes difusos): « - » → « — »
+  (en los PDF de texto el guion nunca va entre espacios), 'AMN- 01' → 'AMN-01', '...' → '…', 'ul111' → 'u1111' si la
+  columna tiene una forma clara, celdas que DI parte en varias filas, cabeceras de página leídas con variantes, y un título
+  numerado sin rol debe empezar en mayúscula. Document Intelligence que no termina a tiempo → `TimeoutError` (antes un
+  error raro); el despliegue de visión no admite `temperature=0` → se llama sin ella (el plan B no funcionaba).
+- **Texto**: la última columna estrecha de una tabla con bordes salía vacía (se buscaba su celda con el ancho alargado):
+  200 filas ganan valores en 18 documentos (p. ej. «N.º» de la Tabla 10 de los SRS; el ID de las acciones de ACT-RD).
+- **Cláusula de los parámetros por similitud** (`SimilitudClausulas`, TF-IDF de palabras y n-gramas, sin LLM, contra
+  norma + AMC + GM de `datos/normativa.json` y los títulos de la tabla de correspondencia del estándar): sola acierta
+  12/36; como desempate, 33/36 (cambia 3 sin motivo). Por defecto (`MODO_CLAUSULA = "respaldo"`) solo decide cuando
+  ningún tema casa: 36/36. Part-IS está en inglés y el estándar en español: la similitud léxica no salva el idioma.
 - Test de no regresión contra `tests/umbral_cobertura.json`, opcional: `COBERTURA=1 python -m pytest -q -k cobertura`.
 - `nodo` devuelve `requisitos` y solo los `avisos` nuevos (el `Estado` los acumula con operator.add).
 - **Robustez por PDF**: un PDF ilegible (dañado, truncado, cifrado, sin páginas, no es un PDF) no tumba `extraer`,
@@ -35,7 +53,8 @@
   dice de dónde sale cada una. Restauración y copia fallida → IS.I.OR.220; tener la copia → IS.I.OR.210.
 
 ## Tiempos (25/11 noche, portátil del puesto 1; varían ±40 % entre sesiones)
-- 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**. Con caché caliente: ~4 s. Diagnóstico: ~18 s.
+- 75 PDF en frío con OCR real (4 hilos): **168 s (2 min 49 s)**; con el OCR en caché y sin caché de extracción, 53 s
+  (26/11; una pasada de 429 s el mismo día fue la máquina, no el código: medido documento a documento). Con caché caliente: ~4 s. Diagnóstico: ~18 s.
 - Por fases: OCR de los 13 escaneados (50 páginas) 79 s en serie / 40 s con 4 hilos; lectura local de los 75 PDF
   ~90–175 s según la sesión. Perfil sin caché: `find_tables` (make_chars/make_edges) ~40 %, modelo ONNX de layout en las
   16 páginas del núcleo ~30 %, `get_textpage` ~13 %; `es_escaneado` era el 4 % y ya está cacheado.
