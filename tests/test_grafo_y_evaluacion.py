@@ -301,3 +301,30 @@ def test_apartar_caches_mueve_sin_borrar(monkeypatch, tmp_path):
     assert (tmp_path / "copia" / "cache" / "ocr" / "x.json").exists()
     assert (tmp_path / "copia" / "datos_cache" / "auditor").is_dir()
     assert medir.apartar_caches(tmp_path / "otra") == []  # sin cachés, nada que mover
+
+
+def test_proteger_salida_evita_que_el_aviso_tumbe_una_salida_cp1252(monkeypatch):
+    import io
+    import sys
+    from evaluacion.evaluar import proteger_salida
+    estricta = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    with pytest.raises(UnicodeEncodeError):  # sin proteger: lo que pasaba al redirigir evaluar a un archivo
+        estricta.write("⚠ aviso")
+    bytes_out, bytes_err = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(bytes_out, encoding="cp1252"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(bytes_err, encoding="cp1252"))
+    proteger_salida()
+    print("⚠ alarma ↔ 30 min")
+    print("⚠ error", file=sys.stderr)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    assert bytes_out.getvalue().startswith(b"? alarma ? 30 min")
+    assert bytes_err.getvalue().startswith(b"? error")
+
+
+def test_medir_protege_la_salida_al_arrancar(monkeypatch, tmp_path):
+    from evaluacion import medir
+    llamadas = []
+    monkeypatch.setattr(medir, "proteger_salida", lambda: llamadas.append(1))
+    assert medir.main(["--solo-evaluar", "--salida", str(tmp_path / "no_existe")]) == 1  # sale pronto: no hay CSV
+    assert llamadas == [1]

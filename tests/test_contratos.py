@@ -30,7 +30,19 @@ def test_salud_sin_archivo_o_con_un_estado_que_no_es_del_semaforo_no_vale(campos
 
 def test_salud_codigo_y_motivos_son_opcionales():
     s = SaludDocumento(archivo="a.pdf", estado="rojo")
-    assert (s.codigo, s.motivos) == ("", [])
+    assert (s.codigo, s.motivos, s.confianza_ocr) == ("", [], None)
+
+
+def test_un_campo_nuevo_de_salud_se_ignora_y_no_tumba_el_semaforo():
+    """salud.py puede añadir campos antes de que el contrato los conozca: el semáforo sigue valiendo."""
+    s = SaludDocumento.model_validate({"archivo": "a.pdf", "estado": "verde", "paginas_sin_texto": 0})
+    assert s.estado == "verde" and "paginas_sin_texto" not in s.model_dump()
+
+
+@pytest.mark.parametrize("confianza", [-0.1, 1.5])
+def test_la_confianza_del_ocr_va_de_0_a_1(confianza):
+    with pytest.raises(ValidationError):
+        SaludDocumento(archivo="a.pdf", estado="ambar", confianza_ocr=confianza)
 
 
 def test_un_informe_sin_salud_sigue_valiendo():
