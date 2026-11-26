@@ -74,7 +74,21 @@ Guion (`streamlit run app.py` con la salida de 0941670):
 4. Revisar: firmar con nombre, aprobar, corregir o rechazar. Queda en `revision.json` y sobrevive a otra ejecución.
 5. Entrega: regenerar `respuestas.csv` («Todo» o «Solo lo aprobado») con formato comprobado, y exportar el informe HTML.
 
-**[hueco: qué hallazgo concreto enseñamos y quién conduce la demo; plan B con capturas si falla la red]**
+Tres hallazgos de `main` 0941670 para enseñar en el paso 3. Los tres son aciertos de la clave de desarrollo, sin núcleo, con la
+misma ubicación, tipo y cláusula que la clave, y todas sus citas están verificadas en código:
+
+| Fuente | Documento · ubicación | Tipo · cláusula | Qué enseña | Citas |
+| --- | --- | --- | --- | --- |
+| Reglas (código) | REG-BKP-2026 · Tabla 1, SUS | No cumple · IS.I.OR.220 | Plazo **calculado con código**: última prueba de restauración el 2026-01-03, 270 días hasta la fecha de corte del registro (2026-09-30), frente a un máximo de 6 meses en STD-SEC-001 v3.0 §7 | Celda del registro: «Fecha de la prueba: 2026-01-03» |
+| Cruces (código) | SRS-SEC-C2L · Tabla 5 (§4) ↔ C2L-SEC-075 | Inconsistencia · IS.I.OR.210 | **Cruce dentro del documento**: la tabla de parámetros da «30 / 90 / 180 días» para corregir vulnerabilidades y el requisito C2L-SEC-075 da 5 / 21 / 60 días | La fila de la tabla y el texto del requisito |
+| Auditor (LLM) | SRS-SEC-MDR · MDR-SEC-037 (§6.5) | No cumple · IS.I.OR.245 | **Lectura de la norma**: registros del ISMS conservados 24 meses, frente a los 5 años como mínimo que exige Part-IS | El requisito y el texto literal de IS.I.OR.245: «shall be retained at least for a period of 5 years» |
+
+Recambios con las mismas condiciones, por si alguno no sale en la ejecución del día:
+- Reglas: EVR-IAM · Tabla 3 (§5), R-19, con P = 4 × I = 4 = 16, que es Alto pero figura como Medio.
+- Cruces: IVS-SEC-C2L · Tabla 3 (§4), documento completo. El informe verifica 94 de los 99 requisitos de SRS-SEC-C2L y lista los 5 que faltan.
+- Auditor: SRS-SEC-MPS · MPS-SEC-054 ↔ MPS-SEC-066, dos requisitos del mismo documento que se contradicen (conexión directa frente a DMZ obligatoria).
+
+**[hueco: quién conduce la demo; plan B con capturas si falla la red]**
 
 ## 6. Impacto económico
 **[hueco]** Pendiente de cifras: horas de auditor por documento, coste por ejecución (tokens y páginas de OCR) y coste por
