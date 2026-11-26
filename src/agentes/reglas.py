@@ -89,6 +89,9 @@ Hechas (con tests):
 - `responsabilidad_sin_definir` (tabla de responsabilidades compartidas, notificación o
   contactos, p. ej. entre las dos partes de una interfaz): "Parte"/"Responsable"/"Plazo"/
   "Contacto" es "No definido"/"Por definir"/"TBD"/"—"/vacío.
+- `alcance_declarado_vs_tabla`: prosa que declara cubrir un rango de puntos IS.I.OR frente a una
+  tabla de alcance del mismo documento (columna "Cláusula") a la que le faltan puntos del rango;
+  el paso entre puntos se infiere de la propia tabla, nunca fijo.
 
 Pendiente (ver docs/puestos/puesto-3.md, fase B) — sin probar contra la clave de desarrollo:
 - `notificacion_incidente_fuera_de_plazo` no tiene ningún defecto en `clave_desarrollo.csv` (ni
@@ -405,6 +408,72 @@ def responsabilidad_sin_definir(requisitos: list[Requisito]) -> list[Hallazgo]:
             f"No se define {' ni '.join(c[0].lower() for c in indefinidos)}{tema}: responsabilidad "
             "sin asignar, riesgo sin gestionar.",
             f"{indefinidos[0][0]}: {indefinidos[0][1]}", "responsabilidad_indefinida",
+        ))
+    return out
+
+
+RE_RANGO_CLAUSULAS = re.compile(r"IS\.I\.OR\.(\d{3})\s*(?:a|y|-)\s*IS\.I\.OR\.(\d{3})", re.IGNORECASE)
+RE_CLAUSULA_IS = re.compile(r"IS\.I\.OR\.(\d{3})", re.IGNORECASE)
+_CLAUSULA_COL_PALABRAS = {"clausula"}
+
+
+def alcance_declarado_vs_tabla(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Prosa que declara cubrir un rango de puntos IS.I.OR (p. ej. "cubierto todas las cláusulas
+
+    de Part-IS.I.OR, IS.I.OR.200 a IS.I.OR.260") frente a una tabla de alcance del MISMO
+    documento (columna "Cláusula" con valores IS.I.OR.xxx, reconocida por vocabulario de cabecera,
+    nunca por nombre de documento): si a la tabla le faltan puntos dentro del rango declarado, es
+    una inconsistencia entre lo que el documento AFIRMA cubrir y lo que de verdad tiene registrado.
+    El paso entre puntos (normalmente 5) se infiere del salto mínimo entre los propios valores
+    presentes en la tabla, nunca asumido fijo: así generaliza a un estándar con otro paso. Con
+    menos de dos puntos presentes dentro del rango no hay con qué inferir el paso: no se adivina.
+    """
+    alcance_por_doc: dict[str, tuple[str, set[int]]] = {}
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        col = _col_por_palabras(r, _CLAUSULA_COL_PALABRAS)
+        if not col or not col[1]:
+            continue
+        m = RE_CLAUSULA_IS.search(col[1])
+        if not m:
+            continue
+        # Del `ubicacion` de la fila (p. ej. "Tabla 1 (§2), «IS.I.OR.200»"), no de `r.tabla`: éste
+        # último no lleva el apartado ("Tabla 1"), y la clave espera "Tabla 1 (§2)".
+        ubic_tabla = (r.ubicacion or "").split(",")[0].strip() or r.tabla or ""
+        _, puntos = alcance_por_doc.setdefault(r.documento, (ubic_tabla, set()))
+        puntos.add(int(m.group(1)))
+
+    out = []
+    for r in requisitos:
+        if r.canal != "prosa":
+            continue
+        m = RE_RANGO_CLAUSULAS.search(r.texto)
+        if not m:
+            continue
+        inicio, fin = int(m.group(1)), int(m.group(2))
+        if inicio >= fin:
+            continue
+        entry = alcance_por_doc.get(r.documento)
+        if entry is None:
+            continue
+        ubic_tabla, puntos = entry
+        presentes = sorted(p for p in puntos if inicio <= p <= fin)
+        if len(presentes) < 2:
+            continue
+        paso = min(b - a for a, b in zip(presentes, presentes[1:]) if b > a)
+        if paso <= 0:
+            continue
+        faltan = sorted(set(range(inicio, fin + 1, paso)) - puntos)
+        if not faltan:
+            continue
+        faltan_texto = ", ".join(f"IS.I.OR.{p}" for p in faltan)
+        ubicacion = f"{r.ubicacion or r.id} ↔ {ubic_tabla}"
+        r_sintetico = r.model_copy(update={"ubicacion": ubicacion})
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.INCONSISTENCIA, "IS.I.OR.260",
+            f"Declara cubrir IS.I.OR.{inicio} a IS.I.OR.{fin}, pero {ubic_tabla} no incluye {faltan_texto}.",
+            m.group(0), "alcance_declarado",
         ))
     return out
 
@@ -2430,6 +2499,7 @@ REGLAS_ACTIVAS = [
     ("plazo_registro", lambda req, par, doc, cla: plazo_registro(req, par, doc) if par else []),
     ("version_protocolo_insegura", lambda req, par, doc, cla: version_protocolo_insegura(req, par, doc) if par else []),
     ("responsabilidad_sin_definir", lambda req, par, doc, cla: responsabilidad_sin_definir(req)),
+    ("alcance_declarado_vs_tabla", lambda req, par, doc, cla: alcance_declarado_vs_tabla(req)),
     # Desactivada: ver su docstring (no se puede comprobar contra una extracción OCR real en
     # este entorno; no se activa hasta confirmarla con texto real de SUP-SEC-*).
     # ("proveedor_declaracion_incoherente", lambda req, par, doc, cla: proveedor_declaracion_incoherente(req, doc, par)),

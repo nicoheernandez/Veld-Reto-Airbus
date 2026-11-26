@@ -706,6 +706,59 @@ def test_responsabilidad_sin_definir_cita_texto_real():
         assert h.citas[0].texto_literal in FILA_RESPONSABILIDAD_SIN_DEFINIR.texto
 
 
+# AUD-2026-01 (issue-36, caso real, §2 y §7): alcance declarado en la conclusión frente a la tabla
+# de cláusulas auditadas. Valores reales leídos a mano del PDF: Tabla 1 lista 200, 205, 210, 215,
+# 220, 225, 240, 245, 250, 255, 260 (salta 230 y 235); §7 dice "cubierto todas... IS.I.OR.200 a
+# IS.I.OR.260".
+FILAS_TABLA_ALCANCE_AUD = [
+    Requisito(id=f"IS.I.OR.{n}", texto=f"Cláusula: IS.I.OR.{n} · Auditada: Sí", canal="tabla",
+              documento="AUD-2026-DEMO", ubicacion=f"Tabla 1 (§2), «IS.I.OR.{n}»", tabla="Tabla 1",
+              columnas={"Cláusula": f"IS.I.OR.{n}", "Auditada": "Sí"})
+    for n in (200, 205, 210, 215, 220, 225, 240, 245, 250, 255, 260)
+]
+PROSA_ALCANCE_DECLARADO = Requisito(
+    id="§7", canal="prosa", documento="AUD-2026-DEMO", ubicacion="§7",
+    texto="El ISMS se considera implantado y eficaz en el área auditada, con las no conformidades "
+          "indicadas. La auditoría ha cubierto todas las cláusulas de Part-IS.I.OR (IS.I.OR.200 a "
+          "IS.I.OR.260).",
+)
+PROSA_ALCANCE_COMPLETO = Requisito(
+    id="§7", canal="prosa", documento="AUD-2026-DEMO2", ubicacion="§7",
+    texto="La auditoría ha cubierto todas las cláusulas de Part-IS.I.OR (IS.I.OR.200 a IS.I.OR.225).",
+)
+FILAS_TABLA_ALCANCE_COMPLETA = [
+    Requisito(id=f"IS.I.OR.{n}", texto=f"Cláusula: IS.I.OR.{n} · Auditada: Sí", canal="tabla",
+              documento="AUD-2026-DEMO2", ubicacion=f"Tabla 1 (§2), «IS.I.OR.{n}»", tabla="Tabla 1",
+              columnas={"Cláusula": f"IS.I.OR.{n}", "Auditada": "Sí"})
+    for n in (200, 205, 210, 215, 220, 225)
+]
+
+
+def test_alcance_declarado_vs_tabla_detecta_los_puntos_que_faltan():
+    filas = FILAS_TABLA_ALCANCE_AUD + [PROSA_ALCANCE_DECLARADO]
+    hs = reglas.alcance_declarado_vs_tabla(filas)
+    assert len(hs) == 1
+    assert hs[0].tipo == "Inconsistencia"
+    assert hs[0].clausula == "IS.I.OR.260"
+    assert hs[0].ubicacion == "§7 ↔ Tabla 1 (§2)"
+    assert "IS.I.OR.230" in hs[0].justificacion and "IS.I.OR.235" in hs[0].justificacion
+
+
+def test_alcance_declarado_vs_tabla_completa_no_es_defecto():
+    filas = FILAS_TABLA_ALCANCE_COMPLETA + [PROSA_ALCANCE_COMPLETO]
+    assert reglas.alcance_declarado_vs_tabla(filas) == []
+
+
+def test_alcance_declarado_sin_tabla_de_alcance_no_hace_nada():
+    assert reglas.alcance_declarado_vs_tabla([PROSA_ALCANCE_DECLARADO]) == []
+
+
+def test_alcance_declarado_vs_tabla_cita_texto_real():
+    filas = FILAS_TABLA_ALCANCE_AUD + [PROSA_ALCANCE_DECLARADO]
+    for h in reglas.alcance_declarado_vs_tabla(filas):
+        assert h.citas[0].texto_literal in PROSA_ALCANCE_DECLARADO.texto
+
+
 def test_parametro_mas_cercano_empate_no_decide():
     """Si dos `Parametro` quedan exactamente igual de cerca del número, no se adivina: mejor
 
