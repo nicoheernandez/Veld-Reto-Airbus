@@ -14,6 +14,8 @@ La que cuenta para la nota es la de **sin núcleo**; objetivo de la organizació
   - Auditor 441 s, extractor 111 s, figuras 63 s, reglas 5,5 s. Sobreajuste: 5,69 hallazgos por documento sin clave frente a 8,72 con clave (anoche 4,55 frente a 7,12).
 - 2026-11-26 12:01 · main-0941670-frio (0941670) · sin núcleo: F1 0.925 · P 1.000 · R 0.860 · cláusula 98% · 147/171 · con núcleo: F1 0.874 · P 0.994 · R 0.779 · cláusula 97% · 166/213 · fuera de clave 300 hallazgos en 49 docs · grafo 658 s · semilla 0 · **referencia nueva** (medida por Claude Code del puesto 5: árbol idéntico al integrado, caché vacía)
   - Auditor 475 s (hoy: 441, 452 y 475 s), extractor 92 s, figuras 71 s, reglas 9 s. Sobreajuste: 6,12 hallazgos por documento sin clave frente a 9,28 con clave (0,66). Único FP con núcleo: SRS-SEC-NIMBUS-GCS · Capítulo 5 · Cobertura faltante (auditor). Con caché (puesto 4, 11:56): 0,928, un acierto más, dentro de lo que varía el auditor.
+- 2026-11-26 12:57 · mr24-4eb1a78-frio (4a44689 = 95a7472 + 4eb1a78) · sin núcleo: F1 0.925 · P 1.000 · R 0.860 · cláusula 98% · 147/171 · con núcleo: F1 0.871 · P 0.994 · R 0.775 · cláusula 97% · 165/213 · fuera de clave 296 hallazgos en 48 docs · grafo 430 s · semilla 0 · auditor 239 s, 0 × 429 · **referencia nueva** (medida por Claude Code del puesto 5)
+  - 4a44689 es el merge local de main 95a7472 (con issue-9) y el MR 24 (concurrencia del auditor, 8 llamadas a la vez); su árbol es idéntico al de main `d586646` (comprobado). Mismos aciertos que 0941670 con un 35 % menos de tiempo (658 → 430 s; auditor 475 → 239 s) y sin errores 429 (límite de peticiones de Azure).
 
 ## Evolución de la referencia (puntuador oficial, 75 PDF)
 La que cuenta es **sin núcleo** (171 defectos). Desde el 26/11 09:30 se mide con `PYTHONHASHSEED=0` (`medir --semilla`):
@@ -30,6 +32,7 @@ antes, el orden de un `set` en la regla de recuento movía el F1 ±0,005 entre e
 | 26/11 11:25 | main `0861b20` | + proveedores (issue-7, issue-56); CSV de prueba de las 13:00 · sin semilla fija, medida del puesto 5 | 0,884 | 0,986 | 0,801 | 98 % | 137/171 | 0,832 | **622 s en frío** (auditor 441 · extractor 111 · figuras 63 · reglas 5,5) |
 | 26/11 11:42 | main `0e7e745` | + issue-23 (Trazabilidad incorrecta del auditor) · con caché parcial | 0,904 | 1,000 | 0,825 | 98 % | 141/171 | 0,853 | 303 s (auditor 210 con caché parcial) |
 | 26/11 12:01 | main `0941670` | + cruces tabla ↔ requisito y verificación ↔ especificación (issue-8, issue-57) · **en frío, referencia** | 0,925 | 1,000 | 0,860 | 98 % | 147/171 | 0,874 | **658 s en frío** (auditor 475 · extractor 92 · figuras 71 · reglas 9) |
+| 26/11 12:57 | main `d586646` (= `4a44689`) | + robustez del OCR (issue-9) y concurrencia del auditor (MR 24) · **en frío, referencia** (puesto 5) | 0,925 | 1,000 | 0,860 | 98 % | 147/171 | 0,871 | **430 s en frío** (auditor 239 · 0 × 429) |
 | (final) | | Tras la tanda de las 14:00 | | | | | | | |
 
 Contribución de cada pieza sobre main `88a9ced` (26/11 09:02, con caché, sin semilla; `--sin-auditor` y `--sin-figuras`):
