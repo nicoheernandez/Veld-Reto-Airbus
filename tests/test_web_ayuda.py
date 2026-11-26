@@ -393,3 +393,78 @@ def test_un_error_de_azure_no_saca_la_clave(monkeypatch, capsys):
         ayuda.llamar_llm("explicar", prueba(H1, INFORME))
     texto = str(e.value) + capsys.readouterr().out
     assert "SECRETO" not in texto and "recurso-secreto" not in texto and "RuntimeError" in texto
+
+
+# ---------------------------------------------------------------- Contrato: respuestas reales contra fixtures/veld
+
+
+def _ejemplo(nombre):
+    from src.config import FIXTURES
+
+    return json.loads((FIXTURES / "veld" / f"{nombre}.json").read_text(encoding="utf-8"))
+
+
+def _informe_demo():
+    """El informe de los fixtures (el que lleva la demo de la página): de él salen los ejemplos de fixtures/veld."""
+    import re
+
+    html = PAGINA.read_text(encoding="utf-8")
+    datos = json.loads(re.search(r'<script id="demo" type="application/json">(.*?)</script>', html, re.S).group(1))
+    return InformeAuditoria.model_validate(datos["informe"])
+
+
+def _modelo_que_contesta(ej):
+    """Un LLM simulado que dice lo mismo que el ejemplo (lo calculado en código lo pone el servidor)."""
+    r = ej["respuesta"]
+    if r["modo"] == "explicar":
+        return RespuestaExplicar(texto=r["texto"])
+    return RespuestaCorregir(sustituye=r.get("sustituye", ""), por=r.get("por", ""), accion=r.get("accion", ""))
+
+
+@pytest.mark.parametrize("nombre", ["ayuda_explicar", "ayuda_corregir_redaccion", "ayuda_corregir_accion"])
+def test_las_respuestas_coinciden_con_los_ejemplos_del_contrato(tmp_path, nombre):
+    ej = _ejemplo(nombre)
+    (tmp_path / "informe.json").write_text(_informe_demo().model_dump_json(), encoding="utf-8")
+    s = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, Asistente(llamar=lambda m, p: _modelo_que_contesta(ej))))
+    s.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        codigo, r = _post(f"http://127.0.0.1:{s.server_address[1]}", ej["peticion"]["cuerpo"])
+    finally:
+        s.shutdown()
+        s.server_close()
+    assert codigo == ej["codigo"] and r == ej["respuesta"]  # mismas claves y mismos valores (fuentes, sin_fuente…)
+
+
+def test_los_errores_coinciden_con_los_ejemplos_del_contrato(tmp_path, azure):
+    import httpx
+    import openai
+
+    (tmp_path / "informe.json").write_text(_informe_demo().model_dump_json(), encoding="utf-8")
+    caido = openai.APIConnectionError(request=httpx.Request("POST", "https://recurso.invalid"))
+    azure(RespuestaExplicar(texto="ok"), [caido, caido])
+    for nombre, asistente in (("ayuda_azure_caido_503", Asistente()), ("ayuda_sin_asistente_404", None)):
+        ej = _ejemplo(nombre)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, asistente))
+        s.RequestHandlerClass.log_message = lambda *a: None
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            assert _post(f"http://127.0.0.1:{s.server_address[1]}", ej["peticion"]["cuerpo"]) == (ej["codigo"], ej["respuesta"])
+        finally:
+            s.shutdown()
+            s.server_close()
+
+
+def test_la_ayuda_no_cambia_nada_en_la_carpeta_de_salidas(servidor, tmp_path, azure):
+    import hashlib
+
+    from src.informe.revision import ARCHIVO
+
+    url = servidor(Asistente(llamar=lambda modo, p: RespuestaCorregir(sustituye="2 años", por="5 años")))
+    (tmp_path / ARCHIVO).write_text('{"x": {"estado": "aprobado"}}', encoding="utf-8")
+    (tmp_path / "respuestas.csv").write_text("documento,ubicacion,tipo,clausula,justificacion\n", encoding="utf-8")
+    antes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in tmp_path.iterdir() if f.is_file()}
+    for cuerpo in ({"id": "H-001", "modo": "corregir"}, {"id": "H-001", "modo": "explicar"}, {"id": "H-999", "modo": "explicar"}):
+        _post(url, cuerpo)
+    despues = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in tmp_path.iterdir() if f.is_file()}
+    assert despues == antes  # ni informe.json, ni revision.json, ni el CSV; y ningún archivo nuevo
