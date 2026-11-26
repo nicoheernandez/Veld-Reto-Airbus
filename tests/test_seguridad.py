@@ -480,7 +480,7 @@ def test_quitar_anota_deshacer_solo_si_borra(tmp_path):
     assert rv.leer(tmp_path) == {} and reg.verificar(tmp_path / reg.ARCHIVO).integro
 
 
-def test_quitar_funciona_igual_si_el_registro_falla(tmp_path, monkeypatch):
+def test_quitar_funciona_igual_si_el_registro_falla(tmp_path, monkeypatch, caplog):
     rv.guardar(tmp_path, "k1", _decision())
     rv.guardar(tmp_path, "k2", _decision("rechazado"))
 
@@ -489,6 +489,7 @@ def test_quitar_funciona_igual_si_el_registro_falla(tmp_path, monkeypatch):
     monkeypatch.setattr(reg, "anotar", lanza)
     srv.quitar(tmp_path, "k1")
     assert list(rv.leer(tmp_path)) == ["k2"]
+    assert "revision_registro: RuntimeError" in caplog.text and "fallo inesperado" not in caplog.text
 
 
 def test_respuesta_de_api_revision_no_cambia(tmp_path, monkeypatch):
