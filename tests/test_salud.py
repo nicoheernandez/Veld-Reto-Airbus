@@ -218,3 +218,11 @@ def test_cache_ocr_ausente_o_corrupta_no_falla(tmp_path, monkeypatch):
     cache.write_text('{"resultado": {"pages": [{"words": "x"}]}}', encoding="utf-8")
     o = salud._ocr_de_cache(pdf)
     assert salud.estado_documento(pdf.name, "X", 10, None, [], escaneado=True, ocr=o)["estado"] == "verde"
+
+
+def test_mas_de_tres_paginas_malas_un_solo_motivo():
+    r = salud.estado_documento("a.pdf", "X", 40, None, [], escaneado=True,
+                               ocr=_ocr_paginas([0.7, 0.6, 0.5, 0.65, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99]))
+    assert r["motivos"] == ["4 páginas con confianza < 0,80 (peor: página 3, 0,50)"]
+    r = salud.estado_documento("a.pdf", "X", 40, None, [], escaneado=True, ocr=_ocr_paginas([0.7, 0.6, 0.5] + [0.99] * 9))
+    assert r["motivos"] == ["página 1: confianza 0,70", "página 2: confianza 0,60", "página 3: confianza 0,50"]

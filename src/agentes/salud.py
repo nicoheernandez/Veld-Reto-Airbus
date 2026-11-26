@@ -35,6 +35,7 @@ CARACTERES_MIN_PAGINA = 40  # una página con menos caracteres (sin espacios) cu
 PAGINAS_SIN_TEXTO_AMBAR = 0.25  # proporción de páginas sin texto a partir de la cual → ámbar
 CONFIANZA_OCR_AMBAR = 0.80  # confianza media de las palabras de Document Intelligence por debajo → ámbar
 UMBRAL_CONF_PAGINA = CONFIANZA_OCR_AMBAR  # lo mismo, pero por página: una página por debajo → ámbar (issue-15)
+PAGINAS_MALAS_MAX = 3  # más páginas malas que esto → un solo motivo resumen
 CONFIANZA_PALABRA_BAJA = 0.50  # una palabra con confianza menor es «poco fiable»
 PALABRAS_BAJAS_AMBAR = 0.10  # proporción de palabras poco fiables a partir de la cual → ámbar
 BASURA_AMBAR = 0.05  # proporción de caracteres basura en el texto del OCR a partir de la cual → ámbar
@@ -145,7 +146,12 @@ def estado_documento(archivo: str, codigo: str = "", n_requisitos: int | None = 
             bajas = sum(c < CONFIANZA_PALABRA_BAJA for c in conf) / len(conf)
             if bajas >= PALABRAS_BAJAS_AMBAR:
                 ambar.append(f"{_pct(bajas)} de palabras con confianza < {_pct(CONFIANZA_PALABRA_BAJA)}")
-        ambar += [f"página {n}: confianza {_coma(c)}" for n, c in confianzas_pagina(ocr) if c < UMBRAL_CONF_PAGINA]
+        malas = [(n, c) for n, c in confianzas_pagina(ocr) if c < UMBRAL_CONF_PAGINA]
+        if len(malas) > PAGINAS_MALAS_MAX:  # muchas: un solo motivo con la peor
+            n, c = min(malas, key=lambda x: x[1])
+            ambar.append(f"{len(malas)} páginas con confianza < {_coma(UMBRAL_CONF_PAGINA)} (peor: página {n}, {_coma(c)})")
+        else:
+            ambar += [f"página {n}: confianza {_coma(c)}" for n, c in malas]
         if (basura := proporcion_basura(m["texto"])) >= BASURA_AMBAR:
             ambar.append(f"{_pct(basura)} de caracteres basura en el OCR (≥ {_pct(BASURA_AMBAR)})")
     resto = [a for a in avisos if not any(x in a for x in SIN_CODIGO)]  # el de código vacío ya es rojo
