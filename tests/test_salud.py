@@ -166,3 +166,55 @@ def test_aviso_solo_con_codigo_va_al_pdf_si_el_codigo_es_unico(tmp_path):
     # SRS-A lo comparten los dos PDF: a ninguno. SRS-B no lo lleva nadie.
     assert out == {a: [], b: []}
     assert salud.asignar_avisos(["SRS-A: x"], [a, b], {a: "SRS-A", b: "SRS-B"})[a] == ["SRS-A: x"]
+
+
+# ---------------------------------------------------------------- issue-15: confianza por página
+def _ocr_paginas(medias: list[float]) -> dict:
+    return {"pages": [{"pageNumber": i, "words": [{"content": "x", "confidence": c}] * 20,
+                       "lines": [{"content": "Tabla 1. Cuentas privilegiadas revisadas"}]}
+                      for i, c in enumerate(medias, 1)]}
+
+
+def test_una_pagina_mala_pasa_a_ambar_con_su_motivo():
+    r = salud.estado_documento("a.pdf", "REG-ACC-2026", 40, [900] * 4, [], escaneado=True,
+                               ocr=_ocr_paginas([0.97, 0.95, 0.62, 0.96]))
+    assert r["estado"] == "ambar"
+    assert r["motivos"] == ["página 3: confianza 0,62"]  # la media del documento (0,875) no baja del umbral
+
+
+def test_todas_las_paginas_buenas_sin_cambio():
+    r = salud.estado_documento("a.pdf", "REG-ACC-2026", 40, [900] * 4, [], escaneado=True,
+                               ocr=_ocr_paginas([0.97, 0.95, 0.80, 0.96]))
+    assert r["estado"] == "verde" and r["motivos"] == []
+
+
+def test_pagina_mala_no_baja_rojo_a_ambar():
+    r = salud.estado_documento("a.pdf", "", 40, None, [], escaneado=True, ocr=_ocr_paginas([0.5, 0.95]))
+    assert r["estado"] == "rojo" and "página 1: confianza 0,50" in r["motivos"]
+
+
+def test_numero_de_pagina_y_truncado():
+    o = {"pages": [{"words": [{"confidence": 0.799}]}, {"pageNumber": 7, "words": [{"confidence": 0.3}]},
+                   {"words": []}, {"words": [{"confidence": True}, {"confidence": "0.1"}]}, "basura", None]}
+    assert salud.confianzas_pagina(o) == [(1, 0.799), (7, 0.3)]
+    assert salud._coma(0.799) == "0,79"
+
+
+@pytest.mark.parametrize("res", [None, {}, [], "x", {"pages": None}, {"pages": "x"}, {"pages": [{"words": None}]},
+                                 {"pages": [{"words": [{"confidence": None}, 3]}]}])
+def test_ocr_ausente_o_roto_no_falla(res):
+    assert salud.confianzas_pagina(res) == []
+    assert salud.estado_documento("a.pdf", "X", 10, None, [], escaneado=True, ocr=res)["estado"] == "verde"
+
+
+def test_cache_ocr_ausente_o_corrupta_no_falla(tmp_path, monkeypatch):
+    pdf = tmp_path / "Doc_1_A.pdf"
+    pdf.write_bytes(b"%PDF-1.4 falso")
+    cache = tmp_path / "cache.json"
+    monkeypatch.setattr(ex, "_cache_ocr", lambda *_: cache)
+    assert salud._ocr_de_cache(pdf) is None  # ausente
+    cache.write_text("{roto", encoding="utf-8")
+    assert salud._ocr_de_cache(pdf) is None  # JSON roto
+    cache.write_text('{"resultado": {"pages": [{"words": "x"}]}}', encoding="utf-8")
+    o = salud._ocr_de_cache(pdf)
+    assert salud.estado_documento(pdf.name, "X", 10, None, [], escaneado=True, ocr=o)["estado"] == "verde"

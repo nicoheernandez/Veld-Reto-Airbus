@@ -7,8 +7,8 @@ Salida por documento, en el orden de `rutas_pdf`: {"archivo", "codigo", "estado"
 "confianza_ocr"}. `confianza_ocr`: media de las palabras de Document Intelligence (0–1, 3 decimales); None si el PDF
 no es escaneado o no hay OCR en caché.
 - rojo: hoy no se puede auditar (no se puede leer, sin código, sin requisitos).
-- ámbar: se audita, pero la lectura está degradada (páginas sin texto, OCR poco fiable, caracteres basura, pocos
-  requisitos, avisos del extractor). Confianza y basura solo se miden en los escaneados (texto del OCR).
+- ámbar: se audita, pero la lectura está degradada (páginas sin texto, OCR poco fiable en el documento o en alguna
+  página —«página N: confianza 0,xx»—, caracteres basura, pocos requisitos, avisos del extractor). Confianza y basura solo se miden en los escaneados (texto del OCR).
 - verde: nada de lo anterior; `motivos` vacío.
 Los umbrales son genéricos (ver `docs/decisiones.md`); ninguno está ajustado a un documento.
 
@@ -34,6 +34,7 @@ REQUISITOS_POCOS = 3  # menos que esto (pero alguno) → ámbar
 CARACTERES_MIN_PAGINA = 40  # una página con menos caracteres (sin espacios) cuenta como «sin texto»
 PAGINAS_SIN_TEXTO_AMBAR = 0.25  # proporción de páginas sin texto a partir de la cual → ámbar
 CONFIANZA_OCR_AMBAR = 0.80  # confianza media de las palabras de Document Intelligence por debajo → ámbar
+UMBRAL_CONF_PAGINA = CONFIANZA_OCR_AMBAR  # lo mismo, pero por página: una página por debajo → ámbar (issue-15)
 CONFIANZA_PALABRA_BAJA = 0.50  # una palabra con confianza menor es «poco fiable»
 PALABRAS_BAJAS_AMBAR = 0.10  # proporción de palabras poco fiables a partir de la cual → ámbar
 BASURA_AMBAR = 0.05  # proporción de caracteres basura en el texto del OCR a partir de la cual → ámbar
@@ -84,6 +85,31 @@ def confianza_ocr(resultado: dict | None) -> float | None:
     return round(sum(m["confianzas"]) / len(m["confianzas"]), 3)
 
 
+def confianzas_pagina(resultado: dict | None) -> list[tuple[int, float]]:
+    """(número de página 1-based, media de la confianza de sus palabras) de un resultado de Document Intelligence.
+    Las páginas sin palabras (p. ej. transcritas con visión) no salen. Nunca lanza: lo que no tenga la forma esperada
+    se ignora."""
+    out: list[tuple[int, float]] = []
+    if not isinstance(resultado, dict) or not isinstance(resultado.get("pages"), list):
+        return out
+    for i, p in enumerate(resultado["pages"], 1):
+        if not isinstance(p, dict) or not isinstance(p.get("words"), list):
+            continue
+        conf = [float(w["confidence"]) for w in p["words"]
+                if isinstance(w, dict) and isinstance(w.get("confidence"), (int, float))
+                and not isinstance(w.get("confidence"), bool)]
+        if not conf:
+            continue
+        n = p.get("pageNumber", p.get("page_number"))
+        out.append((n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else i, sum(conf) / len(conf)))
+    return out
+
+
+def _coma(x: float) -> str:
+    """0,xx truncado (no redondeado): una página con 0,799 sale «0,79», nunca «0,80» por debajo del umbral."""
+    return f"{int(x * 100) / 100:.2f}".replace(".", ",")
+
+
 def estado_documento(archivo: str, codigo: str = "", n_requisitos: int | None = None,
                      caracteres_pagina: list[int] | None = None, avisos: list[str] | None = None,
                      escaneado: bool = False, ocr: dict | None = None, legible: bool = True) -> dict:
@@ -119,6 +145,7 @@ def estado_documento(archivo: str, codigo: str = "", n_requisitos: int | None = 
             bajas = sum(c < CONFIANZA_PALABRA_BAJA for c in conf) / len(conf)
             if bajas >= PALABRAS_BAJAS_AMBAR:
                 ambar.append(f"{_pct(bajas)} de palabras con confianza < {_pct(CONFIANZA_PALABRA_BAJA)}")
+        ambar += [f"página {n}: confianza {_coma(c)}" for n, c in confianzas_pagina(ocr) if c < UMBRAL_CONF_PAGINA]
         if (basura := proporcion_basura(m["texto"])) >= BASURA_AMBAR:
             ambar.append(f"{_pct(basura)} de caracteres basura en el OCR (≥ {_pct(BASURA_AMBAR)})")
     resto = [a for a in avisos if not any(x in a for x in SIN_CODIGO)]  # el de código vacío ya es rojo
