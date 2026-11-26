@@ -1210,6 +1210,9 @@ def test_sin_clave_no_cuenta_portada_ni_referencias(tmp_path):
     ("-", "—"), ("- (turno de operación)", "— (turno de operación)"),
     ("MPS-SEC-001 ... MPS-SEC-006", "MPS-SEC-001 … MPS-SEC-006"),
     ("pre- y post-proceso", "pre- y post-proceso"), ("Part-IS.I.OR", "Part-IS.I.OR"),  # esto no se toca
+    ("IS.I.OR.210 · Verif .: Prueba técnica .", "IS.I.OR.210 · Verif.: Prueba técnica."),  # espacio antes del signo
+    ("Sí , con reservas ; ver anexo", "Sí, con reservas; ver anexo"),
+    ("IS.I.OR.200 / .230", "IS.I.OR.200 / .230"),  # la lista de cláusulas de los PDF de texto se queda
 ])
 def test_normalizar_ocr(leido, esperado):
     assert ex.normalizar_ocr(leido) == esperado
