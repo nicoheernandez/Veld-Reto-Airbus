@@ -159,3 +159,75 @@ def test_salida_ordenada_sin_duplicados_y_nodo():
     assert ubicaciones(hs) == ["Tabla 7 (§9), QQ-REQ-001", "Tabla 7 (§9), QQ-REQ-002"]
     assert [h.id for h in hs] == ["CRZ-001", "CRZ-002"] and all(len(h.citas) == 2 for h in hs)
     assert crz.nodo({"hallazgos": hs, "requisitos": reqs})["hallazgos"] == hs
+
+
+# ---------------------------------------------------------------- clasificación ↔ controles
+
+
+def _estandar() -> tuple[list[Requisito], list]:
+    from src.esquemas import Documento
+    filas = [fila("EST-QQ-01", "Tabla 2", "5", f"«{n}»", {"Nivel": n, "Cifrado en reposo": rep, "Cifrado en tránsito": tr})
+             for n, rep, tr in (("Interno", "No requerido", "Sí"), ("Confidencial", "Sí", "Sí"))]
+    docs = [Documento(codigo="EST-QQ-01", nivel="estandar", vigente=True), Documento(codigo=ESP, nivel="especificacion")]
+    return filas, docs
+
+
+def test_clasificacion_con_control_negado_que_exige_el_estandar():
+    est, docs = _estandar()
+    reqs = est + [
+        fila(ESP, "Tabla 5", "7", "«Planos»", {"Tipo": "Planos", "Clasificación": "Confidencial",
+                                              "Cifrado en reposo": "No", "Cifrado en tránsito": "Sí"}),
+        fila(ESP, "Tabla 5", "7", "«Manual»", {"Tipo": "Manual", "Clasificación": "Interno",
+                                              "Cifrado en reposo": "No", "Cifrado en tránsito": "Sí"}),  # no exigido
+        fila(ESP, "Tabla 5", "7", "«Avisos»", {"Tipo": "Avisos", "Clasificación": "Confidencial",
+                                              "Cifrado en reposo": "No requerido", "Cifrado en tránsito": "Sí"})]
+    hs = crz.aplicar(reqs, documentos=docs)
+    assert ubicaciones(hs) == ["Tabla 5 (§7), «Planos»"]
+    assert (hs[0].tipo, hs[0].clausula) == (TipoHallazgo.NO_CUMPLE, "IS.I.OR.210")
+    assert "EST-QQ-01" in hs[0].documentos
+
+
+def test_clasificacion_con_la_frase_del_propio_documento_y_cabecera_generica():
+    reqs = [Requisito(id="§2", texto="El canal va cifrado. Los mensajes con información Restringida van firmados.",
+                      documento=ESP, canal="prosa", ubicacion="§2"),
+            fila(ESP, "Tabla 3", "4", "MSG-QQ-1", {"ID": "MSG-QQ-1", "Clasificación": "Restringido",
+                                                   "Firmado": "No", "Cifrado": "No"}),
+            fila(ESP, "Tabla 3", "4", "MSG-QQ-2", {"ID": "MSG-QQ-2", "Clasificación": "Interno",
+                                                   "Firmado": "No", "Cifrado": "No"})]
+    hs = crz.aplicar(reqs)  # sin estándar: solo la frase, que exige la firma (no el cifrado) a «Restringido»
+    assert ubicaciones(hs) == ["Tabla 3 (§4), MSG-QQ-1"]
+    assert "Firmado: No" in hs[0].citas[0].texto_literal and "Cifrado" not in hs[0].citas[0].texto_literal
+
+
+def test_cabecera_generica_solo_si_se_exige_en_reposo_y_en_transito():
+    est, docs = _estandar()
+    reqs = est + [fila(ESP, "Tabla 6", "7", "IF-QQ-1", {"ID": "IF-QQ-1", "Cifrado": "Ninguno", "Clasificación": "Interno"}),
+                  fila(ESP, "Tabla 6", "7", "IF-QQ-2", {"ID": "IF-QQ-2", "Cifrado": "Ninguno",
+                                                        "Clasificación": "Confidencial"})]
+    assert ubicaciones(crz.aplicar(reqs, documentos=docs)) == ["Tabla 6 (§7), IF-QQ-2"]
+
+
+# ---------------------------------------------------------------- evidencia y fecha de la verificación
+
+
+def test_conforme_sin_evidencia_y_prueba_anterior_al_plan():
+    reqs = especificacion(4) + [
+        Requisito(id="§1", texto="Informe de ESP-QQ-01.\nEl plan de verificación se aprobó el 2026-02-10 y la campaña "
+                  "terminó el 2026-04-01.", documento=INF, canal="prosa", ubicacion="§1"),
+        tabla(INF, "Tabla 3", "4")]
+    datos = [("QQ-REQ-001", "2026-02-20", "Conforme", "EV-1"), ("QQ-REQ-002", "2026-02-21", "Conforme", "—"),
+             ("QQ-REQ-003", "2026-01-15", "Conforme", "EV-3"), ("QQ-REQ-004", "2026-02-22", "No conforme", "")]
+    reqs += [fila(INF, "Tabla 3", "4", i, {"Requisito": i, "Método": METODOS[int(i[-1]) % 3], "Fecha": f,
+                                          "Resultado": res, "Evidencia": ev}) for i, f, res, ev in datos]
+    hs = {h.ubicacion: h for h in crz.aplicar(reqs)}
+    assert hs["Tabla 3 (§4), QQ-REQ-002"].tipo == TipoHallazgo.NO_VERIFICABLE
+    assert hs["Tabla 3 (§4), QQ-REQ-003"].tipo == TipoHallazgo.INCONSISTENCIA
+    assert "2026-02-10" in hs["Tabla 3 (§4), QQ-REQ-003"].justificacion
+    assert "Tabla 3 (§4), QQ-REQ-001" not in hs and "Tabla 3 (§4), QQ-REQ-004" not in hs  # «No conforme»: otra cosa
+
+
+def test_sin_plan_aprobado_no_se_comparan_fechas():
+    reqs = especificacion(3) + [tabla(INF, "Tabla 3", "4"), fila(INF, "Tabla 3", "4", "QQ-REQ-001", {
+        "Requisito": "QQ-REQ-001", "Método": "Inspección", "Fecha": "2020-01-01", "Resultado": "Conforme",
+        "Evidencia": "EV-1"})]
+    assert crz.aplicar(reqs) == []
