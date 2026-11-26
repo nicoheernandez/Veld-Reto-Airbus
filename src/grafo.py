@@ -581,6 +581,16 @@ def main(argv: list[str] | None = None) -> int:
     for flujo in (sys.stdout, sys.stderr):  # una consola que no sabe escribir «→» no puede tumbar la ejecución
         if hasattr(flujo, "reconfigure"):
             flujo.reconfigure(errors="replace")
+    from src import servicios  # aquí y no arriba: solo la CLI comprueba Azure, y antes de leer ningún PDF
+
+    if args.demo:
+        print("Servicios de Azure: no se usan (modo demo)", flush=True)
+    else:
+        try:
+            servicios.informar()
+        except Exception as e:  # noqa: BLE001 - es un aviso: nunca para la auditoría
+            print(f"Servicios de Azure: no se han podido comprobar ({type(e).__name__})", flush=True)
+
     inicio = time.perf_counter()
     grafo = construir()
     try:
