@@ -310,6 +310,23 @@ def test_el_informe_refleja_la_correccion_guardada(web):
         assert nueva not in r.read().decode("utf-8")  # deshecho: el informe vuelve a lo de Veld
 
 
+def test_el_orden_por_gravedad_es_el_acordado_y_solo_ordena():
+    from src.esquemas import TipoHallazgo
+
+    html = PAGINA.read_text(encoding="utf-8")
+    gravedad = _js_objeto(html, "GRAVEDAD")
+    assert gravedad == ["No cumple", "Inconsistencia", "Trazabilidad incorrecta", "Cobertura faltante", "No verificable"]
+    assert sorted(gravedad) == sorted(t.value for t in TipoHallazgo)
+    assert _js_objeto(html, "ORDENES") == ["documento", "gravedad", "clausula"]
+    assert 'orden: "documento"' in html  # por defecto, como antes
+    ordenar = _funcion(html, "ordenar")
+    # solo ordena una copia: devuelve los mismos avisos y no escribe en ellos
+    assert ".sort(cmp).map((x) => x.it)" in ordenar and not re.search(r"\b(it|h)\.\w+ = ", ordenar)
+    assert "b.it.h.confianza - a.it.h.confianza" in ordenar  # dentro de cada tipo, de mayor a menor confianza
+    assert "rota(a) - rota(b)" in ordenar  # por cláusula, «—» al final
+    assert "S.f.orden)" in _funcion(html, "filtrados")
+
+
 @pytest.mark.parametrize("correccion, frase", [
     ({"clausula": "IS.I.OR.21"}, "clausula"),             # mal escrita: no se guarda nada
     ({"veredicto": "Quizá"}, "veredicto"),

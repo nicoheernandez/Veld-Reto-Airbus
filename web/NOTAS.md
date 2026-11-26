@@ -55,3 +55,12 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Abre `GET /api/informe.html` en otra pestaña (`target="_blank" rel="noopener"`). Su `title` avisa de que refleja lo guardado en el servidor (`revision.json`) y de que lo que solo está en el navegador no sale.
 - Probado en Edge: tras corregir SEC-REQ-011, el informe sale con la cláusula IS.I.OR.205, la justificación nueva y «revisión: corregido». Al deshacer, el informe vuelve a lo de Veld y `revision.json` a `{}`.
 - Arreglo de la parte 2: la tecla C llegaba al desplegable de tipo recién enfocado y lo cambiaba a «Cobertura faltante». Ahora hace `preventDefault`, y un test lo vigila.
+
+## Personalización (27/11, parte 4)
+- a) Selector «Orden» en la cabecera de la lista. Tres órdenes:
+  - Por documento: el de siempre y el que sale por defecto.
+  - Por gravedad: No cumple → Inconsistencia → Trazabilidad incorrecta → Cobertura faltante → No verificable; dentro de cada tipo, por confianza de mayor a menor; lo que cumple, al final.
+  - Por cláusula: de IS.I.OR.200 a IS.I.OR.260, con «—» al final.
+- La lista se agrupa por lo mismo que ordena. Fuera del orden por documento, cada aviso lleva su documento.
+- `ordenar` solo reordena una copia; usa los valores corregidos, como lo que se pinta. El aviso elegido sigue elegido al cambiar de orden.
+- Probado en Edge: los tres órdenes muestran los mismos 554 avisos; «Por documento» da el mismo orden que antes; ningún dato cambia; sin errores de JavaScript.

@@ -135,6 +135,9 @@ h2 { font-size: 17px; letter-spacing: -.01em; margin: 0 0 10px; font-weight: 650
 .listhead { padding: 18px 16px 10px; display: grid; gap: 10px; }
 .listhead h1 { font-size: 22px; margin: 0; display: flex; align-items: baseline; gap: 10px; }
 .listhead h1 span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.lhtop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lhtop select { margin-left: auto; }
+.item .t1 .sem { margin-right: 6px; position: relative; top: -1px; }  /* orden por gravedad o cláusula: el documento va en cada aviso */
 .search { width: 100%; padding: 6px 10px 6px 32px; border: 0; border-radius: 8px; background: var(--hover) no-repeat 10px 50% / 15px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5l3 3'/%3E%3C/svg%3E"); }
 .search::placeholder { color: var(--muted); }
@@ -489,7 +492,7 @@ function semHTML(doc, extra = "") {
 // ---------------------------------------------------------------- estado
 const S = {
   view: "resumen", fuente: "demo", asistente: null, informe: null, documentos: [], base: {}, local: {}, items: [], sel: null,
-  f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "" },
+  f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "", orden: "documento" },
 };
 
 function preparar(informe, documentos, base, fuente) {
@@ -776,7 +779,7 @@ function vResumen() {
 
 function filtrados() {
   const q = normalizar(S.f.q);
-  return S.items.filter((it) => {
+  return ordenar(S.items.filter((it) => {
     if (!S.f.cumple && !esAviso(it)) return false;
     const e = estadoDe(it);
     if (S.f.estado === "pendiente" && e !== "pendiente") return false;
@@ -788,7 +791,23 @@ function filtrados() {
     if (S.f.clausula && v.clausula !== S.f.clausula) return false;
     if (q && !normalizar(`${it.documento} ${it.ubicacion} ${v.ubicacion} ${v.justificacion} ${v.clausula}`).includes(q)) return false;
     return true;
-  }).sort((a, b) => a.familia.localeCompare(b.familia) || a.documento.localeCompare(b.documento) || a.i - b.i);
+  }), S.f.orden);
+}
+// Orden de la lista (solo el orden: no cambia ningún dato). Cada orden dice también por qué se agrupa la lista.
+const ORDENES = { documento: "Por documento", gravedad: "Por gravedad", clausula: "Por cláusula" };
+const GRAVEDAD = ["No cumple", "Inconsistencia", "Trazabilidad incorrecta", "Cobertura faltante", "No verificable"];
+function grupoDe(it, v, orden) {  // [clave del grupo, título, subtítulo]
+  if (orden === "gravedad") return it.h.veredicto === "Cumple" ? ["Cumple", "Cumple", "Comprobaciones conformes"] : [v.tipo, v.tipo, TIPO_FRASE[v.tipo] || ""];
+  if (orden === "clausula") return [v.clausula, v.clausula === "—" ? "Sin cláusula" : v.clausula, CLAUSULAS[v.clausula] || "Referencia rota o sin punto aplicable"];
+  return [it.documento, it.documento || "Sin documento", (S.docInfo[it.documento] || {}).titulo || nombreFamilia(it.familia)];
+}
+function ordenar(lista, orden) {
+  const base = (a, b) => a.it.familia.localeCompare(b.it.familia) || a.it.documento.localeCompare(b.it.documento) || a.it.i - b.it.i;
+  const rango = (x) => (x.it.h.veredicto === "Cumple" ? GRAVEDAD.length : GRAVEDAD.indexOf(x.v.tipo));
+  const rota = (x) => (x.v.clausula === "—" ? 1 : 0);  // «—» al final (localeCompare pondría «~» o «—» antes)
+  const cmp = orden === "gravedad" ? (a, b) => rango(a) - rango(b) || b.it.h.confianza - a.it.h.confianza || base(a, b)
+    : orden === "clausula" ? (a, b) => rota(a) - rota(b) || a.v.clausula.localeCompare(b.v.clausula) || base(a, b) : base;
+  return lista.map((it) => ({ it, v: efectivo(it) })).sort(cmp).map((x) => x.it);
 }
 function stClase(it, e) { return e === "pendiente" && it.h.veredicto === "Requiere revisión" ? "dudoso" : e; }
 function stIcono(e) { return e === "aprobado" || e === "corregido" ? ICO.ok : e === "rechazado" ? ICO.no : ""; }
@@ -801,7 +820,9 @@ function vAvisos() {
   $("#view").innerHTML = `<div class="split">
     <section class="listcol" aria-label="Lista de avisos">
       <div class="listhead">
-        <h1>${esc(titulo)} <span class="num" aria-live="polite">${plural(lista.length, "aviso", "avisos")}</span></h1>
+        <div class="lhtop"><h1>${esc(titulo)} <span class="num" aria-live="polite">${plural(lista.length, "aviso", "avisos")}</span></h1>
+          <label class="sr" for="forden">Orden</label>
+          <select id="forden" title="Orden de la lista">${Object.entries(ORDENES).map(([k, t]) => `<option value="${k}" ${S.f.orden === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
         <label class="sr" for="q">Buscar</label>
         <input id="q" name="q" class="search" type="search" placeholder="Buscar documento, ubicación o texto…" value="${esc(S.f.q)}" autocomplete="off" spellcheck="false">
         <div class="seg" role="group" aria-label="Estado">
@@ -825,6 +846,7 @@ function vAvisos() {
   document.querySelectorAll("[data-est]").forEach((b) => b.addEventListener("click", () => { S.f.estado = b.dataset.est; repintar(); }));
   $("#ftipo").addEventListener("change", (e) => { S.f.tipo = e.target.value; repintar(); });
   $("#fcumple").addEventListener("change", (e) => { S.f.cumple = e.target.checked; repintar(); });
+  $("#forden").addEventListener("change", (e) => { S.f.orden = e.target.value; vAvisos(); });  // el aviso elegido sigue elegido
   $("#quitar")?.addEventListener("click", () => { S.f.doc = ""; S.f.clausula = ""; S.f.familia = ""; repintar(); });
   $("#items").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) seleccionar(+b.dataset.i); });
   enlazarDetalle(lista);
@@ -836,14 +858,16 @@ function listaHTML(lista) {
     return `<div class="empty"><div><h2>${S.f.estado === "pendiente" && !hayFiltros ? "Todo revisado" : "Ningún aviso"}</h2>
       <p>${S.f.estado === "pendiente" && !hayFiltros ? "No queda nada por revisar. Exporta la revisión para guardarla." : "Prueba con otra búsqueda o cambia los filtros."}</p></div></div>`;
   }
-  let html = "", doc = null;
+  let html = "", grupo = null;
+  const porDoc = S.f.orden === "documento" || !ORDENES[S.f.orden];
   for (const it of lista) {
-    if (it.documento !== doc) { doc = it.documento; const info = S.docInfo[doc] || {};
-      html += `<div class="group"><b translate="no">${semHTML(doc)}${esc(doc || "Sin documento")}</b><span>${esc(info.titulo || nombreFamilia(it.familia))}</span></div>`; }
     const e = estadoDe(it), c = stClase(it, e), v = efectivo(it);
+    const [k, titulo, sub] = grupoDe(it, v, porDoc ? "documento" : S.f.orden);
+    if (k !== grupo) { grupo = k;
+      html += `<div class="group"><b translate="no">${porDoc ? semHTML(k) : ""}${esc(titulo)}</b><span>${esc(sub)}</span></div>`; }
     html += `<button class="item" data-i="${it.i}" aria-current="${it.i === S.sel}">
       <span class="st ${c}" aria-hidden="true">${stIcono(e)}</span>
-      <span class="t1"><span>${esc(v.ubicacion)}</span><span translate="no">${esc(v.clausula === "—" ? "Sin cláusula" : v.clausula)}</span></span>
+      <span class="t1"><span>${porDoc ? "" : `<span translate="no">${semHTML(it.documento)}${esc(it.documento)}</span> · `}${esc(v.ubicacion)}</span><span translate="no">${esc(v.clausula === "—" ? "Sin cláusula" : v.clausula)}</span></span>
       <span class="t2">${esc(v.tipo)}${v.veredicto === "Requiere revisión" ? ", dudoso" : ""}<span class="sr">. ${esc(ESTADO[c] || e)}</span></span>
       <span class="t3">${esc(v.justificacion)}</span></button>`;
   }
