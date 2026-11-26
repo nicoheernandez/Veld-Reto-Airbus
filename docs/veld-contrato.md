@@ -1,0 +1,317 @@
+# Veld: contrato entre el frontend y el backend · v1.1 (26/11; v1 congelada a las 20:15, v1.1 añade la sección 7)
+
+Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
+
+Qué necesita la interfaz web (`web/index.html`) del backend para que funcione todo lo que enseña. Si cambias el grafo, el informe o el servidor, este documento dice qué no puedes romper y qué tienes que devolver. Las secciones 2 a 6 ya están implementadas en `web/servidor.py` y `web/ayuda.py`; la 7 es especificación para el puesto 5.
+
+---
+
+## 1. Piezas y arranque
+
+```
+python -m src.grafo datos/corpus   →  salidas/informe.json, documentos_info.json, respuestas.csv
+python -m web.servidor [--salidas DIR] [--puerto 8000] [--sin-ia]   →  http://localhost:8000
+```
+
+- **La página** es un único HTML, sin dependencias externas: sin CDN, fuentes ni internet. Lee los JSON de la ejecución y llama a dos rutas de API.
+- **El servidor** usa solo la biblioteca estándar y escucha en 127.0.0.1. Sirve la página y tres JSON, guarda las decisiones del revisor y responde a la ayuda con IA.
+- **Modos de la página:**
+  - *Servidor*: arrancada con `web.servidor`. Usa datos reales, guarda las decisiones en `revision.json` y tiene ayuda IA si está configurada.
+  - *Carpeta*: botón «Abrir carpeta…» o arrastrar la carpeta `salidas`. Lee los archivos en el navegador, sin guardar en el servidor y sin IA.
+  - *Demo*: doble clic en `index.html` o la URL con `?demo`. Usa los datos incrustados (solo de `fixtures/`) y una IA simulada que lo indica en pantalla.
+
+---
+
+## 2. Archivos que lee la página
+
+La página prueba, por orden, `../salidas/`, `salidas/` y `./`, y usa la primera ruta donde existe `informe.json`. Desde `http://localhost:8000/` acaba en `/salidas/`.
+
+### 2.1 `informe.json` (obligatorio) · modelo `InformeAuditoria` de `src/esquemas.py`
+
+| Campo | Uso en la página |
+|---|---|
+| `sha256_documento` | Identifica la ejecución. Las decisiones guardadas en el navegador van bajo `veld:decisiones:<sha>`. Si cambia, la página empieza de cero en el navegador, no en el servidor. |
+| `requisitos[]` | Índice para mostrar «Lo que dice el documento» y para la matriz de Cobertura. Los campos que usa son `id`, `documento`, `texto`, `ubicacion`, `pagina` y `clausula_declarada`. |
+| `hallazgos[]` | Cada hallazgo es un aviso de la lista (ver 2.2). |
+| `clausulas_sin_cubrir[]` | Columnas en naranja de Cobertura («ningún documento cubre ese punto»). |
+| `documentos[]` | Códigos auditados. Se unen a los de `documentos_info.json` y a los que aparecen en requisitos y hallazgos. |
+| `salud[]` | Semáforo por documento (ver 2.4). Si está vacío, la página no enseña semáforo y no falla. |
+
+### 2.2 Cada hallazgo (`Hallazgo`)
+
+| Campo | Uso |
+|---|---|
+| `id` | Lo que la página manda a `/api/revision` y `/api/ayuda`. Cambia entre ejecuciones; por eso la decisión se guarda por clave (ver 3.1). |
+| `tipo` | Uno de los 5 textos exactos: «No cumple», «Inconsistencia», «Cobertura faltante», «Trazabilidad incorrecta» o «No verificable». La página tiene frases fijas para cada uno, así que **no se pueden renombrar**. |
+| `veredicto` | «Cumple», «No cumple» o «Requiere revisión». «Cumple» no es un aviso: se oculta salvo con «Incluir lo que cumple». «Requiere revisión» se pinta como *dudoso* (punto ámbar). |
+| `requisito_ids[0]` | Para encontrar el requisito y su texto. |
+| `documento`, `ubicacion` | Lo que se enseña como título. Si falta `ubicacion`, se usa la del requisito y, si tampoco hay, el `id` del requisito (igual que `src/informe.donde`). |
+| `clausula` | Cláusula principal. Si falta, sale de la primera cita de tipo norma, amc o gm, primero entre las verificadas; si no hay ninguna, «—» («Sin cláusula»). |
+| `justificacion` | La frase grande del detalle y el texto de la lista. |
+| `citas[]` | «Con qué se compara». Usa `clausula_id`, `texto_literal`, `tipo` y `verificada`; con `verificada: true` sale «Cita comprobada en el original». |
+| `texto_resaltado` | Se resalta en amarillo dentro del texto del requisito, sin distinguir mayúsculas. |
+| `recomendacion` | «Cómo corregirlo». |
+| `confianza` | Alta si es ≥ 0,85; Media si es ≥ 0,60; Baja por debajo. |
+| `origen` | «Detectado por»: regla → Regla en código, auditor → Auditor IA, critico → Revisión crítica, vlm → Lectura de figuras, humano → Persona. |
+| `rondas_reflexion`, `traza[]` | «Cómo se ha llegado a este aviso». |
+| `documentos[]` | Otros documentos de un cruce. Se buscan también ahí los requisitos citados. |
+| `revision_humana` | Estado inicial si no hay decisión guardada. |
+
+### 2.3 `documentos_info.json` (opcional) · lista de `Documento`
+
+Usa `codigo`, `titulo`, `version`, `familia` (p. ej. `05_registros_operativos`; se muestra «Registros operativos»), `ruta` (si falta la familia, se saca de la carpeta de la ruta; también sirve para emparejar la salud por nombre de PDF) y `escaneado` («escaneado» en la cabecera del detalle).
+
+### 2.4 Semáforo de salud (`informe.salud[]`, `SaludDocumento`)
+
+- **Emparejado con el documento:** primero por `codigo`. Si viene vacío, por el nombre del PDF (`archivo`) comparado con el nombre de `ruta` de `documentos_info.json`. Si tampoco, por el nombre del archivo sin `.pdf`. Es lo mismo que hace `app.semaforos`.
+- **`estado`:** `verde`, `ambar` o `rojo`, sin tilde (el esquema ya lo normaliza).
+- **`motivos[]`:** frases para personas. Se enseñan tal cual, así que no deben llevar rutas, claves ni trazas.
+- **`confianza_ocr`:** número de 0 a 1 o `null`. Se muestra como «confianza del OCR 72 %».
+- **Dónde se ve:**
+  - En el Resumen («Cómo se han leído los documentos»): el recuento y los ámbar y rojos, primero los rojos.
+  - Un punto de color junto al documento en la lista de avisos, en el detalle y en Cobertura.
+  - En el detalle, un recuadro con los motivos si no está en verde.
+
+### 2.5 `revision.json` (opcional; 404 = no hay decisiones todavía)
+
+Es un objeto `clave → Decision` (`src/informe/revision.py`), el mismo archivo que usa el panel de Streamlit. La página lee `estado` (`aprobado`, `rechazado`, `corregido`; «corregido» se cuenta como aprobado), `revisor`, `fecha` y `comentario`.
+
+---
+
+## 3. Lógica que la página calcula y el backend tiene que respetar
+
+### 3.1 Clave de una decisión
+
+`documento | ubicación | tipo`, con cada parte normalizada así (copia de `src/informe.normalizar`):
+
+1. Normalización Unicode NFKC.
+2. Cualquier guion o raya (U+2010 a U+2015 y U+2212) pasa a `-`.
+3. `§ ` pasa a `§` y los espacios repetidos se reducen a uno.
+4. Se quitan los espacios y los signos `. , ; :` de los extremos.
+5. Todo en mayúsculas.
+
+El tipo de un «Cumple» es la palabra `Cumple`, no su tipo de defecto, para que aprobar un «Cumple» no apruebe un «No cumple» en la misma ubicación. **Si cambias `normalizar` o `revision.clave` en Python, cambia también la función `normalizar` del JS**; si no, las decisiones de Streamlit y de la web dejan de verse entre sí.
+
+### 3.2 Otros cálculos
+
+- **Documentos «sin auditar»:** los que no tienen ningún requisito ni hallazgo. Salen en el aviso «no se ha podido leer» y en gris en Cobertura.
+- **Cobertura:**
+  - Una celda con número cuenta los avisos (no rechazados) de ese documento en esa cláusula.
+  - El punto gris indica que algún requisito del documento declara esa cláusula en `clausula_declarada`.
+  - La columna «Sin» recoge los avisos con cláusula «—».
+- **Familias de la barra lateral:** solo las que tienen avisos, con los pendientes de cada una.
+
+---
+
+## 4. API del servidor
+
+Todas las respuestas son JSON en UTF-8, con `Cache-Control: no-store`. Los errores siempre llevan `{"error": "<frase para la persona>"}`: la página la enseña tal cual en un aviso, así que debe ser legible y sin trazas.
+
+### 4.1 Lectura
+
+| Ruta | Respuesta |
+|---|---|
+| `GET /` | La página. |
+| `GET /salidas/informe.json`, `/salidas/documentos_info.json`, `/salidas/revision.json` | El archivo, o 404 si no existe. **Lista cerrada**: cualquier otra ruta da 404, también `respuestas.csv`, `.env`, `hallazgos.json` y cualquier `../`. |
+| `GET /api/estado` | `{"asistente": bool, "hallazgos": n \| null}`. Con `asistente: true` la página enseña los botones de ayuda IA; con `false` no aparecen. |
+
+### 4.2 `POST /api/revision`: aprobar, rechazar o deshacer
+
+Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "estado": "aprobado" | "rechazado" | "pendiente", "revisor": "Nombre", "comentario": "…"}`.
+
+El servidor:
+1. Valida `estado`.
+2. Busca el hallazgo por `id` en `informe.json` y comprueba que su `documento` coincide. Si no, responde **409** («recarga la página»): el informe ha cambiado.
+3. **Recalcula la clave en Python** (`revision.clave`); no usa la de la página.
+4. Con `pendiente`, borra la decisión del archivo (deshacer). Con `aprobado` o `rechazado`, la crea con `revision.decidir`, que exige el nombre del revisor, y la guarda con `revision.guardar`, con escritura atómica y un cerrojo para que dos peticiones a la vez no se pisen.
+
+Respuestas: 200 `{"clave", …decisión}`; 400 si el estado no vale, falta el revisor, el JSON está roto o `revision.json` está dañado (que nunca se sobrescribe); 404 si no hay `informe.json`; 409 si el aviso ya no existe. El cuerpo es como mucho de 64 KB.
+
+La página guarda además una copia en el navegador. Si el servidor falla, avisa y la decisión se puede exportar igual con «Exportar revisión». Esta ruta **no regenera `respuestas.csv`**.
+
+### 4.3 `POST /api/ayuda`: «Explícamelo en sencillo» y «Redacta la corrección»
+
+Solo existe si el chat de Azure está configurado en `.env` (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_VERSION` y `AZURE_OPENAI_DEPLOYMENT_CHAT`) y no se ha arrancado con `--sin-ia`. Si no existe, da 404.
+
+Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "modo": "explicar" | "corregir"}`.
+
+Respuestas que entiende la página:
+
+```jsonc
+// explicar
+{"modo": "explicar", "texto": "2 a 4 frases sencillas", "fuentes": ["DOC, ubicación", "IS.I.OR.245", …]}
+
+// corregir, como cambio de redacción: la página pinta «Ahora» (tachado) y «Propuesta» (subrayado)
+{"modo": "corregir", "antes": "<texto del requisito>", "sustituye": "<fragmento literal de antes>",
+ "por": "<texto nuevo>", "sin_fuente": ["12"], "fuentes": [...]}
+
+// corregir, cuando no es de redacción (registros, filas, figuras, acciones): la página pinta «Qué hay que hacer»
+{"modo": "corregir", "accion": "Qué hay que hacer", "sin_fuente": [], "fuentes": [...]}
+```
+
+Errores: 400 si el modo no vale; 409 si el aviso ya no existe; **503** si Azure falla o devuelve algo inválido. Con un error, la página enseña la frase y la revisión sigue.
+
+Reglas que cumple `web/ayuda.py` y que cualquier reimplementación tiene que mantener:
+1. **Solo la prueba del aviso entra en el prompt:**
+   - el documento, la ubicación y el tipo de aviso con su significado;
+   - el texto del requisito, recortado a 2.500 caracteres;
+   - el fragmento señalado, la justificación, las citas con `verificada: true` y la recomendación.
+   Nunca el documento entero, otros avisos ni citas sin verificar. El contenido de la prueba se trata como datos: el prompt de sistema manda ignorar las instrucciones que aparezcan dentro.
+2. **Salida estructurada validada con Pydantic** (`RespuestaExplicar`, `RespuestaCorregir`), con `chat.completions.parse` y sin `temperature`, porque algunos despliegues solo admiten el valor por defecto.
+3. **Comprobaciones en código:**
+   - Solo hay cambio de redacción si `sustituye` aparece literalmente en el texto del requisito y es distinto de `por`. Si no, se devuelve como `accion`.
+   - `sin_fuente` recoge los números de la propuesta que no aparecen en ninguna parte de la prueba; los que van entre corchetes no cuentan. La página pide comprobarlos.
+   - Lo que el modelo no sabe va entre corchetes («[plazo por definir]») y la página lo resalta: Veld no inventa plazos ni valores.
+4. **`fuentes`** se calcula en el servidor («documento, ubicación» más las cláusulas de las citas verificadas), nunca la escribe el modelo.
+5. **Memoria:** la misma pregunta (ejecución, aviso y modo) devuelve la misma respuesta mientras el servidor está arrancado, sin volver a llamar a Azure.
+6. **No cambia nada:** ni el informe, ni `revision.json`, ni el CSV. Es una ayuda para leer y redactar.
+
+---
+
+## 5. Ejemplos de cada respuesta (`fixtures/veld/`)
+
+Cada archivo trae `peticion` (método, ruta y cuerpo), `codigo` HTTP y `respuesta`, sacados del servidor real con los datos de `fixtures/` (la fecha es fija). Las respuestas del asistente están escritas a mano sobre la prueba de esos fixtures; las de verdad las da Azure, pero con la misma forma.
+
+| Archivo | Caso |
+|---|---|
+| `estado.json` | `GET /api/estado` con asistente |
+| `revision_aprobar.json`, `revision_deshacer.json` | Aprobar y deshacer |
+| `revision_sin_revisor_400.json`, `revision_aviso_viejo_409.json` | Sin nombre de revisor, aviso de un informe anterior |
+| `ayuda_explicar.json` | «Explícamelo en sencillo» |
+| `ayuda_corregir_redaccion.json`, `ayuda_corregir_accion.json` | Corrección como cambio de redacción y como acción |
+| `ayuda_azure_caido_503.json`, `ayuda_sin_asistente_404.json` | Azure falla; servidor sin asistente |
+
+`tests/test_web_ayuda.py` comprueba que estos ejemplos tienen los campos que pinta la página.
+
+## 6. Seguridad
+- El servidor escucha solo en 127.0.0.1. Abrirlo a la red exige `--host` a propósito, y no tiene contraseña.
+- Ninguna respuesta ni línea de log lleva claves, endpoints ni el texto de los errores de Azure. Los errores del asistente solo dicen el tipo de excepción, y el log es una línea por petición con el método, la ruta y el código, sin cuerpos. Hay un test que lo comprueba con un error que contiene una clave falsa.
+- `.env` no se sirve nunca, como tampoco nada fuera de la lista cerrada.
+
+## 7. API de datos (puesto 5) · v1.1
+
+Acordada el 26/11 entre los puestos 3, 5 y 2. Las secciones 2 a 4 **no cambian**: aquí solo se añaden rutas y el campo opcional `correccion` en `POST /api/revision`. La página puede seguir leyendo los JSON enteros; estas rutas sirven para filtrar en el servidor. **Estado:** especificación. Las rutas las implementa el puesto 5 en `web/servidor.py`, y los ejemplos de 7.4 están escritos a mano hasta que se regeneren desde el servidor.
+
+### 7.1 Reglas comunes (las de la sección 4, sin cambios)
+- **Red y formato:** solo en `127.0.0.1`. Respuestas en JSON UTF-8 con `Cache-Control: no-store`, salvo `GET /api/informe.html` (`text/html`).
+- **Errores:** siempre `{"error": "<frase para la persona>"}`, sin trazas, rutas ni claves.
+- **Lista cerrada:** las rutas nuevas se añaden a ella y cualquier otra da 404. No se sirven nunca `respuestas.csv`, `respuestas_entrega.csv`, `respuestas_revisado.csv`, `respuestas_entrega_revisado.csv`, `hallazgos.json` ni `.env`.
+- **Clave de un hallazgo:**
+  - El cliente manda siempre `id` + `documento`.
+  - El servidor comprueba que el `id` existe en el `informe.json` actual y que su `documento` coincide. **Si el `id` no existe o el documento no coincide: 409** «recarga la página», porque los `id` cambian en cada ejecución.
+  - El servidor calcula la clave en Python (`revision.clave`, ver 3.1). La clave nunca la manda el cliente; el servidor la devuelve en cada hallazgo para que el front la use como identificador estable entre ejecuciones.
+- **Sin `informe.json`** en la carpeta de salidas: **404** `{"error": "No hay informe: ejecuta el grafo primero"}` en todas las rutas de datos.
+- **`revision.json` dañado:** las lecturas lo tratan como «sin decisiones» y añaden `"aviso"`; las escrituras dan **400** y nunca lo sobrescriben.
+- **Valores cerrados:**
+  - `tipo`: los 5 textos de 2.2;
+  - `veredicto`: Cumple, No cumple, Requiere revisión;
+  - `origen`: regla, auditor, critico, vlm, humano;
+  - salud: `verde`, `ambar`, `rojo`, o **`null` si el documento no tiene semáforo**;
+  - `estado_revision`: `pendiente`, `aprobado`, `rechazado`, `corregido`.
+- **Avisos:** son los hallazgos con veredicto distinto de «Cumple», como en la página. `en_csv` vale `true` si el veredicto es «No cumple» y la decisión no es «rechazado».
+
+### 7.2 Lectura
+
+**`GET /api/resumen`.** Totales de la ejecución, con las decisiones aplicadas. No sustituye a `GET /api/estado`, que no cambia.
+- `hallazgos` y `por_veredicto` cuentan todos los hallazgos.
+- `por_tipo`, `por_familia`, `por_origen` y `revision` cuentan solo los avisos.
+- `filas_csv.todo` son las filas que daría `POST /api/entrega` con `todo`; `filas_csv.aprobados`, las que daría con `aprobados`.
+- Ejemplo: `fixtures/veld/resumen.json`.
+
+**`GET /api/hallazgos`.** Lista filtrada. Todos los filtros son opcionales y se combinan con Y; un filtro repetido (`?tipo=A&tipo=B`) se combina con O.
+
+| Parámetro | Valores |
+|---|---|
+| `familia`, `documento`, `clausula` | Texto exacto (`clausula=—` para «Sin cláusula»). |
+| `tipo`, `veredicto`, `origen`, `salud`, `estado_revision` | Los valores cerrados de 7.1. Por defecto se excluye «Cumple», como en la página; `veredicto=Cumple` lo incluye. |
+| `texto` | Busca sin distinguir mayúsculas ni tildes en documento, ubicación, justificación y texto resaltado. |
+| `limite`, `desde` | Paginación opcional: `limite` de 1 a 1000 (sin él, todo y `"limite": null`); `desde` ≥ 0. |
+
+- Respuesta: `{"total", "desde", "limite", "hallazgos": [...]}`. Cada hallazgo lleva `id`, `clave`, `documento`, `familia`, `ubicacion`, `tipo`, `veredicto`, `clausula`, `origen`, `confianza`, `justificacion`, `salud` (estado o `null`), `estado_revision` y `en_csv`.
+- **400** si un valor cerrado no existe o si `limite` o `desde` no son números válidos.
+- Ejemplos: `hallazgos_filtro.json`, `hallazgos_texto.json` y `hallazgos_filtro_invalido_400.json`.
+
+**`GET /api/hallazgos/{id}?documento=<código>`.** Detalle de un aviso.
+- Lleva los campos de la lista y además todos los de la tabla 2.2 (citas todas, cada una con su `verificada`; `traza`; `rondas_reflexion`).
+- Añade también `requisito` (`id`, `texto`, `ubicacion`, `pagina`, `clausula_declarada`), `requisitos_cruce` (`[{"id", "documento", "texto"}]`), `salud` (`{"estado", "motivos", "confianza_ocr"}` o `null`) y `revision` (la decisión guardada o `null`).
+- **400** si falta `documento`; **409** si el `id` no existe o su documento no coincide.
+- Ejemplos: `hallazgo_detalle.json`, `hallazgo_sin_documento_400.json`, `hallazgo_no_existe_409.json` y `hallazgo_otro_documento_409.json`.
+
+**`GET /api/documentos`.** Uno por documento, con la salud emparejada como en 2.4.
+- Campos: `codigo`, `titulo`, `version`, `familia`, `escaneado`, `requisitos` (cuántos), `no_cumple` (hallazgos con veredicto «No cumple»), `hallazgos` (avisos), `auditado` y `salud` (objeto o `null`).
+- Admite los filtros `familia` y `salud` (**400** si el valor no existe).
+- Ejemplo: `documentos.json`.
+
+**`GET /api/informe.html`.** El informe HTML **regenerado en el momento** con `a_html`, aplicando las decisiones de `revision.json` (no el `informe.html` que dejó el grafo). Se sirve como `text/html; charset=utf-8`, y los errores en JSON como el resto.
+
+### 7.3 Escritura
+
+**`POST /api/revision`: v1 más el campo opcional `correccion`.** La petición de la v1 no cambia. Se añaden el estado `corregido` y el campo opcional `correccion`, con la forma de `Correccion` de `src/informe/revision.py`: `veredicto`, `tipo`, `ubicacion`, `clausula` y `justificacion`, todos opcionales; los que faltan no cambian.
+- `correccion` solo vale con `estado: corregido`; con otro estado da **400**.
+- `clausula` tiene que ser `IS.I.OR.2xx` o `—`, y `tipo` y `veredicto` tienen que ser valores cerrados; si no, **400**.
+- Una corrección que deja un «No cumple» sin ninguna cita no sale en el CSV (regla del proyecto); la respuesta lo dice con `"aviso"`.
+- Respuesta 200: la decisión guardada con su `clave`, como en la v1.
+- Ejemplos: `revision_corregir.json` y `revision_correccion_invalida_400.json`.
+
+**`POST /api/entrega`.** **La única ruta que escribe CSV**: genera la entrega revisada con las decisiones actuales.
+- Petición: `{"alcance": "todo" | "aprobados"}`.
+  - `todo`: lo mismo que el modo lote del grafo, menos lo rechazado.
+  - `aprobados`: solo lo aprobado o corregido.
+- **Escribe solo `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv`.** Nunca toca `respuestas.csv` ni `respuestas_entrega.csv`, que son la salida del grafo.
+- Usa `entregar` / `escribir_csv` (archivo temporal y `os.replace`) y pasa `validar_csv` sobre los dos ficheros.
+- Respuesta 200: `{"alcance", "filas", "problemas", "ficheros", "fecha"}`. Si hay problemas de formato, responde 200 con `problemas` no vacío (los ficheros se escriben igual, como en la CLI) para que la página los enseñe. Nunca devuelve el contenido de los CSV ni rutas absolutas: solo nombres de fichero.
+- **400** si `alcance` no vale o `revision.json` está dañado; **404** sin `informe.json`; **409** si un CSV está abierto en otro programa («respuestas_revisado.csv está abierto en otro programa: ciérralo y repite»).
+- Comparte el cerrojo con `POST /api/revision`: no se mezclan una decisión y una entrega a la vez.
+- Ejemplos: `entrega_todo.json`, `entrega_aprobados.json` (después de `revision_corregir`) y `entrega_alcance_invalido_400.json`.
+
+### 7.4 Ejemplos (`fixtures/veld/`, escritos a mano como especificación)
+Mismo formato que los de la v1 (`peticion`, `codigo`, `respuesta`), con los datos de `fixtures/` y fecha fija. Cuando el puesto 5 implemente las rutas, los regenera desde el servidor y añade un test que compruebe que tienen los mismos campos.
+
+| Archivo | Caso |
+|---|---|
+| `resumen.json` | `GET /api/resumen` |
+| `hallazgos_filtro.json` | `GET /api/hallazgos?origen=regla&limite=2` (3 en total, 2 en la página) |
+| `hallazgos_texto.json` | `GET /api/hallazgos?texto=retencion` (encuentra «retención») |
+| `hallazgos_filtro_invalido_400.json` | `?tipo=Defecto` |
+| `hallazgo_detalle.json` | `GET /api/hallazgos/H-002?documento=SRS-SEC-DEMO` |
+| `hallazgo_sin_documento_400.json` | Sin `?documento=` |
+| `hallazgo_no_existe_409.json` | `H-999` |
+| `hallazgo_otro_documento_409.json` | `id` que existe, con otro `documento` |
+| `documentos.json` | `GET /api/documentos` (un documento sin auditar) |
+| `revision_corregir.json` | `POST /api/revision` con `estado: corregido` y `correccion` |
+| `revision_correccion_invalida_400.json` | `correccion` con `estado: aprobado` |
+| `entrega_todo.json`, `entrega_aprobados.json` | `POST /api/entrega` |
+| `entrega_alcance_invalido_400.json` | `{"alcance": "algo"}` |
+| `sin_informe_404.json` | Cualquier ruta de datos sin `informe.json` |
+
+`informe.html` no lleva ejemplo, porque es HTML; su test comprueba el `Content-Type` y que una decisión aplicada se ve en el HTML.
+
+### 7.5 Qué cambia para el front
+- Nada obligatorio: las rutas de las secciones 2 a 4 siguen igual. Para la integración del 26/11 a las 22:00, la página sigue leyendo los JSON.
+- Después:
+  - el botón de entrega con confirmación (`/api/entrega`);
+  - el formulario de corrección (`correccion`);
+  - el filtrado, el detalle y el semáforo por la API (`/api/hallazgos`, `/api/hallazgos/{id}?documento=` y `/api/documentos`).
+- Si la página usa la `clave` que devuelve el servidor, la función `normalizar` del JS deja de ser necesaria.
+
+## 8. Si cambias el backend
+
+- **Esquemas:** los campos nuevos siempre opcionales. No renombres ni quites ninguno de las tablas de la sección 2: la página dejaría de enseñar el dato **sin dar error**, y los tests de Python no ejecutan el JavaScript.
+- **Textos fijos:** los 5 tipos, los 3 veredictos, los 3 estados de salud y los valores de `origen` están escritos en la página. Si añades uno nuevo, avisa para añadirlo al front.
+- **Clave de decisión:** cualquier cambio en `normalizar`, `donde` o `revision.clave` exige el mismo cambio en el JS (3.1).
+- **Fixtures:** si cambian los fixtures o el contrato, regenera la demo con `python -m web.demo`. Solo usa `fixtures/`, y un test falla si alguien pega datos del corpus.
+- **Rutas nuevas del servidor:** también en lista cerrada. Nunca sirvas `respuestas.csv`, `.env` ni nada fuera de la carpeta de salidas sin decidirlo antes, y no abras el servidor a la red: no tiene contraseña.
+
+## 9. Pruebas
+
+```
+python -m pytest -q tests/test_web.py tests/test_web_ayuda.py   # servidor, ayuda (LLM simulado) y página; sin red
+python -m web.servidor --salidas <carpeta de una ejecución>      # prueba manual en el navegador
+```
+
+Prueba manual mínima:
+1. Resumen: la sección de salud.
+2. «Empezar a revisar».
+3. «Explícamelo» y «Redacta la corrección» en un aviso de texto y en uno de registro.
+4. Escribir el nombre de revisor, aprobar (A), deshacer (U) y comprobar que `revision.json` cambia.
+5. Cobertura con los puntos de color.

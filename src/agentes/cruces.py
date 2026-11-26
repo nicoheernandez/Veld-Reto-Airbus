@@ -33,6 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from src.agentes.comun import apartar_celdas_dudosas
 from src.agentes.reglas import CONFIANZA_REGLA, _fecha, _punto, _sin_acentos, _sin_metadato_requisito
 from src.esquemas import Cita, Documento, Hallazgo, Parametro, Requisito, TipoClausula, TipoHallazgo, Veredicto
 
@@ -386,7 +387,7 @@ def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
             unicos.append(h)
     for n, h in enumerate(unicos, 1):
         h.id = f"CRZ-{n:03d}"
-    return unicos
+    return apartar_celdas_dudosas(unicos, requisitos)  # apoyados en una celda dudosa del OCR → Requiere revisión
 
 
 def nodo(estado: dict) -> dict:

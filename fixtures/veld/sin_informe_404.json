@@ -1,0 +1,10 @@
+{
+  "peticion": {
+    "metodo": "GET",
+    "ruta": "/api/resumen"
+  },
+  "codigo": 404,
+  "respuesta": {
+    "error": "No hay informe: ejecuta el grafo primero"
+  }
+}

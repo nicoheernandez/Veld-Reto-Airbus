@@ -1,0 +1,21 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/ayuda",
+    "cuerpo": {
+      "id": "R-pxi-001",
+      "documento": "SRS-SEC-DEMO",
+      "modo": "corregir"
+    }
+  },
+  "codigo": 200,
+  "respuesta": {
+    "modo": "corregir",
+    "fuentes": [
+      "SRS-SEC-DEMO, Tabla 8 (§9), RSK-DEM-01",
+      "SRS-SEC-DEMO RSK-DEM-01"
+    ],
+    "accion": "Recalcular el nivel del riesgo RSK-DEM-01 con la matriz del estándar (P=4 × I=4 = 16, nivel Alto) y corregir la columna Nivel de la tabla.",
+    "sin_fuente": []
+  }
+}

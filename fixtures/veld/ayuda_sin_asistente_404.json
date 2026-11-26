@@ -1,0 +1,15 @@
+{
+  "peticion": {
+    "metodo": "POST",
+    "ruta": "/api/ayuda",
+    "cuerpo": {
+      "id": "H-002",
+      "documento": "SRS-SEC-DEMO",
+      "modo": "explicar"
+    }
+  },
+  "codigo": 404,
+  "respuesta": {
+    "error": "No encontrado"
+  }
+}

@@ -143,6 +143,10 @@ class Requisito(BaseModel):
         default=None, description="Cláusula que el propio documento dice aplicar (puede estar mal: 'Trazabilidad incorrecta')"
     )
     referencias: list[str] = Field(default_factory=list, description="IDs o documentos a los que remite")
+    celdas_dudosas: dict[str, str] = Field(
+        default_factory=dict,
+        description="Celdas de la fila que el OCR probablemente leyó mal {cabecera: motivo}; las reglas no las comparan",
+    )
 
 
 # ---------------------------------------------------------------- Hallazgos

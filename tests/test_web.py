@@ -1,0 +1,142 @@
+"""Interfaz web (web/servidor.py y web/index.html) · puesto 4. Servidor real en un hilo, sin red externa ni salidas/."""
+
+import json
+import re
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from src.config import FIXTURES
+from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+from src.informe import indexar
+from src.informe.revision import clave, leer
+from web import demo
+from web.servidor import PAGINA, crear_manejador
+
+REQ = [Requisito(id="R-1", texto="t", documento="DOC-A", ubicacion="R-1 (§6.4)"),
+       Requisito(id="R-2", texto="t", documento="DOC-A", ubicacion="R-2 (§6.5)")]
+CITA = [Cita(clausula_id="IS.I.OR.210", texto_literal="x", verificada=True)]
+HALLAZGOS = [Hallazgo(id=f"H-00{n}", tipo="No cumple", requisito_ids=[r], veredicto="No cumple", justificacion="j",
+                      confianza=0.9, documento="DOC-A", citas=CITA) for n, r in ((1, "R-1"), (2, "R-2"))]
+
+
+@pytest.fixture
+def web(tmp_path):
+    """URL base de un servidor sobre una carpeta de salidas temporal con un informe de dos hallazgos."""
+    informe = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=REQ, hallazgos=HALLAZGOS)
+    (tmp_path / "informe.json").write_text(informe.model_dump_json(), encoding="utf-8")
+    (tmp_path / "respuestas.csv").write_text("no se sirve", encoding="utf-8")
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{servidor.server_address[1]}", tmp_path
+    servidor.shutdown()
+    servidor.server_close()
+
+
+def _get(url):
+    try:
+        with urllib.request.urlopen(url) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def _post(url, cuerpo):
+    datos = cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
+    req = urllib.request.Request(url + "/api/revision", data=datos, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+# ---------------------------------------------------------------- Lo que se sirve
+
+
+def test_sirve_la_pagina_y_el_informe(web):
+    url, _ = web
+    estado, html = _get(url + "/")
+    assert estado == 200 and b"<title>Veld</title>" in html
+    estado, cuerpo = _get(url + "/salidas/informe.json")
+    assert estado == 200 and len(json.loads(cuerpo)["hallazgos"]) == 2
+
+
+@pytest.mark.parametrize("ruta", ["/salidas/respuestas.csv", "/salidas/../.env", "/salidas/..%2Finforme.json",
+                                  "/salidas/revision.json", "/web/servidor.py", "/api/ayuda"])
+def test_solo_sirve_los_json_de_la_lista(web, ruta):
+    url, _ = web
+    assert _get(url + ruta)[0] == 404  # revision.json: 404 mientras no exista (la página usa {})
+
+
+def test_estado_sin_asistente(web):
+    url, _ = web
+    estado, cuerpo = _get(url + "/api/estado")
+    assert estado == 200 and json.loads(cuerpo) == {"asistente": False, "hallazgos": 2}
+
+
+# ---------------------------------------------------------------- Decisiones en revision.json
+
+
+def test_aprobar_y_deshacer_con_la_misma_clave_que_el_panel(web):
+    url, carpeta = web
+    indice = indexar(REQ)
+    k1, k2 = (clave(h, indice) for h in HALLAZGOS)
+    assert _post(url, {"id": "H-001", "documento": "DOC-A", "estado": "aprobado", "revisor": "Ana", "comentario": "ok"})[0] == 200
+    assert _post(url, {"id": "H-002", "estado": "rechazado", "revisor": "Ana"})[0] == 200
+    decisiones = leer(carpeta)
+    assert decisiones[k1].estado == "aprobado" and decisiones[k1].comentario == "ok" and decisiones[k1].revisor == "Ana"
+    assert decisiones[k2].estado == "rechazado"
+    assert _get(url + "/salidas/revision.json")[0] == 200  # ya existe: la página la carga al recargar
+    assert _post(url, {"id": "H-001", "estado": "pendiente"})[0] == 200  # deshacer
+    assert set(leer(carpeta)) == {k2}  # quita solo esa
+
+
+@pytest.mark.parametrize("cuerpo, codigo", [
+    ({"id": "H-999", "estado": "aprobado", "revisor": "Ana"}, 409),        # informe nuevo: H-xxx distintos
+    ({"id": "H-001", "documento": "DOC-B", "estado": "aprobado", "revisor": "Ana"}, 409),
+    ({"id": "H-001", "estado": "aprobado", "revisor": "  "}, 400),         # sin firma no hay decisión
+    ({"id": "H-001", "estado": "corregido", "revisor": "Ana"}, 400),       # corregir solo desde el panel
+    (b"no es json", 400),
+    (b"[1, 2]", 400),
+])
+def test_decisiones_no_validas_no_tocan_revision_json(web, cuerpo, codigo):
+    url, carpeta = web
+    estado, respuesta = _post(url, cuerpo)
+    assert estado == codigo and respuesta["error"]
+    assert not (carpeta / "revision.json").exists()
+
+
+def test_un_revision_json_roto_no_se_sobrescribe(web):
+    url, carpeta = web
+    (carpeta / "revision.json").write_text("{roto", encoding="utf-8")
+    assert _post(url, {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})[0] == 400
+    assert (carpeta / "revision.json").read_text(encoding="utf-8") == "{roto"
+
+
+# ---------------------------------------------------------------- Datos de demostración de la página
+
+
+def test_la_demo_de_la_pagina_sale_solo_de_fixtures():
+    html = PAGINA.read_text(encoding="utf-8")
+    datos = json.loads(demo.BLOQUE.search(html).group(2))
+    fixtures = {r["documento"] for r in json.loads((FIXTURES / "requisitos_ejemplo.json").read_text(encoding="utf-8"))}
+    documentos = {h["documento"] for h in datos["informe"]["hallazgos"] if h.get("documento")}
+    assert documentos and documentos <= fixtures, "la demo de index.html no viene de fixtures/: python -m web.demo"
+    assert datos["revision"] == {}
+
+
+def test_incrustar_no_cierra_el_script_antes_de_tiempo():
+    html = '<p></p><script id="demo" type="application/json">{}</script><script>x</script>'
+    nuevo = demo.incrustar(html, {"texto": "</script><b>"})
+    assert json.loads(demo.BLOQUE.search(nuevo).group(2)) == {"texto": "</script><b>"}
+    assert nuevo.endswith("<script>x</script>")
+
+
+def test_la_pagina_guarda_en_el_servidor_solo_si_lo_hay():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert re.search(r"S\.servidor = true", html) and 'fetch("api/revision"' in html

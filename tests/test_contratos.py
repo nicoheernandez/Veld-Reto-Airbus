@@ -76,3 +76,16 @@ def test_fila_salida_tiene_las_columnas_del_csv():
 def test_ids_de_requisitos_unicos():
     ids = [r.id for r in cargar_fixture("requisitos_ejemplo", Requisito)]
     assert len(ids) == len(set(ids))
+
+
+def test_celdas_dudosas_es_opcional_y_no_rompe_informes_antiguos():
+    """issue-16: `Requisito.celdas_dudosas` es opcional ({} por defecto) y un informe.json de antes se sigue abriendo."""
+    sin = Requisito(id="R-1", texto="t", documento="DOC")
+    assert sin.celdas_dudosas == {}
+    con = Requisito(id="R-2", texto="t", documento="DOC", celdas_dudosas={"Fecha": "fecha fuera de rango"})
+    assert Requisito.model_validate_json(con.model_dump_json()).celdas_dudosas == {"Fecha": "fecha fuera de rango"}
+    antiguo = {"documento": "d", "sha256_documento": "", "normativa": "n",
+               "requisitos": [{"id": "R-1", "texto": "t", "documento": "DOC"}], "hallazgos": []}
+    assert InformeAuditoria.model_validate(antiguo).requisitos[0].celdas_dudosas == {}
+    with pytest.raises(ValidationError):
+        Requisito(id="R-3", texto="t", documento="DOC", celdas_dudosas=["Fecha"])
