@@ -1,6 +1,7 @@
 """Revisión humana y panel (app.py) · puesto 5. Con AppTest, sin navegador y sin tocar salidas/."""
 
 import csv
+import functools
 import json
 from datetime import datetime
 
@@ -199,6 +200,22 @@ def escribir(carpeta, hallazgos=HALLAZGOS, requisitos=REQUISITOS):
 def panel(salidas):
     escribir(salidas)
     return abrir()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def componentes_una_vez():
+    """Cada AppTest nueva busca componentes en todos los paquetes instalados (más que lo que tarda el panel) y siempre
+    encuentra lo mismo: se busca una vez por módulo. Cada test sigue con su AppTest y su sesión limpia."""
+    escaner = pytest.importorskip("streamlit.components.v2.manifest_scanner")
+    original = getattr(escaner, "scan_component_manifests", None)
+    if original is None:  # otra versión de Streamlit: los tests valen igual, solo más lentos
+        yield
+        return
+    escaner.scan_component_manifests = functools.cache(original)
+    try:
+        yield
+    finally:
+        escaner.scan_component_manifests = original
 
 
 def abrir(**estado):
