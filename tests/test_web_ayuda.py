@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
+from src.esquemas import Cita, Clausula, Hallazgo, InformeAuditoria, Requisito
 from web.ayuda import Asistente, AyudaNoDisponible, RespuestaCorregir, RespuestaExplicar, componer, prueba, sin_fuente
 from web.servidor import PAGINA, crear_manejador
 
@@ -23,6 +23,38 @@ H1 = Hallazgo(id="H-001", tipo="No cumple", requisito_ids=["R-1"], veredicto="No
 H2 = Hallazgo(id="H-002", tipo="No cumple", requisito_ids=["R-2"], veredicto="No cumple", confianza=0.9, documento="DOC-A",
               justificacion="otra", citas=CITA[:1])
 INFORME = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=REQ, hallazgos=[H1, H2])
+
+
+@pytest.fixture(autouse=True)
+def sin_normativa_local(monkeypatch, tmp_path):
+    """Los tests no dependen de datos/normativa.json: por defecto el Asistente no encuentra normativa."""
+    from web import ayuda
+
+    monkeypatch.setattr(ayuda, "RUTA_NORMATIVA", tmp_path / "no-esta" / "normativa.json")
+
+
+def test_el_prompt_lleva_el_texto_de_los_puntos_del_aviso_y_ninguno_mas(monkeypatch, tmp_path):
+    from web import ayuda
+
+    ruta = tmp_path / "normativa.json"
+    otras = [Clausula(id="AMC1 IS.I.OR.245", titulo="AMC", texto="Material de apoyo.", tipo="amc", parte="IS.I.OR",
+                      fuente="prueba")]
+    ruta.write_text(json.dumps([c.model_dump(mode="json") for c in NORMATIVA + otras], ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(ayuda, "RUTA_NORMATIVA", ruta)
+    vistas = []
+    a = Asistente(llamar=lambda modo, p: vistas.append(p) or RespuestaExplicar(texto="ok"))
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    [p] = vistas
+    # H-001 no fija cláusula: el punto sale de su cita verificada (la de IS.I.OR.200 está sin verificar y no entra)
+    assert p["normativa"] == [{"fuente": "IS.I.OR.245", "titulo": "Conservación",
+                               "texto": "Los registros se conservarán un periodo mínimo de 5 años."}]
+    texto = json.dumps(p, ensure_ascii=False)
+    assert "Otro texto" not in texto and "autoridad competente" not in texto and "Material de apoyo" not in texto
+    assert set(p) == {"documento", "ubicacion", "tipo_de_aviso", "que_significa_el_tipo", "texto_requisito",
+                      "fragmento_senalado", "justificacion", "citas_comprobadas", "recomendacion", "normativa"}
+    h = H2.model_copy(update={"clausula": "IS.I.OR.230", "citas": []})  # la cláusula del aviso también entra
+    assert [n["fuente"] for n in prueba(h, INFORME, a.indice)["normativa"]] == ["IS.I.OR.230"]
+    assert prueba(H1, INFORME)["normativa"] == []  # sin normativa.json la ayuda sigue, solo con las citas
 
 
 def test_la_prueba_solo_lleva_la_evidencia_del_aviso():
@@ -52,6 +84,35 @@ def test_los_numeros_que_no_salen_en_la_prueba_se_marcan():
     assert sin_fuente("en un plazo de [7 días por definir]", p) == []  # lo que va entre corchetes ya es un hueco
 
 
+NORMATIVA = [
+    Clausula(id="IS.I.OR.245", titulo="Conservación", texto="Los registros se conservarán un periodo mínimo de 5 años.",
+             tipo="norma", parte="IS.I.OR", fuente="prueba"),
+    Clausula(id="IS.I.OR.230", titulo="Notificación", texto="Se notificará a la autoridad competente.", tipo="norma",
+             parte="IS.I.OR", fuente="prueba"),
+    Clausula(id="IS.D.OR.245", titulo="Otra Part", texto="Los registros se conservarán un periodo mínimo de 5 años.",
+             tipo="norma", parte="IS.D.OR", fuente="prueba"),
+    Clausula(id="STD-SEC-001 §5", titulo="Registros", texto="Los logs técnicos se conservan 24 meses.", tipo="estandar",
+             parte="STD", fuente="prueba"),
+]
+
+
+def test_las_citas_del_modelo_se_verifican_y_las_que_no_se_quitan():
+    from web.ayuda import CitaAyuda
+
+    citas = [CitaAyuda(fuente="IS.I.OR.245(a)", texto="un periodo mínimo de 5 años"),  # buena (apartado → punto)
+             CitaAyuda(fuente="STD-SEC-001 §5", texto="Los logs técnicos se conservan 24 meses"),  # buena (estándar)
+             CitaAyuda(fuente="IS.I.OR.230", texto="en un plazo de 72 horas"),  # inventada: no está en la cláusula
+             CitaAyuda(fuente="IS.I.OR.299", texto="un periodo mínimo de 5 años"),  # cláusula que no existe
+             CitaAyuda(fuente="IS.D.OR.245", texto="un periodo mínimo de 5 años")]  # literal, pero de otra Part
+    a = Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="Hay que guardar 5 años.", citas=citas),
+                  clausulas=NORMATIVA)
+    r = a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    assert r["fuentes"] == ["DOC-A, R-1 (§4)", "IS.I.OR.245", "STD-SEC-001 §5"]
+    assert set(r) == {"modo", "fuentes", "texto"}  # las citas no salen a la página: misma forma del contrato v1
+    sin_indice = Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="x", citas=citas[1:2]))
+    assert sin_indice.responder(INFORME, {"id": "H-001", "modo": "explicar"})["fuentes"] == ["DOC-A, R-1 (§4)", "IS.I.OR.245"]
+
+
 def test_el_asistente_recuerda_la_respuesta_y_valida_el_aviso():
     llamadas = []
 
@@ -67,6 +128,33 @@ def test_el_asistente_recuerda_la_respuesta_y_valida_el_aviso():
         a.responder(INFORME, {"id": "H-001", "modo": "explicar", "documento": "OTRO"})
     with pytest.raises(ValueError):
         a.responder(INFORME, {"id": "H-001", "modo": "traducir"})
+
+
+def test_si_el_aviso_cambia_con_el_mismo_id_se_vuelve_a_preguntar(monkeypatch):
+    import time
+
+    from web import ayuda
+
+    llamadas = []
+
+    def doble(modo, p):
+        time.sleep(0.05)  # lo bastante para que las dos peticiones a la vez se solapen
+        llamadas.append(p["justificacion"])
+        return RespuestaExplicar(texto=p["justificacion"])
+
+    a = Asistente(llamar=doble)
+    hilos = [threading.Thread(target=a.responder, args=(INFORME, {"id": "H-001", "modo": "explicar"})) for _ in range(2)]
+    [t.start() for t in hilos]
+    [t.join() for t in hilos]
+    assert len(llamadas) == 1  # dos clics a la vez: una sola llamada
+    # otra ejecución del grafo: mismo id y mismo sha256 de los PDF, pero otro hallazgo detrás
+    nuevo = INFORME.model_copy(update={"hallazgos": [H1.model_copy(update={"justificacion": "Ahora dice otra cosa."}), H2]})
+    assert a.responder(nuevo, {"id": "H-001", "modo": "explicar"})["texto"] == "Ahora dice otra cosa."
+    assert a.responder(INFORME, {"id": "H-001", "modo": "explicar"})["texto"] == H1.justificacion  # la vieja, recordada
+    assert len(llamadas) == 2
+    monkeypatch.setattr(ayuda, "MAX_MEMORIA", 1)  # memoria con límite: se olvida la más antigua
+    a.responder(INFORME, {"id": "H-002", "modo": "explicar"})
+    assert len(a._memoria) == 1 and len(llamadas) == 3
 
 
 # ---------------------------------------------------------------- Servidor
@@ -124,6 +212,32 @@ def test_con_asistente_responde_y_un_fallo_de_azure_da_503(servidor):
     assert codigo == 503 and "asistente" in r["error"]
 
 
+@pytest.mark.parametrize("error", [RuntimeError("caído"), ValueError("Respuesta sin objeto válido"), KeyError("x")])
+def test_cualquier_fallo_de_la_ayuda_es_503_con_json_y_la_pagina_sigue(servidor, monkeypatch, error):
+    def falla(modo, p):
+        raise error
+
+    url = servidor(Asistente(llamar=falla))
+    codigo, r = _post(url, {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "La revisión sigue funcionando" in r["error"] and type(error).__name__ in r["error"]
+    assert _post(url, {"id": "H-001", "modo": "traducir"})[0] == 400  # el modo sigue siendo un 400
+    import web.ayuda as ayuda  # un fallo después del LLM (al componer) tampoco corta la conexión
+    monkeypatch.setattr(ayuda, "componer", lambda *a: {}["roto"])
+    url = servidor(Asistente(llamar=lambda modo, p: RespuestaExplicar(texto="ok")))
+    codigo, r = _post(url, {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "KeyError" in r["error"]
+    assert _estado(url)["asistente"] is True and urllib.request.urlopen(url + "/").status == 200
+
+
+def test_el_servidor_responde_503_aunque_falle_el_propio_asistente(servidor):
+    class Roto:
+        def responder(self, informe, cuerpo):
+            raise RuntimeError("sk-SECRETO")
+
+    codigo, r = _post(servidor(Roto()), {"id": "H-001", "modo": "explicar"})
+    assert codigo == 503 and "RuntimeError" in r["error"] and "SECRETO" not in r["error"]
+
+
 # ---------------------------------------------------------------- Página
 
 
@@ -133,26 +247,172 @@ def test_la_pagina_ensena_el_semaforo_de_salud():
     assert 'fetch("api/ayuda"' in html  # la página llama a la ayuda cuando api/estado dice asistente: true
 
 
-def test_llamar_llm_pide_salida_estructurada_y_solo_con_la_prueba(monkeypatch):
-    from types import SimpleNamespace
+class ClienteFalso:
+    """Imita `AzureOpenAI`: lanza los errores de `errores` en orden y después responde `parsed` con su `usage`."""
 
+    def __init__(self, parsed, errores=()):
+        from types import SimpleNamespace
+
+        self.parsed, self.errores, self.llamadas, self.vistos, self.opciones = parsed, list(errores), 0, {}, None
+        self.chat = SimpleNamespace(completions=self)
+        self._ns = SimpleNamespace
+
+    def with_options(self, **kw):
+        self.opciones = kw
+        return self
+
+    def parse(self, **kw):
+        ns = self._ns
+        self.llamadas += 1
+        self.vistos = kw
+        if self.errores:
+            raise self.errores.pop(0)
+        uso = ns(prompt_tokens=900, completion_tokens=60, prompt_tokens_details=ns(cached_tokens=0),
+                 completion_tokens_details=ns(reasoning_tokens=10))
+        return ns(choices=[ns(message=ns(parsed=self.parsed, refusal=None))], usage=uso)
+
+
+@pytest.fixture
+def azure(monkeypatch, tmp_path):
+    """Instala un `ClienteFalso` en src.config; los costes van a tmp_path y las esperas no esperan."""
     from src import config
+    from src.agentes import auditor
     from web import ayuda
 
-    vistos = {}
-
-    class Completions:
-        def parse(self, **kw):
-            vistos.update(kw)
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=RespuestaExplicar(texto="ok")))])
-
-    cliente = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
-    cliente.with_options = lambda **kw: cliente
-    monkeypatch.setattr(config, "cliente_llm", lambda: cliente)
+    monkeypatch.setattr(ayuda, "RUTA_COSTES", tmp_path / "costes" / "ayuda.jsonl")
+    monkeypatch.setattr(auditor, "RUTA_COSTES", tmp_path / "costes" / "auditor.jsonl")
+    monkeypatch.setattr(auditor.time, "sleep", lambda s: None)
     monkeypatch.setattr(config, "despliegue", lambda tipo: "chat-dep")
+
+    def instalar(parsed, errores=()):
+        falso = ClienteFalso(parsed, errores)
+        monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+        return falso
+
+    return instalar
+
+
+def test_llamar_llm_pide_salida_estructurada_y_solo_con_la_prueba(azure):
+    from web import ayuda
+
+    falso = azure(RespuestaExplicar(texto="ok"))
     r = ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    vistos = falso.vistos
     assert r.texto == "ok" and vistos["model"] == "chat-dep" and vistos["response_format"] is RespuestaExplicar
-    assert "temperature" not in vistos and "Otro texto" not in json.dumps(vistos["messages"], ensure_ascii=False)
+    assert "temperature" not in vistos and "reasoning_effort" not in vistos
+    assert "Otro texto" not in json.dumps(vistos["messages"], ensure_ascii=False)
+    assert falso.opciones == {"max_retries": 0, "timeout": ayuda.ESPERA}  # reintentos y tiempo: los del auditor
+
+
+def test_el_coste_se_anota_por_llamada_real_y_no_desde_la_memoria(azure):
+    from web import ayuda
+
+    azure(RespuestaExplicar(texto="Se guardan 2 años y la norma pide 5."))
+    a = Asistente()
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})
+    a.responder(INFORME, {"id": "H-001", "modo": "explicar"})  # misma pregunta: de la memoria, sin pagar
+    [linea] = [json.loads(x) for x in ayuda.RUTA_COSTES.read_text(encoding="utf-8").splitlines()]
+    assert linea["esquema"] == "RespuestaExplicar" and linea["modelo"] == "chat-dep"
+    assert (linea["prompt_tokens"], linea["completion_tokens"]) == (900, 60)
+    from src.agentes import auditor
+    assert not auditor.RUTA_COSTES.exists()  # la ayuda no se mezcla con el coste de la auditoría
+
+
+def test_un_reintento_si_azure_se_cuelga_y_despues_503(azure):
+    import httpx
+    import openai
+
+    from web import ayuda
+
+    def colgada():
+        return openai.APITimeoutError(request=httpx.Request("POST", "https://recurso-secreto.openai.azure.com"))
+
+    falso = azure(RespuestaExplicar(texto="ok"), [colgada()])
+    assert ayuda.llamar_llm("explicar", prueba(H1, INFORME)).texto == "ok" and falso.llamadas == 2
+    falso = azure(RespuestaExplicar(texto="ok"), [colgada() for _ in range(5)])
+    with pytest.raises(AyudaNoDisponible) as e:
+        ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.llamadas == 1 + ayuda.REINTENTOS
+    assert "APITimeoutError" in str(e.value) and "recurso-secreto" not in str(e.value)
+    # con 429 también: 1 reintento como mucho (el auditor haría 5)
+    limitado = [openai.RateLimitError("429", response=httpx.Response(429, request=httpx.Request("POST", "https://x.invalid")),
+                                      body=None) for _ in range(5)]
+    falso = azure(RespuestaExplicar(texto="ok"), limitado)
+    with pytest.raises(AyudaNoDisponible, match="RateLimitError"):
+        ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.llamadas == 2 and ayuda.ESPERA <= 60 and ayuda.REINTENTOS <= 1
+
+
+def _error_http(codigo, cabeceras=None):
+    import httpx
+    import openai
+
+    clase = {429: openai.RateLimitError, 500: openai.InternalServerError}[codigo]
+    respuesta = httpx.Response(codigo, headers=cabeceras or {}, request=httpx.Request("POST", "https://x.invalid"))
+    return clase(str(codigo), response=respuesta, body=None)
+
+
+@pytest.mark.parametrize("guion, llamadas, responde", [
+    ([("429", 5), ("cuelga",)], 2, False),     # el peor caso: 30 s + 5 s de Retry-After + 30 s colgada = 65 s
+    ([("429", 5), ("ok",)], 2, True),          # Retry-After de 5 s: se reintenta y contesta
+    ([("cuelga",), ("cuelga",)], 2, False),    # sin Retry-After: espera exponencial de 1 s como mucho
+    ([("500",), ("cuelga",)], 2, False),
+    ([("429", 10), ("ok",)], 1, False),        # pide 10 s: no se reintenta, AyudaNoDisponible enseguida
+    ([("429", 600), ("ok",)], 1, False),
+])
+def test_con_reloj_simulado_la_ayuda_nunca_pasa_de_65_segundos(azure, monkeypatch, guion, llamadas, responde):
+    """Cada intento dura lo que el tiempo máximo (lo peor), y las esperas avanzan el mismo reloj."""
+    import httpx
+    import openai
+
+    from src import config
+    from src.agentes import auditor
+    from web import ayuda
+
+    reloj = {"t": 0.0}
+    monkeypatch.setattr(auditor.time, "sleep", lambda s: reloj.__setitem__("t", reloj["t"] + s))
+    falso = azure(RespuestaExplicar(texto="ok"))
+    pendientes = list(guion)
+    original = falso.parse
+
+    def parse(**kw):
+        reloj["t"] += falso.opciones["timeout"]  # el intento agota su tiempo antes de contestar o fallar
+        paso = pendientes.pop(0)
+        if paso[0] == "cuelga":
+            falso.llamadas += 1
+            raise openai.APITimeoutError(request=httpx.Request("POST", "https://x.invalid"))
+        if paso[0] in ("429", "500"):
+            falso.llamadas += 1
+            raise _error_http(int(paso[0]), {"retry-after": str(paso[1])} if len(paso) > 1 else None)
+        return original(**kw)
+
+    falso.parse = parse
+    monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+    if responde:
+        assert ayuda.llamar_llm("explicar", prueba(H1, INFORME)).texto == "ok"
+    else:
+        with pytest.raises(AyudaNoDisponible):
+            ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.opciones["timeout"] == ayuda.ESPERA == 30 and falso.llamadas == llamadas
+    assert reloj["t"] <= 65, reloj["t"]
+    if llamadas == 1:
+        assert reloj["t"] == 30  # sin esperar el Retry-After largo
+
+
+def test_la_linea_de_coste_solo_lleva_numeros_e_identificadores(azure, monkeypatch):
+    from web import ayuda
+
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "sk-CLAVE-QUE-NO-SALE")
+    azure(RespuestaCorregir(sustituye="2 años", por="5 años y RESPUESTA-DEL-MODELO"))
+    Asistente().responder(INFORME, {"id": "H-001", "modo": "corregir"})
+    crudo = ayuda.RUTA_COSTES.read_text(encoding="utf-8")
+    [linea] = [json.loads(x) for x in crudo.splitlines()]
+    assert set(linea) == {"fecha", "ejecucion", "modelo", "esquema", "prompt_tokens", "cached_tokens", "completion_tokens",
+                          "reasoning_tokens", "segundos", "reintentos", "n429", "modo", "id"}
+    assert (linea["modo"], linea["id"], linea["esquema"]) == ("corregir", "H-001", "RespuestaCorregir")
+    assert all(isinstance(v, (int, float)) or (isinstance(v, str) and len(v) <= 40 and " " not in v) for v in linea.values())
+    for prohibido in ("RESPUESTA-DEL-MODELO", TEXTO, H1.justificacion, "Veld", "CLAVE-QUE-NO-SALE", "un periodo mínimo"):
+        assert prohibido not in crudo
 
 
 # ---------------------------------------------------------------- Contrato: ejemplos y claves
@@ -189,6 +449,81 @@ def test_un_error_de_azure_no_saca_la_clave(monkeypatch, capsys):
         ayuda.llamar_llm("explicar", prueba(H1, INFORME))
     texto = str(e.value) + capsys.readouterr().out
     assert "SECRETO" not in texto and "recurso-secreto" not in texto and "RuntimeError" in texto
+
+
+# ---------------------------------------------------------------- Contrato: respuestas reales contra fixtures/veld
+
+
+def _ejemplo(nombre):
+    from src.config import FIXTURES
+
+    return json.loads((FIXTURES / "veld" / f"{nombre}.json").read_text(encoding="utf-8"))
+
+
+def _informe_demo():
+    """El informe de los fixtures (el que lleva la demo de la página): de él salen los ejemplos de fixtures/veld."""
+    import re
+
+    html = PAGINA.read_text(encoding="utf-8")
+    datos = json.loads(re.search(r'<script id="demo" type="application/json">(.*?)</script>', html, re.S).group(1))
+    return InformeAuditoria.model_validate(datos["informe"])
+
+
+def _modelo_que_contesta(ej):
+    """Un LLM simulado que dice lo mismo que el ejemplo (lo calculado en código lo pone el servidor)."""
+    r = ej["respuesta"]
+    if r["modo"] == "explicar":
+        return RespuestaExplicar(texto=r["texto"])
+    return RespuestaCorregir(sustituye=r.get("sustituye", ""), por=r.get("por", ""), accion=r.get("accion", ""))
+
+
+@pytest.mark.parametrize("nombre", ["ayuda_explicar", "ayuda_corregir_redaccion", "ayuda_corregir_accion"])
+def test_las_respuestas_coinciden_con_los_ejemplos_del_contrato(tmp_path, nombre):
+    ej = _ejemplo(nombre)
+    (tmp_path / "informe.json").write_text(_informe_demo().model_dump_json(), encoding="utf-8")
+    s = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, Asistente(llamar=lambda m, p: _modelo_que_contesta(ej))))
+    s.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        codigo, r = _post(f"http://127.0.0.1:{s.server_address[1]}", ej["peticion"]["cuerpo"])
+    finally:
+        s.shutdown()
+        s.server_close()
+    assert codigo == ej["codigo"] and r == ej["respuesta"]  # mismas claves y mismos valores (fuentes, sin_fuente…)
+
+
+def test_los_errores_coinciden_con_los_ejemplos_del_contrato(tmp_path, azure):
+    import httpx
+    import openai
+
+    (tmp_path / "informe.json").write_text(_informe_demo().model_dump_json(), encoding="utf-8")
+    caido = openai.APIConnectionError(request=httpx.Request("POST", "https://recurso.invalid"))
+    azure(RespuestaExplicar(texto="ok"), [caido, caido])
+    for nombre, asistente in (("ayuda_azure_caido_503", Asistente()), ("ayuda_sin_asistente_404", None)):
+        ej = _ejemplo(nombre)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, asistente))
+        s.RequestHandlerClass.log_message = lambda *a: None
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            assert _post(f"http://127.0.0.1:{s.server_address[1]}", ej["peticion"]["cuerpo"]) == (ej["codigo"], ej["respuesta"])
+        finally:
+            s.shutdown()
+            s.server_close()
+
+
+def test_la_ayuda_no_cambia_nada_en_la_carpeta_de_salidas(servidor, tmp_path, azure):
+    import hashlib
+
+    from src.informe.revision import ARCHIVO
+
+    url = servidor(Asistente(llamar=lambda modo, p: RespuestaCorregir(sustituye="2 años", por="5 años")))
+    (tmp_path / ARCHIVO).write_text('{"x": {"estado": "aprobado"}}', encoding="utf-8")
+    (tmp_path / "respuestas.csv").write_text("documento,ubicacion,tipo,clausula,justificacion\n", encoding="utf-8")
+    antes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in tmp_path.iterdir() if f.is_file()}
+    for cuerpo in ({"id": "H-001", "modo": "corregir"}, {"id": "H-001", "modo": "explicar"}, {"id": "H-999", "modo": "explicar"}):
+        _post(url, cuerpo)
+    despues = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in tmp_path.iterdir() if f.is_file()}
+    assert despues == antes  # ni informe.json, ni revision.json, ni el CSV; y ningún archivo nuevo
 
 
 def test_estan_los_15_ejemplos_de_la_api_de_datos_v1_1():

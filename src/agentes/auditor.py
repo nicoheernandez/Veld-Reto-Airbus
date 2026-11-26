@@ -364,23 +364,30 @@ def _espera(e: Exception, reintento: int) -> float:
     return min(ESPERA_BASE * 2 ** reintento, ESPERA_MAX) * random.uniform(0.5, 1.0)
 
 
-def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict) -> None:
-    """Una línea por llamada real en `RUTA_COSTES`. Si no se puede escribir, se avisa y se sigue."""
+def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict, ruta: Path | None = None,
+                     etiquetas: dict[str, str | int | float] | None = None) -> None:
+    """Una línea por llamada real en `ruta` (por defecto `RUTA_COSTES`). Si no se puede escribir, se avisa y se sigue.
+    `etiquetas`: identificadores que añade quien llama (p. ej. modo e id del aviso); nunca textos del prompt."""
+    ruta = ruta or RUTA_COSTES
     linea = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"), "ejecucion": _EJECUCION["id"],
              "modelo": modelo, "esquema": esquema.__name__, "prompt_tokens": uso["entrada"],
              "cached_tokens": uso["entrada_cacheada"], "completion_tokens": uso["salida"],
              "reasoning_tokens": uso["razonamiento"], "segundos": uso["segundos"], "reintentos": uso["reintentos"],
-             "n429": uso["n429"]}
+             "n429": uso["n429"], **(etiquetas or {})}
     try:
         with _CANDADO:
-            RUTA_COSTES.parent.mkdir(parents=True, exist_ok=True)
-            with open(RUTA_COSTES, "a", encoding="utf-8") as f:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            with open(ruta, "a", encoding="utf-8") as f:
                 f.write(json.dumps(linea, ensure_ascii=False) + "\n")
     except OSError as e:
         log.warning("auditor: no se puede escribir el registro de costes (%s)", e)
 
 
-def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseModel, dict]:
+def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: Path | None = None,
+               max_reintentos: int | None = None, max_reintentos_tiempo: int | None = None,
+               tiempo_max: float | None = None, opciones: dict | None = None,
+               etiquetas: dict[str, str | int | float] | None = None,
+               espera_max: float | None = None) -> tuple[BaseModel, dict]:
     """Una llamada con salida estructurada validada por `esquema`. Devuelve (objeto, uso).
 
     Pide temperatura 0 y `ESFUERZO_RAZONAMIENTO`; si el despliegue rechaza alguna, la omite desde entonces
@@ -389,16 +396,23 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseMode
     y una llamada que pasa de `TIEMPO_MAX_LLAMADA` cuenta como transitoria, con `MAX_REINTENTOS_TIEMPO` reintentos.
     Después, `FalloTransitorio`. `uso` = entrada, entrada_cacheada, salida, razonamiento, segundos, reintentos, n429;
     se apunta en `RUTA_COSTES`.
+
+    Los argumentos con nombre son para otros usos del mismo mecanismo (la ayuda de la web): sin ellos, todo es como
+    arriba. `opciones` sustituye a {temperature, reasoning_effort} ({} = ninguna); `etiquetas` se añaden a la línea de coste;
+    con `espera_max`, si el servicio pide esperar más (Retry-After), no se reintenta: `FalloTransitorio` enseguida.
     """
     import openai
 
     from src.config import cliente_llm, despliegue
 
+    max_reintentos = MAX_REINTENTOS if max_reintentos is None else max_reintentos
+    max_reintentos_tiempo = MAX_REINTENTOS_TIEMPO if max_reintentos_tiempo is None else max_reintentos_tiempo
     cliente, modelo = cliente_llm(), despliegue("chat")
     if hasattr(cliente, "with_options"):
-        cliente = cliente.with_options(max_retries=0, timeout=TIEMPO_MAX_LLAMADA)
-    opciones = {"temperature": 0, "reasoning_effort": ESFUERZO_RAZONAMIENTO}
-    reintentos = n429 = agotadas = 0  # agotadas: intentos que pasan de TIEMPO_MAX_LLAMADA
+        cliente = cliente.with_options(max_retries=0, timeout=TIEMPO_MAX_LLAMADA if tiempo_max is None else tiempo_max)
+    if opciones is None:
+        opciones = {"temperature": 0, "reasoning_effort": ESFUERZO_RAZONAMIENTO}
+    reintentos = n429 = agotadas = 0  # agotadas: intentos que pasan del tiempo máximo
     t0 = time.perf_counter()
     while True:
         extra = {k: v for k, v in opciones.items() if k not in _OPCIONES_RECHAZADAS}
@@ -419,14 +433,17 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseMode
                 _sumar(n429=1)
             colgada = isinstance(e, openai.APITimeoutError)
             agotadas = agotadas + 1 if colgada else agotadas
-            if reintentos >= MAX_REINTENTOS or agotadas > MAX_REINTENTOS_TIEMPO:
+            if reintentos >= max_reintentos or agotadas > max_reintentos_tiempo:
                 raise FalloTransitorio(f"{type(e).__name__} ({estado or 'red'}) tras {reintentos} reintentos: "
                                        f"{str(e)[:150]}") from e
             espera = _espera(e, reintentos)
+            if espera_max is not None and espera > espera_max:
+                raise FalloTransitorio(f"{type(e).__name__} ({estado or 'red'}): pide esperar {espera:.0f} s y el "
+                                       f"máximo es {espera_max:.0f} s") from e
             reintentos += 1
             _sumar(reintentos=1)
             log.info("auditor: %s (%s), reintento %d/%d en %.1f s", type(e).__name__, estado or "red", reintentos,
-                     MAX_REINTENTOS, espera)
+                     max_reintentos, espera)
             time.sleep(espera)
     msg = resp.choices[0].message
     if msg.parsed is None:
@@ -440,7 +457,7 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseMode
         "entrada_cacheada": getattr(entrada, "cached_tokens", 0) or 0,
         "segundos": round(time.perf_counter() - t0, 1), "reintentos": reintentos, "n429": n429,
     }
-    _registrar_coste(modelo, esquema, uso)
+    _registrar_coste(modelo, esquema, uso, ruta_costes, etiquetas)
     return msg.parsed, uso
 
 

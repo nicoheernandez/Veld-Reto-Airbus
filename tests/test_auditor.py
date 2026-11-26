@@ -603,6 +603,20 @@ def test_cada_llamada_real_apunta_su_usage(cliente):
     assert linea["ejecucion"] and linea["fecha"]
 
 
+def test_otros_usos_cambian_tiempo_reintentos_opciones_y_registro(cliente, tmp_path):
+    falso, esperas = cliente([_error(503)] * 5)
+    ruta = tmp_path / "costes" / "otro.jsonl"
+    with pytest.raises(auditor.FalloTransitorio, match="tras 1 reintentos"):
+        auditor.llamar_llm(MENSAJES, auditor.RespuestaLote, ruta_costes=ruta, max_reintentos=1, tiempo_max=30, opciones={})
+    assert falso.llamadas == 2 and falso.opciones == {"max_retries": 0, "timeout": 30}
+    falso, _ = cliente()
+    kw = {}
+    falso.parse = lambda **k: (kw.update(k), ClienteFalso.parse(falso, **k))[1]
+    auditor.llamar_llm(MENSAJES, auditor.RespuestaLote, ruta_costes=ruta, opciones={})
+    assert "temperature" not in kw and "reasoning_effort" not in kw
+    assert len(ruta.read_text(encoding="utf-8").splitlines()) == 1 and not auditor.RUTA_COSTES.exists()
+
+
 def test_un_fallo_definitivo_no_tumba_la_auditoria_y_no_quita_defectos(llm, monkeypatch):
     # el lote de DEM-SEC-001..010 responde; el de pares falla siempre: un hallazgo en revisión por documento
     falso = llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002")})
