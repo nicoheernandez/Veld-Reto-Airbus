@@ -39,6 +39,16 @@ PARAM_REVOCACION = Parametro(
     texto="La revocación de una cuenta tras la baja o el cambio de función tiene un plazo de prueba de 48 horas.",
     fuente="STD-SEC-001 (ficticio, test) §2", clausula="IS.I.OR.210", comparacion="max",
 )
+PARAM_FORMACION = Parametro(
+    clave="renovacion_formacion_seguridad", valor=12, unidad="meses",
+    texto="La formación en seguridad se renueva con una periodicidad máxima de prueba de 12 meses desde la última renovación.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="max",
+)
+PARAM_PUNTUACION = Parametro(
+    clave="evaluacion_de_la_competencia", valor=80, unidad="porcentaje",
+    texto="Evaluación de la competencia: Puntuación mínima de prueba del 80 %.",
+    fuente="STD-SEC-001 (ficticio, test) §6", clausula="IS.I.OR.240", comparacion="min",
+)
 # Fechas de corte reales de los documentos copiados en fixtures/registros_ejemplo.json.
 DOCS_REGISTROS = [
     Documento(codigo="REG-ACC-2026", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro"),
@@ -248,6 +258,95 @@ def test_las_reglas_nuevas_citan_texto_real():
         assert h.citas[0].texto_literal in r.texto
 
 
+# Falsos positivos reales de la medición oficial del puesto 4 sobre main (9 FP de valor_prosa:
+# python -m evaluacion.evaluar --sin-nucleo). Patrón reproducido con valores de prueba, no los
+# reales de STD-SEC-001.
+PARAM_RETENCION_AUDITORIA = Parametro(
+    clave="conservacion_de_registros_tecnicos_de_auditoria", valor=1, unidad="anios",
+    texto="Conservación de registros técnicos de auditoría: al menos 1 año de prueba.",
+    fuente="STD-SEC-001 (ficticio, test) §4", clausula="IS.I.OR.245", comparacion="min",
+)
+PARAM_RESPUESTA_ALTA = Parametro(
+    clave="inicio_de_la_respuesta_alta", valor=4, unidad="horas",
+    texto="Alta: 4 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_RESPUESTA_MEDIA = Parametro(
+    clave="inicio_de_la_respuesta_media", valor=24, unidad="horas",
+    texto="Media: 24 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_RESPUESTA_BAJA = Parametro(
+    clave="inicio_de_la_respuesta_baja", valor=72, unidad="horas",
+    texto="Baja: 72 horas de prueba.", fuente="STD-SEC-001 (ficticio, test) §6",
+    clausula="IS.I.OR.220", comparacion="max",
+)
+PARAMS_RESPUESTA = [PARAM_RESPUESTA_ALTA, PARAM_RESPUESTA_MEDIA, PARAM_RESPUESTA_BAJA]
+
+
+def test_valor_prosa_vs_estandar_ignora_el_metadato_de_verificacion():
+    """Falso positivo real (SRS-SEC-C2L/MPS/MDR, varios requisitos): el extractor añade ". Tipo:
+
+    X · IS.I.OR.NNN · Verif.: Revisión documental." al final de cada requisito en prosa; sin
+    quitarlo, "Verif.: Revisión documental" empareja por error con `PARAM_REVISION_ACCESOS` (que
+    no tiene nada que ver) en vez de con el de retención de registros, que es el concepto real de
+    la frase y con el que sí cumple de sobra (2 años >= 1 año mínimo).
+    """
+    r = Requisito(
+        id="DEMO-RET-01", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-RET-01",
+        texto="DEMO-RET-01 — Los registros de auditoría deben conservarse durante un mínimo de 2 años. "
+              "Tipo: Registros · IS.I.OR.245 · Verif.: Revisión documental.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_RETENCION_AUDITORIA, PARAM_REVISION_ACCESOS]) == []
+
+
+def test_valor_prosa_vs_estandar_metadato_con_salto_de_linea():
+    """Variante real vista en el corpus: el extractor a veces mete un salto de línea dentro del
+
+    propio metadato ("IS.I.OR.245\\n· Verif.: ..."); tiene que quitarse igual.
+    """
+    r = Requisito(
+        id="DEMO-RET-02", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-RET-02",
+        texto="DEMO-RET-02 — Los registros de auditoría deben conservarse durante un mínimo de 2 años. "
+              "Tipo: Registros · IS.I.OR.245\n· Verif.: Revisión documental.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], [PARAM_RETENCION_AUDITORIA, PARAM_REVISION_ACCESOS]) == []
+
+
+def test_valor_prosa_vs_estandar_severidad_cumple_no_es_defecto():
+    """Falso positivo real (SRS-SEC-C2L-039/MPS-045/MDR-045 y MPS-075): una frase con un plazo por
+
+    severidad en la misma oración comparaba TODOS los números contra el mismo `Parametro` (el
+    mejor para la frase entera), no el de su propia severidad. Con los tres valores exactos del
+    estándar de prueba, los tres cumplen y no debe salir ningún hallazgo.
+    """
+    r = Requisito(
+        id="DEMO-INC-01", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-INC-01",
+        texto="DEMO-INC-01 — La respuesta a incidentes debe iniciarse en un máximo de 4 horas para "
+              "severidad alta, 24 horas para severidad media y 72 horas para severidad baja. "
+              "Tipo: Incidentes · IS.I.OR.220 · Verif.: Simulacro.",
+    )
+    assert reglas.valor_prosa_vs_estandar([r], PARAMS_RESPUESTA) == []
+
+
+def test_valor_prosa_vs_estandar_severidad_detecta_el_incumplimiento_de_su_propio_tramo():
+    """Con valores que incumplen el de su propia severidad (no el de otra), cada número se compara
+
+    con su `Parametro` correcto: 72h > 4h de "alta" y 7 días (168h) > 24h de "media".
+    """
+    r = Requisito(
+        id="DEMO-INC-02", canal="prosa", documento="SRS-SEC-DEMO", ubicacion="DEMO-INC-02",
+        texto="DEMO-INC-02 — La respuesta a incidentes debe iniciarse en un máximo de 72 horas para "
+              "severidad alta y 7 días para severidad media. Tipo: Incidentes · IS.I.OR.220 · Verif.: Simulacro.",
+    )
+    hs = reglas.valor_prosa_vs_estandar([r], PARAMS_RESPUESTA)
+    assert len(hs) == 2
+    alta = next(h for h in hs if "72 horas" in h.justificacion)
+    media = next(h for h in hs if "7 días" in h.justificacion)
+    assert "4.0 horas" in alta.justificacion
+    assert "24.0 horas" in media.justificacion
+
+
 def test_aplicar_ejecuta_las_reglas_nuevas_con_parametros_y_documentos():
     """Esto es lo que llama el grafo en real: aplicar(requisitos, parametros=..., documentos=...),
 
@@ -325,3 +424,422 @@ def test_cruce_personal_cuentas_revocada_a_tiempo_no_es_defecto():
 def test_cruce_personal_cuentas_sin_registro_de_personal_no_hace_nada():
     solo_cuentas = [r for r in REGISTROS if r.documento != "REG-PER-2026"]
     assert reglas.cruce_personal_cuentas(solo_cuentas, [PARAM_REVOCACION]) == []
+
+
+def test_cruce_vul_excepcion_inexistente():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-034")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert h.clausula == "IS.I.OR.210"
+    assert "EXC-989" in h.justificacion
+
+
+def test_cruce_vul_excepcion_de_otro_sistema():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-204")
+    assert h.tipo == "No cumple"
+    assert h.documentos == ["REG-EXC-2026"]
+    assert "SUS" in h.justificacion and "TLM" in h.justificacion
+
+
+def test_cruce_vul_excepcion_vencida_antes_de_corte():
+    """EXC-042 venció el 2026-09-10, antes de la fecha de corte de REG-VUL-2026 (2026-09-30):
+
+    sin `documentos` no hay fecha de corte con la que comparar y no se puede afirmar nada.
+    """
+    sin_corte = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    assert "Tabla 1, VUL-2026-114" not in {h.ubicacion for h in sin_corte}
+
+    con_corte = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    h = next(x for x in con_corte if x.ubicacion == "Tabla 1, VUL-2026-114")
+    assert h.tipo == "No cumple"
+    assert "2026-09-10" in h.justificacion
+
+
+def test_cruce_vul_excepcion_vigente_y_del_mismo_sistema_no_es_defecto():
+    """VUL-2026-020 (fixture previo) cita EXC-024: mismo sistema (SLM) y vigente más allá de la
+
+    fecha de corte (2026-11-08 > 2026-09-30) — no hay nada que reportar.
+    """
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS)
+    assert "Tabla 1, VUL-2026-020" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_vul_cambio_inexistente():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-087")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "RFC-2026-982" in h.justificacion
+
+
+def test_cruce_vul_cambio_con_fecha_de_implantacion_distinta():
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-067")
+    assert h.tipo == "Inconsistencia"
+    assert h.documentos == ["REG-CAM-2026"]
+    assert "2026-03-03" in h.justificacion and "2026-03-28" in h.justificacion
+
+
+def test_cruce_vul_cambio_con_fecha_coincidente_no_es_defecto():
+    """VUL-2026-001 (fixture previo) cita RFC-2026-001, cuya implantación (2026-01-07) coincide
+
+    con la corrección declarada — no hay nada que reportar.
+    """
+    hs = reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS)
+    assert "Tabla 1, VUL-2026-001" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_vul_cita_texto_real():
+    for h in reglas.cruce_vulnerabilidad_excepcion_cambio(REGISTROS, DOCS_REGISTROS):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+def test_fecha_imposible_correccion_antes_de_deteccion():
+    """VUL-2026-028: Corrección (2026-01-11) es anterior a Detección (2026-01-26) — un registro
+
+    incoherente que se detecta sin ningún `Parametro`.
+    """
+    hs = reglas.fecha_imposible(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, VUL-2026-028")
+    assert h.tipo == "Inconsistencia"
+    assert h.clausula == "IS.I.OR.210"
+    assert h.citas[0].texto_literal in next(x for x in REGISTROS if x.id == "VUL-2026-028").texto
+
+
+def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
+    hs = reglas.fecha_imposible(REGISTROS)
+    ubs = {h.ubicacion for h in hs}
+    assert "Tabla 1, VUL-2026-001" not in ubs
+    assert "Tabla 1, VUL-2026-067" not in ubs
+
+
+def test_recuento_resumen_vs_detalle_no_cuadra():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    ubs = {h.ubicacion: h for h in hs}
+    assert "Tabla 4 (§6), Alto" in ubs and "Tabla 4 (§6), Bajo" in ubs
+    assert ubs["Tabla 4 (§6), Alto"].documento == "EVR-DEMO"
+    assert ubs["Tabla 4 (§6), Alto"].tipo == "Inconsistencia"
+    assert "2" in ubs["Tabla 4 (§6), Alto"].justificacion and "3" in ubs["Tabla 4 (§6), Alto"].justificacion
+
+
+def test_recuento_resumen_vs_detalle_cuando_cuadra_no_es_defecto():
+    hs = reglas.recuento_resumen_vs_detalle(REGISTROS)
+    ubs = {h.ubicacion for h in hs if h.documento == "EVR-DEMO-OK"}
+    assert ubs == set()
+
+
+def test_recuento_resumen_vs_detalle_cita_texto_real():
+    for h in reglas.recuento_resumen_vs_detalle(REGISTROS):
+        r = next(x for x in REGISTROS if x.id.startswith("EVR-DEMO") and x.ubicacion == h.ubicacion)
+        assert h.citas[0].texto_literal in r.texto
+
+
+def test_cruce_acceso_formacion_cuenta_de_alta_antes_de_la_formacion():
+    """FOR-E-1005/ACC-CUENTA-U1005 (fixture): la cuenta se dio de alta el 2024-11-24, 52 días
+
+    antes de la formación inicial de E-1005 (2025-01-15). El hallazgo se ancla en REG-FOR-2026 (es
+    el documento que se audita contra IS.I.OR.240), citando REG-ACC-2026 como cruce. No hace falta
+    ningún `Parametro`: es un orden de fechas, no un plazo.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, E-1005")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "52 días" in h.justificacion
+
+
+def test_cruce_acceso_formacion_alta_posterior_a_la_formacion_no_es_defecto():
+    """FOR-E-1087/ACC-CUENTA-U1087: la cuenta (2021-10-01) es posterior a la formación inicial
+
+    (2021-06-01) — orden correcto, nada que reportar por este defecto.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, E-1087" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_caducada_con_cuenta_activa():
+    """FOR-E-9045/ACC-CUENTA-U9045: última renovación 2025-01-01, cuenta activa; a fecha de corte
+
+    de REG-ACC-2026 (2026-09-30) han pasado 637 días, supera el máximo de prueba (12 meses). Sin
+    `Parametro` ni `documentos` no se puede calcular este caso.
+    """
+    sin_nada = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, E-9045" not in {h.ubicacion for h in sin_nada}
+
+    con_todo = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
+    h = next(x for x in con_todo if x.ubicacion == "Tabla 1, E-9045")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "2025-01-01" in h.justificacion and "12.0 meses" in h.justificacion
+
+
+def test_cruce_acceso_formacion_caducada_pero_cuenta_revocada_no_es_defecto():
+    """FOR-E-1087/ACC-CUENTA-U1087: última renovación de 2021 (muy caducada), pero la cuenta está
+
+    revocada — una formación caducada no protege nada que ya esté cerrado.
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION], DOCS_REGISTROS)
+    assert "Tabla 1, E-1087" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_puntuacion_baja_con_cuenta_activa():
+    """FOR-E-1200/ACC-CUENTA-U1200: puntuación 65, por debajo del mínimo de prueba (80 %), con la
+
+    cuenta activa. STD-SEC-001 lo declara como "Evaluación de la competencia: Puntuación mínima
+    del 80 %" — la columna se llama "Puntuación" pero el concepto no comparte palabra con la clave
+    del `Parametro`, así que hace falta buscarlo por la palabra "puntuación" en clave+texto.
+    """
+    sin_parametro = reglas.cruce_acceso_formacion(REGISTROS)
+    assert "Tabla 1, E-1200" not in {h.ubicacion for h in sin_parametro}
+
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_PUNTUACION])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, E-1200")
+    assert h.documento == "REG-FOR-2026"
+    assert h.documentos == ["REG-ACC-2026"]
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.240"
+    assert "65" in h.justificacion
+
+
+def test_cruce_acceso_formacion_puntuacion_suficiente_no_es_defecto():
+    """FOR-E-9045: puntuación 95, por encima del mínimo, alta posterior a la formación — nada que
+
+    reportar (sin `PARAM_FORMACION` tampoco se calcula la caducidad, al no ser un Parametro de tiempo).
+    """
+    hs = reglas.cruce_acceso_formacion(REGISTROS, [PARAM_PUNTUACION])
+    assert "Tabla 1, E-9045" not in {h.ubicacion for h in hs}
+
+
+def test_cruce_acceso_formacion_sin_registro_de_formacion_no_hace_nada():
+    sin_formacion = [r for r in REGISTROS if r.documento != "REG-FOR-2026"]
+    assert reglas.cruce_acceso_formacion(sin_formacion, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS) == []
+
+
+def test_cruce_acceso_formacion_cita_texto_real():
+    for h in reglas.cruce_acceso_formacion(REGISTROS, [PARAM_FORMACION, PARAM_PUNTUACION], DOCS_REGISTROS):
+        r = next(x for x in REGISTROS if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# Fila real de SRS-SEC-MPS, Tabla 2 (§1.4): tabla de "documentos de referencia" con columnas
+# Ref./Código/Título, donde el título embebe la versión citada ("…, versión X.Y").
+REF_STD_V2 = Requisito(
+    id="[R3]", texto="Ref.: [R3] · Código: STD-SEC-001 · Título: Estándar corporativo de parámetros de seguridad, versión 2.0",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R3]", tabla="Tabla 2",
+    columnas={"Ref.": "[R3]", "Código": "STD-SEC-001", "Título": "Estándar corporativo de parámetros de seguridad, versión 2.0"},
+)
+REF_STD_V3 = REF_STD_V2.model_copy(update={
+    "id": "[R3b]", "texto": "Ref.: [R3b] · Código: STD-SEC-001 · Título: Estándar corporativo de parámetros de seguridad, versión 3.0",
+    "columnas": {"Ref.": "[R3b]", "Código": "STD-SEC-001", "Título": "Estándar corporativo de parámetros de seguridad, versión 3.0"},
+})
+REF_EXTERNA = Requisito(
+    id="[R1]", texto="Ref.: [R1] · Código: Reglamento (UE) 2023/203 · Título: Part-IS.I.OR, versión consolidada",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R1]", tabla="Tabla 2",
+    columnas={"Ref.": "[R1]", "Código": "Reglamento (UE) 2023/203", "Título": "Part-IS.I.OR, versión consolidada"},
+)
+REF_NO_LISTADO = Requisito(
+    id="[R9]", texto="Ref.: [R9] · Código: PR-SEC-099 · Título: Procedimiento inventado, versión 1.0",
+    canal="tabla", documento="SRS-SEC-DEMO", ubicacion="Tabla 2 (§1.4), [R9]", tabla="Tabla 2",
+    columnas={"Ref.": "[R9]", "Código": "PR-SEC-099", "Título": "Procedimiento inventado, versión 1.0"},
+)
+DOC_STD_V3_VIGENTE = Documento(codigo="STD-SEC-001", version="3.0", vigente=True, familia="02_politicas_y_estandares", nivel="estandar")
+
+
+def test_cruce_version_lista_doc_version_no_vigente():
+    hs = reglas.cruce_version_lista_doc([REF_STD_V2], [DOC_STD_V3_VIGENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 2 (§1.4), [R3]")
+    assert h.documento == "SRS-SEC-DEMO"
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert h.clausula == "IS.I.OR.200"
+    assert "2.0" in h.justificacion and "3.0" in h.justificacion
+
+
+def test_cruce_version_lista_doc_version_vigente_no_es_defecto():
+    hs = reglas.cruce_version_lista_doc([REF_STD_V3], [DOC_STD_V3_VIGENTE])
+    assert hs == []
+
+
+def test_cruce_version_lista_doc_documento_no_listado():
+    hs = reglas.cruce_version_lista_doc([REF_NO_LISTADO], [DOC_STD_V3_VIGENTE])
+    h = next(x for x in hs if x.ubicacion == "Tabla 2 (§1.4), [R9]")
+    assert h.tipo == "Trazabilidad incorrecta"
+    assert "PR-SEC-099" in h.justificacion
+
+
+def test_cruce_version_lista_doc_no_marca_referencias_a_normativa_externa():
+    """Falso positivo evitado: "Reglamento (UE) 2023/203" no tiene forma de código de documento
+
+    interno (espacios, paréntesis, barra) y no está en LISTA-DOC — no se puede resolver, y no es
+    "documento no listado": es una norma externa al corpus.
+    """
+    hs = reglas.cruce_version_lista_doc([REF_EXTERNA], [DOC_STD_V3_VIGENTE])
+    assert hs == []
+
+
+def test_cruce_version_lista_doc_sin_documentos_no_hace_nada():
+    assert reglas.cruce_version_lista_doc([REF_STD_V2]) == []
+
+
+def test_cruce_version_lista_doc_cita_texto_real():
+    for h in reglas.cruce_version_lista_doc([REF_STD_V2, REF_NO_LISTADO], [DOC_STD_V3_VIGENTE]):
+        r = next(x for x in [REF_STD_V2, REF_NO_LISTADO] if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# Fixture ad hoc para REG-BKP/REG-KEY (fase B): filas reales de ejemplo, valores de prueba
+# distintos de los de STD-SEC-001 real (igual que el resto de PARAM_* de este archivo).
+PARAM_PRUEBA_RESTAURACION = Parametro(
+    clave="prueba_de_restauracion", valor=5, unidad="meses",
+    texto="Prueba de restauración: periodicidad máxima de prueba de 5 meses.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.220", comparacion="max",
+)
+PARAM_COPIA_OFFLINE = Parametro(
+    clave="cada_sistema_dispone_de_una_copia", valor=10, unidad="dias",
+    texto="Cada sistema dispone de una copia fuera de línea con una antigüedad máxima de prueba de 10 días.",
+    fuente="STD-SEC-001 (ficticio, test) §7", clausula="IS.I.OR.210", comparacion="max",
+)
+
+
+def _fila_bkp(id_, sistema, fecha):
+    return Requisito(
+        id=id_, texto=f"Sistema: {sistema} · Fecha de la prueba: {fecha} · Resultado: Satisfactoria · Acción correctiva: —",
+        canal="tabla", documento="REG-BKP-DEMO", ubicacion=f"Tabla 1, {sistema} ({fecha})", tabla="Tabla 1",
+        columnas={"Sistema": sistema, "Fecha de la prueba": fecha, "Resultado": "Satisfactoria", "Acción correctiva": "—"},
+    )
+
+
+FILA_BKP_A1 = _fila_bkp("BKP-A1", "A", "2026-01-01")
+FILA_BKP_A2 = _fila_bkp("BKP-A2", "A", "2026-08-01")  # 212 días desde A1: supera el máximo de prueba (5 meses)
+FILA_BKP_B1 = _fila_bkp("BKP-B1", "B", "2026-01-01")  # única prueba de B: 272 días hasta el corte
+FILA_BKP_C1 = _fila_bkp("BKP-C1", "C", "2026-07-01")  # única prueba de C, reciente: sin defecto
+FILA_BKP_D1 = _fila_bkp("BKP-D1", "D", "—")  # D no tiene ninguna prueba interpretable
+DOC_BKP_DEMO = Documento(codigo="REG-BKP-DEMO", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro")
+FILAS_BKP_DEMO = [FILA_BKP_A1, FILA_BKP_A2, FILA_BKP_B1, FILA_BKP_C1, FILA_BKP_D1]
+
+
+def test_plazo_evento_recurrente_entre_consecutivos():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, A (2026-08-01)")
+    assert h.documento == "REG-BKP-DEMO"
+    assert h.tipo == "No cumple"
+    assert h.clausula == "IS.I.OR.220"
+    assert "212 días" in h.justificacion
+
+
+def test_plazo_evento_recurrente_antiguedad_frente_a_corte():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, B")
+    assert h.documento == "REG-BKP-DEMO"
+    assert h.tipo == "No cumple"
+    assert "272 días" in h.justificacion
+
+
+def test_plazo_evento_recurrente_sin_valor_interpretable():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, D")
+    assert h.tipo == "No cumple"
+    assert "interpretable" in h.justificacion
+
+
+def test_plazo_evento_recurrente_reciente_no_es_defecto():
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO])
+    ubs = {h.ubicacion for h in hs}
+    assert "Tabla 1, C" not in ubs
+
+
+def test_plazo_evento_recurrente_sin_parametros_no_hace_nada():
+    assert reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [], [DOC_BKP_DEMO]) == []
+    assert reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO) == []
+
+
+def test_plazo_evento_recurrente_elige_el_parametro_por_concepto_no_por_coincidencia_de_hora():
+    """Falso positivo evitado: "Fecha de la prueba" comparte la palabra "prueba" con un parámetro
+
+    de reacción a un fallo puntual ("toda prueba o copia fallida tiene..., 24 horas"), no con el
+    de periodicidad. Se excluye explícitamente por tener "fallida" en la clave.
+    """
+    param_reaccion = Parametro(
+        clave="toda_prueba_o_copia_fallida_tiene", valor=24, unidad="horas",
+        texto="Toda prueba o copia fallida se corrige en un máximo de prueba de 24 horas.",
+        fuente="STD-SEC-001 (ficticio, test) §10", clausula="IS.I.OR.210", comparacion="max",
+    )
+    hs = reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [param_reaccion], [DOC_BKP_DEMO])
+    assert hs == []  # sin un parametro de periodicidad real, no se calcula nada (no el de 24h)
+
+
+def test_plazo_evento_recurrente_cita_texto_real():
+    for h in reglas.plazo_evento_recurrente_por_sistema(FILAS_BKP_DEMO, [PARAM_PRUEBA_RESTAURACION], [DOC_BKP_DEMO]):
+        r = next(x for x in FILAS_BKP_DEMO if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto
+
+
+# REG-BKP Tabla 3 (una copia fuera de línea por sistema, no una serie): mismo motor, cabecera "copia".
+FILA_BKP_COPIA_VIEJA = Requisito(
+    id="BKP-COPIA-MPS", texto="Sistema: MPS · Última copia fuera de línea: 2026-04-01 · Soporte: Cinta en caja fuerte",
+    canal="tabla", documento="REG-BKP-DEMO", ubicacion="Tabla 3, MPS", tabla="Tabla 3",
+    columnas={"Sistema": "MPS", "Última copia fuera de línea": "2026-04-01", "Soporte": "Cinta en caja fuerte"},
+)
+
+
+def test_plazo_evento_recurrente_una_sola_fecha_por_sistema_antiguedad():
+    """REG-BKP Tabla 3: un único valor de "Última copia fuera de línea" por sistema, sin serie que
+
+    comparar entre sí — solo la antigüedad frente al corte, con el parámetro de copias (no el de
+    pruebas de restauración: comparten "copia" en la clave, no "prueba").
+    """
+    hs = reglas.plazo_evento_recurrente_por_sistema([FILA_BKP_COPIA_VIEJA], [PARAM_COPIA_OFFLINE], [DOC_BKP_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 3, MPS")
+    assert h.clausula == "IS.I.OR.210"
+    assert "182 días" in h.justificacion
+
+
+# REG-KEY (fase B): límite de rotación ya calculado por el propio documento.
+FILA_KEY_VENCIDA = Requisito(
+    id="KEY-001", texto="ID: KEY-001 · Sistema: OPC · Generación: 2024-05-02 · Límite de rotación: 2025-05-02 · Estado: Activa",
+    canal="tabla", documento="REG-KEY-DEMO", ubicacion="Tabla 1, KEY-001", tabla="Tabla 1",
+    columnas={"ID": "KEY-001", "Sistema": "OPC", "Generación": "2024-05-02", "Límite de rotación": "2025-05-02", "Estado": "Activa"},
+)
+FILA_KEY_RETIRADA = FILA_KEY_VENCIDA.model_copy(update={
+    "id": "KEY-002", "ubicacion": "Tabla 1, KEY-002",
+    "texto": "ID: KEY-002 · Sistema: OPC · Generación: 2022-05-02 · Límite de rotación: 2023-05-02 · Estado: Retirada",
+    "columnas": {"ID": "KEY-002", "Sistema": "OPC", "Generación": "2022-05-02", "Límite de rotación": "2023-05-02", "Estado": "Retirada"},
+})
+FILA_KEY_VIGENTE = FILA_KEY_VENCIDA.model_copy(update={
+    "id": "KEY-003", "ubicacion": "Tabla 1, KEY-003",
+    "texto": "ID: KEY-003 · Sistema: SLM · Generación: 2026-01-01 · Límite de rotación: 2027-01-01 · Estado: Activa",
+    "columnas": {"ID": "KEY-003", "Sistema": "SLM", "Generación": "2026-01-01", "Límite de rotación": "2027-01-01", "Estado": "Activa"},
+})
+DOC_KEY_DEMO = Documento(codigo="REG-KEY-DEMO", fecha="2026-09-30", familia="05_registros_operativos", nivel="registro")
+
+
+def test_limite_vencido_con_estado_activo_detecta_clave_vencida_activa():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO])
+    h = next(x for x in hs if x.ubicacion == "Tabla 1, KEY-001")
+    assert h.documento == "REG-KEY-DEMO"
+    assert h.tipo == "No cumple"
+    assert "2025-05-02" in h.justificacion and "Activa" in h.justificacion
+
+
+def test_limite_vencido_con_estado_activo_retirada_no_es_defecto():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_RETIRADA], [DOC_KEY_DEMO])
+    assert hs == []
+
+
+def test_limite_vencido_con_estado_activo_aun_vigente_no_es_defecto():
+    hs = reglas.limite_vencido_con_estado_activo([FILA_KEY_VIGENTE], [DOC_KEY_DEMO])
+    assert hs == []
+
+
+def test_limite_vencido_con_estado_activo_sin_documentos_no_hace_nada():
+    assert reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA]) == []
+
+
+def test_limite_vencido_con_estado_activo_cita_texto_real():
+    for h in reglas.limite_vencido_con_estado_activo([FILA_KEY_VENCIDA], [DOC_KEY_DEMO]):
+        r = next(x for x in [FILA_KEY_VENCIDA] if x.id == h.requisito_ids[0])
+        assert h.citas[0].texto_literal in r.texto

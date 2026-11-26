@@ -23,10 +23,33 @@ Hechas (con tests):
   que ambas comparten (nunca por nombre de documento): cuenta activa de alguien que causó baja o
   cambio de función, cuenta revocada más tarde del plazo de STD-SEC-001, o cuenta de alguien que
   no figura en el registro de personal.
+- `cruce_vulnerabilidad_excepcion_cambio` (fase B): une por el ID que cita la propia fila en sus
+  columnas "Excepción"/"Cambio" (buscado en cualquier tabla del lote con columna "ID", nunca por
+  nombre de documento): excepción inexistente, para otro sistema o vencida a fecha de corte;
+  cambio inexistente o con otra fecha de implantación que la que declara la corrección.
+- `fecha_imposible`: fin anterior a inicio en la misma fila (corrección antes de detección, cierre
+  antes de apertura…), sin necesitar ningún `Parametro`.
+- `recuento_resumen_vs_detalle`: una tabla resumen (categoría + número) frente al recuento real de
+  una tabla de detalle del mismo documento que comparte columna por vocabulario.
+- `cruce_acceso_formacion` (fase B): une REG-FOR ↔ REG-ACC por "Empleado", anclado siempre en la
+  fila de formación: cuenta dada de alta antes de la formación inicial; puntuación de la
+  evaluación de competencia por debajo del mínimo con la cuenta activa; o formación caducada (más
+  allá del plazo de STD-SEC-001) con la cuenta todavía activa.
+- `cruce_version_lista_doc` (fase B): una fila con columna "Código" que cita "versión X.Y" de otro
+  documento del lote, frente a `Documento.vigente`/`.version` (ya resueltos contra LISTA-DOC por
+  el extractor): versión no vigente, o código que no corresponde a ningún documento del lote.
+- `plazo_evento_recurrente_por_sistema` (fase B, REG-BKP): un evento con fecha que se repite por
+  sistema (p. ej. pruebas de restauración, o una copia fuera de línea por sistema) agrupado por
+  (documento, tabla, sistema): plazo entre dos eventos consecutivos, antigüedad del último evento
+  frente a la fecha de corte, o ningún evento interpretable registrado.
+- `limite_vencido_con_estado_activo` (fase B, REG-KEY): una fila con un límite ya calculado por el
+  propio documento (p. ej. "Límite de rotación") anterior a la fecha de corte, con "Estado" que
+  sigue diciendo activa/activo.
 
-Pendiente (ver docs/puestos/puesto-3.md, fase B): REG-ACC ↔ REG-FOR, REG-VUL ↔ REG-EXC / REG-CAM;
-resúmenes que no cuadran con la tabla de detalle; fechas imposibles (corrección antes de
-detección); versiones de referencias frente a LISTA-DOC.
+Pendiente (ver docs/puestos/puesto-3.md, fase B): cobertura faltante de `cruce_acceso_formacion`
+(empleado con cuenta activa que no figura en absoluto en REG-FOR: no hay fila que citar, es un
+patrón de Hallazgo distinto); REG-NOT (su plazo real es contra la fecha de detección del incidente
+en LOG-INC-2026, no "por sistema": no tiene columna "Sistema" y es un cruce distinto).
 """
 
 from __future__ import annotations
@@ -420,9 +443,76 @@ def plazo_registro(
     return out
 
 
+RE_METADATO_REQUISITO = re.compile(r"\s*Tipo:\s[\s\S]+?·\s*Verif\.:\s[\s\S]*$")
+RE_SEVERIDAD_CERCANA = re.compile(r"[.;]| y ")
+_SEVERIDADES = {"critica", "alta", "media", "baja"}
+
+
+def _sin_metadato_requisito(texto: str) -> str:
+    """Quita el ". Tipo: X · IS.I.OR.NNN · Verif.: Y" que el extractor añade al final de cada
+
+    requisito en prosa: no es parte del propio requisito, y "Verif.: Revisión documental" (el
+    método de verificación más común) comparte "revisión"/"documental" con varios `Parametro` de
+    revisión (accesos, riesgos…) de STD-SEC-001 sin que tengan nada que ver con el contenido real
+    de la frase — falso positivo visto en el corpus real.
+    """
+    return RE_METADATO_REQUISITO.sub("", texto)
+
+
+def _severidad_cercana(texto: str, desde: int) -> str | None:
+    """La severidad (crítica/alta/media/baja) que acompaña al número en su misma cláusula, p. ej.
+
+    "...4 horas para severidad alta, 24 horas para..." → "alta" para el primer número. Se corta en
+    el siguiente punto, punto y coma o " y " para no colarse en la cláusula del número siguiente.
+    """
+    ventana = texto[desde: desde + 60]
+    corte = RE_SEVERIDAD_CERCANA.search(ventana)
+    if corte:
+        ventana = ventana[: corte.start()]
+    return next(iter(_tokens(ventana) & _SEVERIDADES), None)
+
+
+def _mejor_parametro_prosa(contexto: str, severidad: str | None, parametros: list[Parametro]) -> Parametro | None:
+    """Como `_mejor_parametro`, pero si la frase trae una severidad (ver `_severidad_cercana`) y
+
+    existe un `Parametro` hermano para esa severidad concreta (misma familia de clave, p. ej.
+    `inicio_de_la_respuesta_alta`/`_media`/`_baja`), se prefiere ese: sin esto, una frase con varios
+    plazos por severidad en la misma oración ("4 horas para alta, 24 para media, 72 para baja")
+    compara los tres contra el mismo `Parametro` (el que mejor encaja para la frase entera, no
+    necesariamente el de cada severidad).
+    """
+    if severidad:
+        hermanos = [p for p in parametros if severidad in _tokens(p.clave)]
+        if hermanos and (mejor := _mejor_parametro(contexto, hermanos)):
+            return mejor
+    return _mejor_parametro(contexto, parametros)
+
+
 def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parametro] | None = None) -> list[Hallazgo]:
     """Número + unidad de tiempo en prosa (p. ej. "se rotarán cada 12 meses") frente al `Parametro`
+
     de STD-SEC-001 que mejor encaja por vocabulario, igual que `plazo_registro` pero sin tabla.
+    Dos ajustes frente al emparejamiento genérico de `_mejor_parametro`, encontrados leyendo el
+    texto de los 9 falsos positivos de la medición oficial del puesto 4 sobre `main`
+    (`python -m evaluacion.evaluar --sin-nucleo`: 11 aciertos, 9 FP, 3 cláusulas incorrectas — ver
+    `notas-claude/estado.md` para la medida antes/después):
+    - se quita el ". Tipo: … · Verif.: …" que el extractor añade al final de cada requisito en
+      prosa (ver `_sin_metadato_requisito`): sin esto, "Verif.: Revisión documental" (el método más
+      común) empareja por error con varios `Parametro` de revisión que no tienen nada que ver con
+      el contenido real de la frase — arregla 4 de los 9 (y de paso las 3 cláusulas incorrectas,
+      que eran consecuencia del mismo parámetro equivocado);
+    - si la frase trae varios plazos por severidad en la misma oración (p. ej. "4 horas para
+      severidad alta, 24 horas para severidad media…"), cada número se compara con el `Parametro`
+      hermano de SU severidad, no el mejor para la frase entera (ver `_mejor_parametro_prosa`):
+      arregla los otros 4.
+    Queda 1 de los 9 sin arreglar: "Los registros del ISMS... (evaluaciones de riesgos, incidentes,
+    cambios y aprobaciones) han de conservarse... 5 años" comparte "riesgos"+"cambios"+"evaluación"
+    con un `Parametro` de revisión de riesgos que no tiene nada que ver (son solo los NOMBRES de
+    los tipos de registro que se listan, no el tema de la frase) — ningún `Parametro` real de
+    "retención general de registros" existe en la extracción con el que comparar de verdad, y
+    subir el umbral de palabras compartidas para excluir este caso también excluía dos aciertos
+    genuinos en otros documentos (más caro que lo que arregla): se deja así, documentado, en vez
+    de forzar una regla que ya no generaliza.
     """
     parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
     if not parametros_tiempo:
@@ -431,12 +521,14 @@ def valor_prosa_vs_estandar(requisitos: list[Requisito], parametros: list[Parame
     for r in requisitos:
         if r.canal != "prosa":
             continue
+        contexto = f"{_sin_metadato_requisito(r.texto)} {r.seccion or ''}"
         for m in RE_NUM_UNIDAD.finditer(r.texto):
             valor = float(m.group(1).replace(",", "."))
             unidad = _normalizar_unidad(m.group(2))
             if unidad is None:
                 continue  # unidad no reconocida: no se adivina
-            parametro = _mejor_parametro(f"{r.texto} {r.seccion or ''}", parametros_tiempo)
+            severidad = _severidad_cercana(r.texto, m.end())
+            parametro = _mejor_parametro_prosa(contexto, severidad, parametros_tiempo)
             if parametro is None:
                 continue
             try:
@@ -468,6 +560,42 @@ def _col_por_palabras(r: Requisito, palabras: set[str]) -> tuple[str, str] | Non
         if _tokens(k) & palabras:
             return k, v
     return None
+
+
+def _col_por_palabras_exactas(r: Requisito, palabras: set[str]) -> tuple[str, str] | None:
+    """Como `_col_por_palabras`, pero exige que la cabecera sea SOLO esas palabras (ningún extra).
+
+    Hace falta para columnas cortas como "Cambio": por solapamiento simple, "Baja o cambio de
+    función" (de REG-PER-2026) también contiene la palabra "cambio" y empareja por error con la
+    columna de REG-VUL-2026 que cita un RFC — son conceptos distintos que comparten una palabra.
+    """
+    for k, v in r.columnas.items():
+        if _tokens(k) == palabras:
+            return k, v
+    return None
+
+
+def _valor_columna_id(r: Requisito) -> str | None:
+    """El valor de una columna literalmente llamada "ID": `_tokens` descarta "id" por tener solo
+
+    2 letras (demasiado corto para contar como palabra de vocabulario en otros sitios), así que
+    aquí se compara la cabecera a mano en vez de reusar `_col_por_palabras`.
+    """
+    for k, v in r.columnas.items():
+        if _sin_acentos(k.strip().lower()) == "id" and v:
+            return v.strip()
+    return None
+
+
+def _codigo_citado(valor: str | None) -> str | None:
+    """El valor de una celda que cita un identificador (p. ej. 'EXC-042', 'RFC-2026-089'), o None
+
+    si la celda está vacía, es un guion o dice "No aplica"/"No" — no es una cita, es "no aplica".
+    """
+    if not valor:
+        return None
+    compacto = re.sub(r"[^a-z0-9]", "", _sin_acentos(valor.strip().lower()))
+    return None if compacto in {"", "no", "noaplica", "na"} else valor.strip()
 
 
 def _hallazgo_cruzado(n: int, r: Requisito, otros: list[Requisito], tipo: TipoHallazgo, clausula: str,
@@ -567,7 +695,583 @@ def cruce_personal_cuentas(requisitos: list[Requisito], parametros: list[Paramet
     return out
 
 
-REGLAS = [recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente]
+_SISTEMA_PALABRAS = {"sistema"}
+_VIGENCIA_PALABRAS = {"vigente"}
+_IMPLANTACION_PALABRAS = {"implantacion"}
+_CAMBIO_COL_PALABRAS = {"cambio"}
+_CORRECCION_COL_PALABRAS = {"correccion"}
+
+
+def cruce_vulnerabilidad_excepcion_cambio(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """REG-VUL ↔ REG-EXC / REG-CAM, uniendo por el identificador que la propia fila de
+
+    vulnerabilidad cita en sus columnas "Excepción" y "Cambio" — nunca por nombre de documento: el
+    identificador citado se busca en CUALQUIER fila de tabla del lote que tenga una columna "ID", y
+    se reconoce como registro de excepción si además tiene "Vigente hasta", o de cambio si tiene
+    "Implantación". Cuatro defectos:
+    - se cita una excepción que no existe en el registro de excepciones (Trazabilidad incorrecta);
+    - la excepción existe pero está concedida para otro sistema (No cumple);
+    - la excepción existe y es del sistema correcto, pero venció antes de la fecha de corte del
+      propio registro de vulnerabilidades (No cumple; sin `documentos` no se puede comprobar esto);
+    - se atribuye la corrección a un cambio que no existe (Trazabilidad incorrecta), o que existe
+      pero registra una fecha de implantación distinta de la que declara la vulnerabilidad
+      (Inconsistencia).
+    """
+    tabla = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    por_id = {_valor_columna_id(r): r for r in tabla if _valor_columna_id(r)}
+    docs = {d.codigo: d for d in (documentos or [])}
+
+    out: list[Hallazgo] = []
+    for r in tabla:
+        sistema = _col_por_palabras(r, _SISTEMA_PALABRAS)
+
+        excepcion = _col_por_palabras(r, _EXCEPCION_PALABRAS)
+        codigo_exc = _codigo_citado(excepcion[1]) if excepcion else None
+        if codigo_exc:
+            r_exc = por_id.get(codigo_exc)
+            if r_exc is None or not _col_por_palabras(r_exc, _VIGENCIA_PALABRAS):
+                out.append(_hallazgo_cruzado(
+                    len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, "IS.I.OR.210",
+                    f"Se cita la excepción {codigo_exc}, que no existe en el registro de excepciones.",
+                    f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                ))
+            else:
+                sistema_exc = _col_por_palabras(r_exc, _SISTEMA_PALABRAS)
+                if sistema and sistema_exc and sistema[1].strip().upper() != sistema_exc[1].strip().upper():
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r, [r_exc], TipoHallazgo.NO_CUMPLE, "IS.I.OR.210",
+                        f"La excepción {codigo_exc} está concedida para el sistema {sistema_exc[1].strip()}, "
+                        f"no para {sistema[1].strip()}.",
+                        f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                    ))
+                else:
+                    vigente = _col_por_palabras(r_exc, _VIGENCIA_PALABRAS)
+                    fecha_vigencia = _fecha(vigente[1]) if vigente else None
+                    doc = docs.get(r.documento)
+                    corte = _fecha(doc.fecha) if doc else None
+                    if fecha_vigencia and corte and fecha_vigencia < corte:
+                        out.append(_hallazgo_cruzado(
+                            len(out) + 1, r, [r_exc], TipoHallazgo.NO_CUMPLE, "IS.I.OR.210",
+                            f"La excepción {codigo_exc} venció el {vigente[1].strip()}, antes de la fecha "
+                            f"de corte del registro ({doc.fecha}).",
+                            f"{excepcion[0]}: {codigo_exc}", "cruce_vul_exc",
+                        ))
+
+        cambio = _col_por_palabras_exactas(r, _CAMBIO_COL_PALABRAS)
+        codigo_cam = _codigo_citado(cambio[1]) if cambio else None
+        if codigo_cam:
+            r_cam = por_id.get(codigo_cam)
+            if r_cam is None or not _col_por_palabras(r_cam, _IMPLANTACION_PALABRAS):
+                out.append(_hallazgo_cruzado(
+                    len(out) + 1, r, [], TipoHallazgo.TRAZABILIDAD, "IS.I.OR.210",
+                    f"La corrección se atribuye al cambio {codigo_cam}, que no existe en el registro de cambios.",
+                    f"{cambio[0]}: {codigo_cam}", "cruce_vul_cam",
+                ))
+            else:
+                correccion = _col_por_palabras(r, _CORRECCION_COL_PALABRAS)
+                implantacion = _col_por_palabras(r_cam, _IMPLANTACION_PALABRAS)
+                fecha_correccion = _fecha(correccion[1]) if correccion else None
+                fecha_implantacion = _fecha(implantacion[1]) if implantacion else None
+                if fecha_correccion and fecha_implantacion and fecha_correccion != fecha_implantacion:
+                    dias = (fecha_implantacion - fecha_correccion).days
+                    cuando = f"{abs(dias)} días {'después' if dias > 0 else 'antes'}"
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r, [r_cam], TipoHallazgo.INCONSISTENCIA, "IS.I.OR.210",
+                        f"El registro declara la corrección el {correccion[1].strip()} mediante {codigo_cam}, "
+                        f"pero el registro de cambios fecha su implantación el {implantacion[1].strip()} ({cuando}).",
+                        f"{correccion[0]}: {correccion[1].strip()}", "cruce_vul_cam",
+                    ))
+    return out
+
+
+_FORMACION_PALABRAS = {"formacion"}
+_RENOVACION_FORMACION_PALABRAS = {"renovacion"}
+_ALTA_CUENTA_PALABRAS = {"alta"}
+
+
+_PUNTUACION_PALABRAS = {"puntuacion"}
+
+
+def cruce_acceso_formacion(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """REG-FOR ↔ REG-ACC, uniendo por la columna "Empleado" que comparten (nunca por nombre de
+
+    documento): una fila es "de formación" si tiene "Empleado" y una columna de "Formación" y no
+    tiene "Cuenta" (así no se confunde con REG-ACC, que también tiene "Empleado"). El hallazgo se
+    ancla siempre en la fila de formación — es la que se audita contra IS.I.OR.240, y la cita tiene
+    que vivir en su propio documento para que trazabilidad pueda verificarla —, citando la fila de
+    cuentas solo como documento cruzado. Tres defectos, cada uno como mucho una vez por empleado:
+    - la cuenta se dio de alta antes de que la persona completara la formación inicial (No cumple;
+      es un orden de fechas, no hace falta ningún `Parametro`);
+    - la puntuación de la evaluación de competencia está por debajo del mínimo de STD-SEC-001 Y la
+      cuenta sigue activa (si ya está revocada, da igual: no hay acceso que proteger);
+    - la formación no se ha renovado dentro del plazo de STD-SEC-001 (desde la última renovación,
+      o desde la inicial si no hay ninguna) Y la cuenta sigue activa a fecha de corte del registro
+      de cuentas. Las dos últimas necesitan su `Parametro`; la de plazo además la fecha de corte.
+    """
+    filas = [r for r in requisitos if r.canal == "tabla" and r.columnas]
+    formacion: dict[str, tuple[Requisito, str, str, str | None, str | None, str | None, str | None]] = {}
+    for r in filas:
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        inicial = _col_por_palabras(r, _FORMACION_PALABRAS)
+        if not (empleado and inicial and not cuenta):
+            continue  # no es una fila de formación (REG-ACC también tiene "Empleado" pero no "Formación")
+        renovacion = _col_por_palabras(r, _RENOVACION_FORMACION_PALABRAS)
+        puntuacion = _col_por_palabras(r, _PUNTUACION_PALABRAS)
+        formacion[empleado[1].strip()] = (
+            r, inicial[0], inicial[1],
+            renovacion[0] if renovacion else None, renovacion[1] if renovacion else None,
+            puntuacion[0] if puntuacion else None, puntuacion[1] if puntuacion else None,
+        )
+    if not formacion:
+        return []  # no hay registro de formación en el lote: nada con lo que cruzar
+
+    docs = {d.codigo: d for d in (documentos or [])}
+    parametros_tiempo = [p for p in (parametros or []) if p.unidad in A_HORAS]
+    # STD-SEC-001 declara el mínimo como "Evaluación de la competencia: Puntuación mínima del 80 %":
+    # la columna se llama "Puntuación" pero el concepto ("evaluación de la competencia") no comparte
+    # ninguna palabra con ella, así que _mejor_parametro (que exige una palabra de la CLAVE) no lo
+    # encontraría; se busca por la palabra "puntuación" en clave+texto, que sí es compartida.
+    parametro_puntuacion = next(
+        (p for p in (parametros or [])
+         if p.unidad == "porcentaje" and "puntuacion" in _tokens(f"{p.clave} {p.texto}")),
+        None,
+    )
+    parametro_formacion = None
+    anclados: set[str] = set()
+    out: list[Hallazgo] = []
+    for r in filas:
+        cuenta = _col_por_palabras(r, _CUENTA_PALABRAS)
+        empleado = _col_por_palabras(r, _EMPLEADO_PALABRAS)
+        if not (cuenta and empleado):
+            continue  # no es una fila de cuentas
+        emp_id = empleado[1].strip()
+        if emp_id.startswith(("—", "-")) or emp_id not in formacion:
+            continue  # cuenta compartida sin titular, o sin registro de formación: fuera de alcance
+        r_for, cab_inicial, val_inicial, cab_renov, val_renov, cab_punt, val_punt = formacion[emp_id]
+
+        alta = _col_por_palabras(r, _ALTA_CUENTA_PALABRAS)
+        fecha_alta = _fecha(alta[1]) if alta else None
+        fecha_inicial = _fecha(val_inicial)
+        clave_orden = f"orden:{emp_id}"
+        if fecha_alta and fecha_inicial and fecha_alta < fecha_inicial and clave_orden not in anclados:
+            anclados.add(clave_orden)
+            dias = (fecha_inicial - fecha_alta).days
+            out.append(_hallazgo_cruzado(
+                len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE, "IS.I.OR.240",
+                f"Formación inicial el {val_inicial} ({cab_inicial}); {r.documento} registra el alta de su "
+                f"cuenta el {alta[1].strip()} ({alta[0]}): {dias} días antes, acceso anterior a la formación.",
+                f"{cab_inicial}: {val_inicial}", "cruce_acc_for",
+            ))
+
+        revocacion = _col_por_palabras(r, _REVOCACION_PALABRAS)
+        cuenta_activa = (_fecha(revocacion[1]) if revocacion and revocacion[1] else None) is None
+
+        clave_punt = f"puntuacion:{emp_id}"
+        if cuenta_activa and parametro_puntuacion and val_punt and clave_punt not in anclados:
+            try:
+                puntuacion_valor = float(val_punt.strip().replace(",", "."))
+            except ValueError:
+                puntuacion_valor = None
+            if puntuacion_valor is not None:
+                try:
+                    cumple = comparar_parametro(puntuacion_valor, "porcentaje", parametro_puntuacion)
+                except ValueError:
+                    cumple = True
+                if not cumple:
+                    anclados.add(clave_punt)
+                    out.append(_hallazgo_cruzado(
+                        len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE,
+                        parametro_puntuacion.clausula or "IS.I.OR.240",
+                        f"Puntuación de {emp_id} ({val_punt.strip()}) por debajo del mínimo de "
+                        f"{parametro_puntuacion.valor} % de {parametro_puntuacion.fuente}, con la cuenta "
+                        f"activa según {r.documento} ({cuenta[0]}: {cuenta[1]}).",
+                        f"{cab_punt}: {val_punt}", "cruce_acc_for",
+                    ))
+
+        clave_caducada = f"caducada:{emp_id}"
+        if not cuenta_activa or clave_caducada in anclados or not parametros_tiempo:
+            continue  # cuenta revocada, ya anclado, o sin Parametro de periodicidad: no se calcula
+        cab_base, val_base = (cab_renov, val_renov) if val_renov else (cab_inicial, val_inicial)
+        fecha_base = _fecha(val_base)
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if not (fecha_base and corte):
+            continue  # sin fecha de corte del registro de cuentas no se puede comparar el plazo
+        if parametro_formacion is None:
+            contexto = " ".join(f"{k} {v}" for k, v in r_for.columnas.items())
+            parametro_formacion = _mejor_parametro(contexto, parametros_tiempo)
+        if parametro_formacion is None:
+            continue
+        dias = (corte - fecha_base).days
+        if dias < 0:
+            continue  # renovación posterior a la fecha de corte: no es este el caso que falla aquí
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro_formacion)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        anclados.add(clave_caducada)
+        out.append(_hallazgo_cruzado(
+            len(out) + 1, r_for, [r], TipoHallazgo.NO_CUMPLE, parametro_formacion.clausula or "IS.I.OR.240",
+            f"{cab_base} el {val_base}, más de {parametro_formacion.valor} {parametro_formacion.unidad} "
+            f"antes de la fecha de corte del registro de cuentas ({doc.fecha}), con la cuenta activa según "
+            f"{r.documento} ({cuenta[0]}: {cuenta[1]}).",
+            f"{cab_base}: {val_base}", "cruce_acc_for",
+        ))
+    return out
+
+
+_CODIGO_COL_PALABRAS = {"codigo"}
+RE_CODIGO_DOC = re.compile(r"^[A-Z]{2,8}(?:-[A-Z0-9]{1,10}){1,4}$")
+RE_VERSION_CITADA = re.compile(r"versi[oó]n\s+(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+
+
+def cruce_version_lista_doc(requisitos: list[Requisito], documentos: list[Documento] | None = None) -> list[Hallazgo]:
+    """Fila con una columna "Código" (p. ej. una tabla de "Documentos de referencia") que cita,
+
+    en cualquier otra columna, "versión X.Y" del documento que nombra — frente a LISTA-DOC, que ya
+    viene resuelta en `Documento.vigente`/`Documento.version` (nunca por nombre de documento: el
+    código citado se busca entre los `documentos` del propio lote). Dos defectos, ambos
+    Trazabilidad incorrecta: se cita una versión que no es la vigente; o el código citado no
+    corresponde a ningún documento del lote (y tiene forma de código interno, no de norma externa
+    como "Reglamento (UE) 2023/203": eso no se puede resolver contra LISTA-DOC y no se adivina).
+    """
+    docs = documentos or []
+    if not docs:
+        return []  # sin el lote de Documento no hay con qué resolver LISTA-DOC: no se adivina
+    vigentes = {d.codigo: d.version for d in docs if d.vigente and d.version}
+    conocidos = {d.codigo for d in docs}
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        codigo_col = _col_por_palabras(r, _CODIGO_COL_PALABRAS)
+        if codigo_col is None:
+            continue
+        codigo = codigo_col[1].strip()
+        if not RE_CODIGO_DOC.match(codigo):
+            continue  # no tiene forma de código de documento interno: no se adivina
+        version_col = next(
+            ((k, m.group(1)) for k, v in r.columnas.items() if v and (m := RE_VERSION_CITADA.search(v))), None,
+        )
+        if version_col is None:
+            continue
+        cab_version, version_citada = version_col
+        if codigo not in conocidos:
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.200"),
+                f"Se referencia el documento {codigo}, que no figura entre los documentos del lote "
+                f"(LISTA-DOC no permite resolver su vigencia).",
+                f"{codigo_col[0]}: {codigo}", "cruce_version_lista_doc",
+            ))
+            continue
+        vigente = vigentes.get(codigo)
+        if vigente is None:
+            continue  # está en el lote pero no se sabe cuál es su versión vigente: no se adivina
+        try:
+            coincide = float(version_citada.replace(",", ".")) == float(vigente.replace(",", "."))
+        except ValueError:
+            coincide = version_citada.strip() == vigente.strip()
+        if coincide:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.TRAZABILIDAD, _punto(r, "IS.I.OR.200"),
+            f"Se referencia la versión {version_citada} de {codigo}, que no es la vigente "
+            f"según LISTA-DOC (la vigente es la {vigente}).",
+            f"{cab_version}: {r.columnas[cab_version]}", "cruce_version_lista_doc",
+        ))
+    return out
+
+
+_FECHA_RECURRENTE_PALABRAS = {"fecha", "generacion", "copia"}
+
+
+def _parametro_evento_recurrente(cab_fecha: str, parametros: list[Parametro]) -> Parametro | None:
+    """El `Parametro` cuyo concepto (palabra de la clave) coincide con la cabecera de la fecha del
+
+    evento ("Fecha de la prueba" → "prueba", "Última copia fuera de línea" → "copia"): no se usa
+    `_mejor_parametro` porque su umbral de palabras compartidas (pensado para plazos inicio/fin con
+    más columnas de contexto) no llega a cumplirse aquí con solo la cabecera de una fecha. Se
+    excluyen los parámetros de corrección de un fallo puntual ("fallida" en la clave, p. ej. "toda
+    prueba o copia fallida tiene..."): comparten la misma palabra de evento pero son un plazo de
+    reacción a un incidente, no la periodicidad del propio evento recurrente.
+    """
+    objetivo = _tokens(cab_fecha)
+    mejor, mejor_puntos = None, 0
+    for p in parametros:
+        if "fallida" in _tokens(p.clave):
+            continue
+        puntos = len(objetivo & _tokens(p.clave))
+        if puntos > mejor_puntos:
+            mejor, mejor_puntos = p, puntos
+    return mejor
+
+
+def plazo_evento_recurrente_por_sistema(
+    requisitos: list[Requisito],
+    parametros: list[Parametro] | None = None,
+    documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Filas de tabla con columnas "Sistema" y una fecha de evento que se repite varias veces por
+
+    sistema a lo largo del tiempo (p. ej. REG-BKP "Fecha de la prueba" de restauración, o una sola
+    vez por sistema como REG-BKP "Última copia fuera de línea"): se agrupan por (documento, tabla,
+    sistema) y se ordenan por fecha, nunca por nombre de documento. Tres casos, todos con el
+    `Parametro` de periodicidad que comparte concepto con la cabecera de la fecha (sin él no se
+    calcula nada):
+    - entre dos eventos consecutivos del mismo sistema transcurre más que el máximo permitido;
+    - desde el último evento del sistema hasta la fecha de corte del documento transcurre más que
+      el máximo permitido (hace falta además `documentos`, para la fecha de corte);
+    - la fecha del evento no es interpretable (p. ej. "—", "No se realiza"): no hay ningún evento
+      registrado para ese sistema.
+    """
+    if not parametros:
+        return []
+    docs = {d.codigo: d for d in (documentos or [])}
+
+    grupos: dict[tuple[str | None, str | None, str], list[tuple[date | None, Requisito, str, str]]] = {}
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        sistema = _col_por_palabras(r, _SISTEMA_PALABRAS)
+        fecha_col = _col_por_palabras(r, _FECHA_RECURRENTE_PALABRAS)
+        if not (sistema and fecha_col and fecha_col[1]):
+            continue
+        grupos.setdefault((r.documento, r.tabla, sistema[1].strip()), []).append(
+            (_fecha(fecha_col[1]), r, fecha_col[0], fecha_col[1]),
+        )
+
+    out: list[Hallazgo] = []
+    parametro_cache: dict[str, Parametro | None] = {}
+
+    def parametro_de(cab: str) -> Parametro | None:
+        if cab not in parametro_cache:
+            parametro_cache[cab] = _parametro_evento_recurrente(cab, parametros)
+        return parametro_cache[cab]
+
+    for (documento, _tabla, sistema_val), filas in grupos.items():
+        filas.sort(key=lambda t: t[0] or date.min)
+
+        for (f1, _r1, _c1, _v1), (f2, r2, c2, v2) in zip(filas, filas[1:]):
+            if f1 is None or f2 is None:
+                continue
+            parametro = parametro_de(c2)
+            if parametro is None:
+                continue
+            dias = (f2 - f1).days
+            try:
+                cumple = comparar_parametro(dias, "dias", parametro)
+            except ValueError:
+                continue
+            if cumple:
+                continue
+            out.append(_hallazgo(
+                len(out) + 1, r2, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r2),
+                f"Transcurrieron {dias} días entre dos valores consecutivos de «{c2}» del sistema "
+                f"{sistema_val}; supera el máximo de {parametro.valor} {parametro.unidad} de {parametro.fuente}.",
+                f"{c2}: {v2}", "plazo_evento_recurrente",
+            ))
+
+        f_ult, r_ult, c_ult, v_ult = filas[-1]
+        doc = docs.get(documento)
+        corte = _fecha(doc.fecha) if doc else None
+        parametro = parametro_de(c_ult)
+        if corte is None or parametro is None:
+            continue
+        ubicacion_sistema = f"{r_ult.tabla}, {sistema_val}" if r_ult.tabla else r_ult.ubicacion
+        r_sintetico = r_ult.model_copy(update={"ubicacion": ubicacion_sistema})
+        if f_ult is None:
+            out.append(_hallazgo(
+                len(out) + 1, r_sintetico, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r_ult),
+                f"El sistema {sistema_val} no tiene ningún valor interpretable de «{c_ult}» ({v_ult}).",
+                f"{c_ult}: {v_ult}", "plazo_evento_recurrente",
+            ))
+            continue
+        dias = (corte - f_ult).days
+        if dias < 0:
+            continue
+        try:
+            cumple = comparar_parametro(dias, "dias", parametro)
+        except ValueError:
+            continue
+        if cumple:
+            continue
+        out.append(_hallazgo(
+            len(out) + 1, r_sintetico, TipoHallazgo.NO_CUMPLE, parametro.clausula or _punto(r_ult),
+            f"Último valor de «{c_ult}» del sistema {sistema_val} el {v_ult}: han transcurrido {dias} días "
+            f"hasta la fecha de corte del registro ({doc.fecha}); supera el máximo de {parametro.valor} "
+            f"{parametro.unidad} de {parametro.fuente}.",
+            f"{c_ult}: {v_ult}", "plazo_evento_recurrente",
+        ))
+    return out
+
+
+_LIMITE_PALABRAS = {"limite"}
+_ESTADO_PALABRAS = {"estado"}
+_ESTADO_ACTIVOS = {"activa", "activo"}
+
+
+def limite_vencido_con_estado_activo(
+    requisitos: list[Requisito], documentos: list[Documento] | None = None,
+) -> list[Hallazgo]:
+    """Fila con una columna "Límite" — un plazo que el propio documento ya calcula, p. ej. REG-KEY
+
+    "Límite de rotación" (generación + periodicidad) — anterior a la fecha de corte, con una
+    columna "Estado" que sigue diciendo "Activa"/"Activo": no hace falta ningún `Parametro` de
+    STD-SEC-001 (el límite ya viene calculado), solo la fecha de corte del propio documento.
+    """
+    docs = {d.codigo: d for d in (documentos or [])}
+    out: list[Hallazgo] = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        limite = _col_por_palabras(r, _LIMITE_PALABRAS)
+        estado = _col_por_palabras(r, _ESTADO_PALABRAS)
+        if not (limite and limite[1] and estado and estado[1]):
+            continue
+        if _sin_acentos(estado[1].strip().lower()) not in _ESTADO_ACTIVOS:
+            continue
+        fecha_limite = _fecha(limite[1])
+        doc = docs.get(r.documento)
+        corte = _fecha(doc.fecha) if doc else None
+        if fecha_limite is None or corte is None or corte <= fecha_limite:
+            continue
+        dias = (corte - fecha_limite).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.NO_CUMPLE, _punto(r),
+            f"{limite[0]}: {limite[1]}, {dias} días antes de la fecha de corte del registro "
+            f"({doc.fecha}), con «{estado[0]}: {estado[1]}».",
+            f"{limite[0]}: {limite[1]}", "limite_vencido_activo",
+        ))
+    return out
+
+
+def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Fila de tabla cuya fecha de cierre es anterior a la de inicio (corrección antes de
+
+    detección, cierre antes de apertura…): un registro incoherente que se detecta sin ningún
+    `Parametro` de STD-SEC-001. Mismas palabras de cabecera que `plazo_registro` (nunca por nombre
+    de documento); si la fila está abierta ('Pendiente', '—'…) no hay dos fechas que comparar y no
+    es esta regla la que debe mirarla.
+    """
+    out = []
+    for r in requisitos:
+        if r.canal != "tabla" or not r.columnas:
+            continue
+        items = list(r.columnas.items())
+        inicio_col = _col_e_indice(items, _INICIO_PALABRAS)
+        if inicio_col is None:
+            continue
+        idx_inicio, cab_inicio, val_inicio = inicio_col
+        fin_col = _col_e_indice(items, _FIN_PALABRAS, desde=idx_inicio + 1)
+        if fin_col is None:
+            continue
+        _, cab_fin, val_fin = fin_col
+        inicio, fin = _fecha(val_inicio), _fecha(val_fin)
+        if inicio is None or fin is None or fin >= inicio:
+            continue
+        dias = (inicio - fin).days
+        out.append(_hallazgo(
+            len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+            f"{cab_fin} ({val_fin}) es anterior a {cab_inicio} ({val_inicio}): {dias} días antes, "
+            "registro incoherente.",
+            _cita_entre(r.texto, cab_inicio, val_inicio, cab_fin, val_fin), "fecha_imposible",
+        ))
+    return out
+
+
+_NUMERO_PALABRAS = {"numero"}
+
+
+def _singular(palabra: str) -> str:
+    """Quita solo la "-s" final (no "-es"): a diferencia de `_raiz` (pensada para plurales en
+
+    "-ión"/"-ón" como "revisiones"), aquí las etiquetas son adjetivos cortos ("conformes",
+    "altos") donde quitar únicamente la "-s" ya da el singular correcto.
+    """
+    p = _sin_acentos(palabra.strip().lower())
+    return p[:-1] if len(p) > 3 and p.endswith("s") else p
+
+
+def _fila_resumen(r: Requisito) -> tuple[str, str, int] | None:
+    """(cabecera de la categoría, etiqueta, conteo) si la fila es de un resumen tipo "categoría +
+
+    número de…": dos columnas, una con la etiqueta (p. ej. "Resultado": "Conforme") y otra que
+    menciona "número" en la cabecera con un entero (p. ej. "Número de requisitos": "95"). Nunca por
+    nombre de documento ni de tabla.
+    """
+    if r.canal != "tabla" or len(r.columnas) < 2:
+        return None
+    col_numero = _col_por_palabras(r, _NUMERO_PALABRAS)
+    if col_numero is None or not col_numero[1].strip().isdigit():
+        return None
+    otras = [(k, v) for k, v in r.columnas.items() if k != col_numero[0]]
+    if len(otras) != 1 or not otras[0][1]:
+        return None  # más de una columna candidata a "etiqueta": no está claro cuál usar, no se adivina
+    cab_cat, etiqueta = otras[0]
+    return cab_cat, etiqueta, int(col_numero[1])
+
+
+def recuento_resumen_vs_detalle(requisitos: list[Requisito]) -> list[Hallazgo]:
+    """Una tabla resumen ("Nivel" / "Número de riesgos": Alto 6, Medio 11, Bajo 17…) frente al
+
+    recuento real de una tabla de detalle del MISMO documento que comparte columna por vocabulario
+    (p. ej. también tiene "Nivel"): si lo que declara el resumen por categoría no coincide con lo
+    que de verdad hay en el detalle, es una Inconsistencia. La fila "Total" del resumen no cuenta
+    como categoría a buscar (es un agregado, no una etiqueta de fila de detalle).
+    """
+    por_doc_tabla: dict[tuple[str | None, str | None], list[tuple[Requisito, str, str, int]]] = {}
+    for r in requisitos:
+        fila = _fila_resumen(r)
+        if fila is None:
+            continue
+        cab_cat, etiqueta, conteo = fila
+        por_doc_tabla.setdefault((r.documento, r.tabla), []).append((r, cab_cat, etiqueta, conteo))
+
+    detalle_por_doc: dict[str | None, list[Requisito]] = {}
+    for r in requisitos:
+        if r.canal == "tabla" and r.columnas:
+            detalle_por_doc.setdefault(r.documento, []).append(r)
+
+    out: list[Hallazgo] = []
+    for (documento, tabla_resumen), filas in por_doc_tabla.items():
+        categorias = [(r, cab_cat, et, n) for r, cab_cat, et, n in filas if _singular(et) != "total"]
+        if len(categorias) < 2:
+            continue  # un resumen de una sola categoría no deja nada que comprobar por diferencia
+        cab_cat = categorias[0][1]
+        candidatas = [d for d in detalle_por_doc.get(documento, []) if d.tabla != tabla_resumen]
+        if not candidatas:
+            continue
+        cabeceras_detalle = {k for d in candidatas for k in d.columnas}
+        cab_detalle = next((c for c in cabeceras_detalle if _tokens(c) & _tokens(cab_cat)), None)
+        if cab_detalle is None:
+            continue  # ninguna columna de las tablas de detalle coincide por vocabulario: no se adivina
+        reales = Counter(_singular(d.columnas[cab_detalle]) for d in candidatas if d.columnas.get(cab_detalle))
+        for r, _, etiqueta, declarado in categorias:
+            real = reales.get(_singular(etiqueta), 0)
+            if real == declarado:
+                continue
+            out.append(_hallazgo(
+                len(out) + 1, r, TipoHallazgo.INCONSISTENCIA, _punto(r),
+                f"El resumen declara {declarado} «{etiqueta}» en «{cab_cat}», pero la columna «{cab_detalle}» "
+                f"de la tabla de detalle contiene {real}.",
+                f"{cab_cat}: {etiqueta}", "recuento",
+            ))
+    return out
+
+
+REGLAS = [
+    recomendacion, referencia_rota, id_duplicado, riesgo_mal_calculado, residual_mayor_que_inherente,
+    fecha_imposible, recuento_resumen_vs_detalle,
+]
 
 
 def aplicar(
@@ -577,6 +1281,11 @@ def aplicar(
 ) -> list[Hallazgo]:
     out = [h for regla in REGLAS for h in regla(requisitos)]
     out += cruce_personal_cuentas(requisitos, parametros)
+    out += cruce_vulnerabilidad_excepcion_cambio(requisitos, documentos)
+    out += cruce_acceso_formacion(requisitos, parametros, documentos)
+    out += cruce_version_lista_doc(requisitos, documentos)
+    out += plazo_evento_recurrente_por_sistema(requisitos, parametros, documentos)
+    out += limite_vencido_con_estado_activo(requisitos, documentos)
     if parametros:
         out += valor_prosa_vs_estandar(requisitos, parametros)
         out += plazo_registro(requisitos, parametros, documentos)
