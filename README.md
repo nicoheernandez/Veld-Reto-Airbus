@@ -75,14 +75,17 @@ python -m src.grafo datos/corpus                 # una carpeta = todos sus PDF
 python -m src.grafo doc1.pdf doc2.pdf --salida salidas/prueba
 python -m src.grafo datos/corpus --revisar       # se para a preguntar por cada hallazgo
 python -m src.grafo datos/corpus --sin-auditor --sin-figuras   # solo reglas; cada opción se salta su etapa, para medir
+python -m src.grafo datos/corpus --tiempo-max 40 # a los 40 min cierra con lo que haya (corpus oculto: 45 min)
 python -m evaluacion.evaluar --sin-nucleo        # P, R, F1 y fallos con el puntuador oficial
 ```
 
 Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El código de salida es 0 solo si la auditoría ha terminado y el CSV es válido. Que falte una etapa (hoy, el auditor) no es un fallo grave: se apunta en `Errores` y el CSV sale con el resto.
 
+**`respuestas.csv` es válido en todo momento.** Se reescribe tras cada etapa, entero (un temporal que sustituye al anterior) y solo si pasa `validar_csv`, con las citas ya comprobadas: si la ejecución muere a mitad, queda el de la última etapa terminada. Con `--tiempo-max MIN`, al llegar a esos minutos (desde que arranca, con la comprobación de Azure) se corta la etapa en curso y lo que falta se hace sin LLM: reglas, trazabilidad, crítico e informe, unos segundos. Si se corta el auditor, sale el CSV de solo reglas (medido: corte al minuto con el auditor en frío, 4 s de cierre, F1 0,557 sin núcleo). Se apunta en `Errores`, y el código es 0 si el CSV es válido. Si el cierre tampoco acaba en 2 min, vale el CSV de la última etapa, y si se corta antes de terminar la extracción no hay nada que auditar: CSV vacío y código 1.
+
 | En `salidas/` | Contenido |
 | --- | --- |
-| `respuestas.csv` | La entrega: `documento, ubicacion, tipo, clausula, justificacion`, y al final `confianza, pagina, evidencia` |
+| `respuestas.csv` | La entrega: `documento, ubicacion, tipo, clausula, justificacion`, y al final `confianza, pagina, evidencia`. Se reescribe válida tras cada etapa |
 | `informe.html` | Informe para leer o imprimir, en un solo archivo y sin conexión |
 | `informe.json`, `documentos_info.json`, `hallazgos.json` | Lo que lee el panel |
 | `revision.json` | Decisiones del revisor. Sobrevive a otra ejecución |
@@ -122,7 +125,7 @@ Solo extractor y reglas, **sin auditor, sin OCR y sin visión**:
 - **13 documentos escaneados sin auditar** (8 proveedores y 5 de auditorías) hasta que se active el OCR. En la clave son 25 de los 171 defectos; el resto de ubicaciones de la clave están todas en la extracción.
 - **Sin auditor no hay cobertura, contradicciones ni requisitos vagos**, y sin visión no hay defectos de figuras.
 - **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Fuera hay picos sospechosos, como 20 filas en `REG-EXC-2026`, y los 9 falsos positivos medidos vienen de la regla de valores en prosa.
-- El corpus se procesa en serie y el CSV no es progresivo: se escribe al final.
+- El corpus se procesa en serie. El CSV es progresivo por etapa, no por documento: si se corta el auditor, se pierde lo que llevaba de esa etapa (su caché en disco sí se conserva para la siguiente ejecución).
 
 ## Cómo trabajamos
 
