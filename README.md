@@ -127,7 +127,7 @@ PYTHONHASHSEED=0 python -m src.grafo <carpeta del corpus> --tiempo-max 38
 # PowerShell: $env:PYTHONHASHSEED = "0"; python -m src.grafo <carpeta del corpus> --tiempo-max 38
 ```
 
-Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 6 min en frío en los 75 PDF (8f50f76; en el peor caso medido del auditor, unos 17 min). `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
+Deja `salidas/respuestas.csv` validado (código de salida 0). Hoy tarda unos 6 min en frío en los 75 PDF (8f50f76). `--tiempo-max 38` es la red de seguridad frente a los 45 min del reto: a los 38 min corta la etapa en curso y cierra sin LLM en unos segundos (como mucho 2 min), así que el CSV está antes de los 40 min. `PYTHONHASHSEED=0` es la misma semilla de las referencias de abajo.
 
 ## Resultados (75 PDF, puntuador oficial)
 
