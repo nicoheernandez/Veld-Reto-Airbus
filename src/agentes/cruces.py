@@ -366,8 +366,12 @@ def _evidencia_y_fecha(requisitos: list[Requisito], ind: _Indice) -> list[Hallaz
 
 
 def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
-            documentos: list[Documento] | None = None) -> list[Hallazgo]:
-    """Hallazgos de los cruces, ordenados por (documento, ubicación) y sin duplicados."""
+            documentos: list[Documento] | None = None, previos: list[Hallazgo] | None = None) -> list[Hallazgo]:
+    """Hallazgos de los cruces, ordenados por (documento, ubicación) y sin duplicados. `previos` (lo que ya han
+    sacado las reglas y otros agentes, en el grafo) lo usa el cruce de plazos de las tablas de actividades
+    (`plazos_tabla`) para no repetir un defecto en el mismo apartado o la misma fila."""
+    from src.agentes import plazos_tabla
+
     ind = _Indice(requisitos)
     por_tabla: dict[tuple[str, str], list[Requisito]] = {}
     for r in requisitos:
@@ -379,6 +383,7 @@ def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
         if any(_columna(f, "metodo") for f in filas) and (destino := ind.verificado(filas)):
             out += _matriz(filas, destino, ind) + _cobertura(filas, destino, ind)
     out += _clasificacion(requisitos, _Exigencias(requisitos, documentos)) + _evidencia_y_fecha(requisitos, ind)
+    out += plazos_tabla.aplicar(requisitos, parametros, documentos, previos)  # tabla de actividades ↔ §n y ↔ STD
     vistos: set[tuple[str | None, str | None]] = set()
     unicos = []
     for h in sorted(out, key=lambda h: (h.documento or "", h.ubicacion or "")):
@@ -393,6 +398,7 @@ def aplicar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
 def nodo(estado: dict) -> dict:
     """Para el grafo (lo engancha el puesto 5): añade los hallazgos que no estén ya por (documento, ubicación)."""
     ya = {(h.documento, h.ubicacion) for h in estado["hallazgos"] if h.veredicto == Veredicto.NO_CUMPLE}
-    nuevos = [h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"))
+    nuevos = [h for h in aplicar(estado["requisitos"], estado.get("parametros"), estado.get("documentos_info"),
+                                 estado["hallazgos"])
               if (h.documento, h.ubicacion) not in ya]
     return {"hallazgos": estado["hallazgos"] + nuevos}
