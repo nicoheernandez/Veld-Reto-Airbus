@@ -245,3 +245,11 @@ Antes del CSV, en este orden: OCR dudoso (`confianza_ocr` < 0,65 → todo el doc
 («regla plazo», «cruces: matriz», «proveedores: formacion»), no del ID. Medido con los degradados del puesto 1 en
 `docs/decisiones.md`. Lo que queda en n3 (61 FP: REG-VUL 27, SUP-SEC-HAL 7, REG-ACC 7, REG-FOR 6…) es de extracción
 y reglas: tablas que pierden su «Tabla N», nombres leídos como filas, fechas con punto.
+
+## Límites conocidos del auditor (puesto 2, 26/11 antes del congelado)
+- Ubicaciones de contradicciones entre apartados a veces con el formato «§5 ↔ Capítulo 7 (§7)» en vez de «§5 ↔ §7.x» (2 filas fuera de la clave); no se toca antes del congelado.
+- Contradicción MDR-018 ↔ MDR-091 no detectada: el LLM lo lee como dos momentos distintos (ni con embeddings).
+- Variación del LLM entre pasadas (gpt-6.1-sol no acepta temperatura 0): cambian unos 5-6 de ~31 hallazgos; el FP de ICD §13 reaparece a veces.
+- Cobertura faltante de C2L y MPS: ubicación correcta, pero la cláusula sale 260 (faltan tratamiento 210 y recuperación 220); haría falta comparar con los SRS hermanos.
+- El auditor solo ve prosa, no tablas (p. ej. ICD Tabla 8).
+- `reevaluar()` (issue 24) aparcado en local: el crítico no marca hallazgos del auditor y los FP vistos salen con confianza 0,95.
