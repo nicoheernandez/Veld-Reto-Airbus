@@ -17,8 +17,10 @@ Cómo funciona `auditar()`:
    en apartados lejanos y no caerían en el mismo lote). Ubicación 'A (§x) ↔ B (§y)', Inconsistencia.
 4. `DefectoLLM` → `Hallazgo` en código: la ubicación se reconstruye con la del requisito (el LLM solo
    elige el ID), la cláusula se valida contra los 13 puntos, dos citas (requisito y norma).
-`MAX_PARALELO` llamadas a la vez, un reintento si falla o no valida (si vuelve a fallar se anota en
-`consumo["errores"]` y se sigue) y caché por hash en `datos/cache/auditor/`.
+`AUDITOR_CONCURRENCIA` llamadas a la vez (por defecto `MAX_PARALELO`), hasta `MAX_REINTENTOS` reintentos ante 429 y
+errores transitorios (Retry-After o espera exponencial; 2 si se agota el tiempo de la llamada), un reintento si la respuesta no valida y caché por hash en
+`datos/cache/auditor/`. Una llamada que falla del todo se anota en `consumo["errores"]` y lo que tenía que revisar
+queda en Requiere revisión: la ejecución sigue. El `usage` de cada llamada va a `datos/costes/auditor.jsonl`.
 
 No es de este agente (`reglas.py`, puesto 3): «se recomienda/debería», referencias rotas, IDs
 duplicados y toda comparación de cifras con el STD (plazos, longitudes, versiones).
@@ -29,10 +31,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import random
 import re
+import threading
 import time
+import uuid
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -50,10 +57,17 @@ UMBRAL_CONFIANZA = 0.6
 UMBRAL_TRAZABILIDAD = 0.8  # corregir la cláusula que declara el propio documento exige más seguridad
 BONO_CITAS = 0.05  # si las dos citas se verifican literalmente en código (las reglas salen con 0,9)
 TAM_LOTE = 10
-MAX_PARALELO = 4
+MAX_PARALELO = 8  # llamadas a la vez por defecto; se cambia con la variable AUDITOR_CONCURRENCIA (ver `concurrencia`)
+MAX_REINTENTOS = 5  # ante 429 y errores transitorios (5xx, 408, 409, conexión)
+MAX_REINTENTOS_TIEMPO = 2  # ante tiempo agotado: cada intento cuesta hasta TIEMPO_MAX_LLAMADA
+ESPERA_BASE = 1.0  # segundos: 1, 2, 4, 8, 16 (con variación aleatoria) si el servicio no manda Retry-After
+ESPERA_MAX = 60.0
+TIEMPO_MAX_LLAMADA = 120.0  # s; sin él el SDK espera hasta 600 s a una llamada colgada (visto el 26/11)
+ESTADOS_TRANSITORIOS = {408, 409, 429, 500, 502, 503, 504}
 ESFUERZO_RAZONAMIENTO = "low"  # se omite si el despliegue no lo acepta
 RUTA_NORMATIVA = DATOS / "normativa.json"
 RUTA_CACHE = DATOS / "cache" / "auditor"
+RUTA_COSTES = DATOS / "costes" / "auditor.jsonl"  # una línea por llamada real con su `usage` (no se sube: datos/)
 RE_PUNTO_ISIOR = re.compile(r"^IS\.I\.OR\.2\d\d$")
 RE_PUNTO = re.compile(r"IS\.I\.OR\.2\d\d")
 
@@ -258,40 +272,130 @@ def normas_isior(ruta: str | Path = RUTA_NORMATIVA) -> list[Clausula]:
 # ---------------------------------------------------------------- Llamada al LLM
 
 _OPCIONES_RECHAZADAS: set[str] = set()  # opciones que el despliegue no acepta (se descubren en la 1.ª llamada)
-consumo: dict = {}  # uso de la última `auditar()`: llamadas, caché, tokens, segundos, errores
+consumo: dict = {}  # uso de la última `auditar()`: llamadas, caché, tokens, segundos, 429, reintentos, errores
+_CANDADO = threading.Lock()  # `consumo` y el registro de costes se tocan desde varios hilos
+_EJECUCION = {"id": ""}  # identifica las líneas de una misma `auditar()` en el registro de costes
 
 
 def _reiniciar_consumo() -> None:
-    consumo.clear()
-    consumo.update(llamadas=0, cache=0, entrada=0, entrada_cacheada=0, salida=0, razonamiento=0, segundos=0.0,
-                   errores=[])
+    with _CANDADO:
+        consumo.clear()
+        consumo.update(llamadas=0, cache=0, entrada=0, entrada_cacheada=0, salida=0, razonamiento=0, segundos=0.0,
+                       n429=0, reintentos=0, errores=[])
+        _EJECUCION["id"] = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
 _reiniciar_consumo()
+
+
+def _sumar(**valores) -> None:
+    with _CANDADO:
+        for k, v in valores.items():
+            consumo[k] = consumo.get(k, 0) + v
+
+
+def concurrencia() -> int:
+    """Llamadas a la vez: variable AUDITOR_CONCURRENCIA (entero ≥ 1); si falta o no vale, `MAX_PARALELO`."""
+    valor = os.getenv("AUDITOR_CONCURRENCIA", "").strip()
+    if not valor:
+        return MAX_PARALELO
+    try:
+        return max(1, int(valor))
+    except ValueError:
+        log.warning("auditor: AUDITOR_CONCURRENCIA=%r no es un entero; se usa %d", valor, MAX_PARALELO)
+        return MAX_PARALELO
+
+
+class FalloTransitorio(RuntimeError):
+    """El servicio sigue con 429 o errores transitorios tras `MAX_REINTENTOS` reintentos."""
+
+
+def _estado_transitorio(e: Exception) -> int | None:
+    """Código HTTP si el error merece reintento (0 si es de red o tiempo agotado, sin código); None si no."""
+    import openai
+
+    if isinstance(e, (openai.APITimeoutError, openai.APIConnectionError)):
+        return 0
+    estado = getattr(e, "status_code", None)
+    return estado if estado in ESTADOS_TRANSITORIOS else None
+
+
+def _espera(e: Exception, reintento: int) -> float:
+    """Segundos antes del reintento n.º `reintento` (0, 1…): el Retry-After del servicio si lo manda; si no, espera
+    exponencial con variación aleatoria (para que los hilos no vuelvan todos a la vez)."""
+    cabeceras = getattr(getattr(e, "response", None), "headers", None) or {}
+    for nombre, escala in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+        try:
+            return min(max(float(cabeceras.get(nombre)) / escala, 0.0), ESPERA_MAX)
+        except (TypeError, ValueError):  # falta o es una fecha HTTP: se prueba la siguiente
+            continue
+    return min(ESPERA_BASE * 2 ** reintento, ESPERA_MAX) * random.uniform(0.5, 1.0)
+
+
+def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict) -> None:
+    """Una línea por llamada real en `RUTA_COSTES`. Si no se puede escribir, se avisa y se sigue."""
+    linea = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"), "ejecucion": _EJECUCION["id"],
+             "modelo": modelo, "esquema": esquema.__name__, "prompt_tokens": uso["entrada"],
+             "cached_tokens": uso["entrada_cacheada"], "completion_tokens": uso["salida"],
+             "reasoning_tokens": uso["razonamiento"], "segundos": uso["segundos"], "reintentos": uso["reintentos"],
+             "n429": uso["n429"]}
+    try:
+        with _CANDADO:
+            RUTA_COSTES.parent.mkdir(parents=True, exist_ok=True)
+            with open(RUTA_COSTES, "a", encoding="utf-8") as f:
+                f.write(json.dumps(linea, ensure_ascii=False) + "\n")
+    except OSError as e:
+        log.warning("auditor: no se puede escribir el registro de costes (%s)", e)
 
 
 def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseModel, dict]:
     """Una llamada con salida estructurada validada por `esquema`. Devuelve (objeto, uso).
 
     Pide temperatura 0 y `ESFUERZO_RAZONAMIENTO`; si el despliegue rechaza alguna, la omite desde entonces
-    (los modelos de razonamiento no aceptan temperature). `uso` = entrada, salida, razonamiento, segundos.
+    (los modelos de razonamiento no aceptan temperature). Ante 429 y errores transitorios reintenta hasta
+    `MAX_REINTENTOS` veces (Retry-After o espera exponencial); los reintentos del SDK se apagan para poder contarlos
+    y una llamada que pasa de `TIEMPO_MAX_LLAMADA` cuenta como transitoria, con `MAX_REINTENTOS_TIEMPO` reintentos.
+    Después, `FalloTransitorio`. `uso` = entrada, entrada_cacheada, salida, razonamiento, segundos, reintentos, n429;
+    se apunta en `RUTA_COSTES`.
     """
+    import openai
+
     from src.config import cliente_llm, despliegue
 
     cliente, modelo = cliente_llm(), despliegue("chat")
+    if hasattr(cliente, "with_options"):
+        cliente = cliente.with_options(max_retries=0, timeout=TIEMPO_MAX_LLAMADA)
     opciones = {"temperature": 0, "reasoning_effort": ESFUERZO_RAZONAMIENTO}
+    reintentos = n429 = agotadas = 0  # agotadas: intentos que pasan de TIEMPO_MAX_LLAMADA
     t0 = time.perf_counter()
     while True:
         extra = {k: v for k, v in opciones.items() if k not in _OPCIONES_RECHAZADAS}
         try:
             resp = cliente.chat.completions.parse(model=modelo, messages=mensajes, response_format=esquema, **extra)
             break
-        except Exception as e:  # noqa: BLE001 - BadRequestError del SDK; solo se trata el de una opción rechazada
-            rechazada = next((k for k in extra if k in str(e)), None)
-            if rechazada is None:
-                raise
-            _OPCIONES_RECHAZADAS.add(rechazada)
-            log.info("auditor: el despliegue %s no acepta %s; se omite", modelo, rechazada)
+        except Exception as e:  # noqa: BLE001 - errores del SDK: transitorio, opción rechazada o definitivo
+            estado = _estado_transitorio(e)
+            if estado is None:
+                rechazada = next((k for k in extra if k in str(e)), None)
+                if rechazada is None:
+                    raise
+                _OPCIONES_RECHAZADAS.add(rechazada)
+                log.info("auditor: el despliegue %s no acepta %s; se omite", modelo, rechazada)
+                continue
+            if estado == 429:
+                n429 += 1
+                _sumar(n429=1)
+            colgada = isinstance(e, openai.APITimeoutError)
+            agotadas = agotadas + 1 if colgada else agotadas
+            if reintentos >= MAX_REINTENTOS or agotadas > MAX_REINTENTOS_TIEMPO:
+                raise FalloTransitorio(f"{type(e).__name__} ({estado or 'red'}) tras {reintentos} reintentos: "
+                                       f"{str(e)[:150]}") from e
+            espera = _espera(e, reintentos)
+            reintentos += 1
+            _sumar(reintentos=1)
+            log.info("auditor: %s (%s), reintento %d/%d en %.1f s", type(e).__name__, estado or "red", reintentos,
+                     MAX_REINTENTOS, espera)
+            time.sleep(espera)
     msg = resp.choices[0].message
     if msg.parsed is None:
         raise ValueError(f"Respuesta sin objeto válido (refusal={msg.refusal!r})")
@@ -302,18 +406,20 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel]) -> tuple[BaseMode
         "entrada": u.prompt_tokens, "salida": u.completion_tokens,
         "razonamiento": getattr(detalle, "reasoning_tokens", 0) or 0,
         "entrada_cacheada": getattr(entrada, "cached_tokens", 0) or 0,
-        "segundos": round(time.perf_counter() - t0, 1),
+        "segundos": round(time.perf_counter() - t0, 1), "reintentos": reintentos, "n429": n429,
     }
+    _registrar_coste(modelo, esquema, uso)
     return msg.parsed, uso
 
 
 def _llamar_con_cache(mensajes: list[dict], esquema: type[BaseModel], cache: Path | None) -> BaseModel | None:
-    """`llamar_llm` con caché por hash y un reintento. None si falla dos veces (queda en `consumo['errores']`)."""
+    """`llamar_llm` con caché por hash y un reintento si la respuesta no vale. None si falla del todo (queda en
+    `consumo['errores']`); tras un `FalloTransitorio` no se insiste: `llamar_llm` ya ha reintentado."""
     clave = hashlib.sha256(json.dumps([esquema.__name__, ESFUERZO_RAZONAMIENTO, mensajes],
                                       ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     ruta = cache / f"{clave}.json" if cache else None
     if ruta and ruta.exists():
-        consumo["cache"] += 1
+        _sumar(cache=1)
         return esquema.model_validate_json(ruta.read_text(encoding="utf-8"))
     for intento in (1, 2):
         try:
@@ -321,13 +427,13 @@ def _llamar_con_cache(mensajes: list[dict], esquema: type[BaseModel], cache: Pat
             obj = esquema.model_validate(obj.model_dump())
         except Exception as e:  # noqa: BLE001 - un lote que falla no para la auditoría
             log.warning("auditor: intento %d fallido: %s", intento, str(e)[:200])
-            if intento == 2:
-                consumo["errores"].append(str(e)[:300])
+            if intento == 2 or isinstance(e, FalloTransitorio):
+                with _CANDADO:
+                    consumo["errores"].append(str(e)[:300])
                 return None
             continue
-        consumo["llamadas"] += 1
-        for k in ("entrada", "entrada_cacheada", "salida", "razonamiento", "segundos"):
-            consumo[k] += uso.get(k, 0)
+        _sumar(llamadas=1, **{k: uso.get(k, 0) for k in ("entrada", "entrada_cacheada", "salida", "razonamiento",
+                                                          "segundos")})
         if ruta:
             ruta.parent.mkdir(parents=True, exist_ok=True)
             ruta.write_text(obj.model_dump_json(), encoding="utf-8")
@@ -598,6 +704,28 @@ def _a_hallazgo_cobertura(f: FaltanteLLM, documento: str, rs: list[Requisito], p
     )
 
 
+_SIN_AUDITAR = {  # clase de llamada → (tipo, qué no se ha podido revisar)
+    "lote": (TipoHallazgo.NO_CUMPLE, "el requisito"),
+    "pares": (TipoHallazgo.INCONSISTENCIA, "las contradicciones entre requisitos del documento"),
+    "cobertura": (TipoHallazgo.COBERTURA, "la cobertura de los puntos que declara el documento"),
+}
+
+
+def _no_auditados(doc: str, candidatos: list[Requisito], clase: str) -> list[Hallazgo]:
+    """Una llamada que ha fallado del todo: lo que tenía que revisar queda en Requiere revisión (nunca sale en el CSV)
+    para que el panel lo enseñe. En un lote, uno por requisito; en pares y cobertura, uno por documento."""
+    tipo, que = _SIN_AUDITAR[clase]
+    justificacion = f"Sin auditar: la llamada al LLM ha fallado tras los reintentos; hay que revisar a mano {que}."
+    traza = [f"auditor: llamada de {clase} fallida → Requiere revisión"]
+    comun = dict(tipo=tipo, veredicto=Veredicto.REVISAR, justificacion=justificacion, confianza=0.0, documento=doc,
+                 clausula="—", canal="prosa", origen="auditor")
+    if clase == "lote":
+        return [Hallazgo(id="A-000", requisito_ids=[r.id], ubicacion=_ubicacion(r), traza=list(traza), **comun)
+                for r in candidatos]
+    return [Hallazgo(id="A-000", requisito_ids=[r.id for r in candidatos] or [doc], ubicacion="documento completo",
+                     traza=traza, **comun)]
+
+
 def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = None,
             documentos: list[Documento] | None = None, demo: bool = False, *, estandar: list[Clausula] | None = None,
             normas: list[Clausula] | None = None, cache: Path | None = RUTA_CACHE) -> list[Hallazgo]:
@@ -640,12 +768,14 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
         if usuario_cob := mensaje_cobertura(doc, tipo, prosa[doc]):
             tareas.append((doc, prosa[doc], mensajes(sistema_cobertura, usuario_cob), "cobertura"))
 
-    with ThreadPoolExecutor(max_workers=MAX_PARALELO) as pool:
+    with ThreadPoolExecutor(max_workers=concurrencia()) as pool:
         respuestas = list(pool.map(lambda t: _llamar_con_cache(t[2], esquemas[t[3]], cache), tareas))
 
     mejores: dict[tuple[str, str], Hallazgo] = {}
+    sin_auditar: list[Hallazgo] = []
     for (doc, candidatos, _, clase), resp in zip(tareas, respuestas):
         if resp is None:
+            sin_auditar += _no_auditados(doc, candidatos, clase)
             continue
         if clase == "cobertura":
             nuevos = [_a_hallazgo_cobertura(f, doc, candidatos, puntos) for f in resp.faltantes]
@@ -658,7 +788,8 @@ def auditar(requisitos: list[Requisito], parametros: list[Parametro] | None = No
             clave = (doc, h.ubicacion)
             if clave not in mejores or h.confianza > mejores[clave].confianza:
                 mejores[clave] = h
-    hallazgos = un_defecto_por_requisito(list(mejores.values()))
+    # Lo no auditado va después de deduplicar: no puede quitarle el sitio a un defecto real del mismo requisito
+    hallazgos = un_defecto_por_requisito(list(mejores.values())) + sin_auditar
     for n, h in enumerate(hallazgos, 1):
         h.id = f"A-{n:03d}"
     log.info("auditor: %d hallazgos · %s", len(hallazgos), {k: v for k, v in consumo.items() if k != "errores"})
