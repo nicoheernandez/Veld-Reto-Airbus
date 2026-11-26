@@ -9,6 +9,9 @@ Tres tareas:
 3. Filtro de precisión: "señalar de más penaliza" y "no todo lo que parece un defecto lo
    es" (un documento más exigente que el estándar no incumple). Antes del CSV, descarta o
    manda a Requiere revisión lo que no tenga evidencia verificada o confianza suficiente.
+   Salvaguarda de OCR dudoso: si la salud de un documento da una confianza media del OCR por
+   debajo de UMBRAL_OCR_DUDOSO, todos sus hallazgos pasan a Requiere revisión con el motivo
+   (fechas y nombres mal leídos dan filas falsas) y no van al CSV; el revisor puede recuperarlos.
 
 Plan de la versión real: agrupar requisitos por tema y por cláusula (embeddings o
 `clausula_declarada`) y comparar solo pares del mismo tema con el LLM; comprobar siempre
@@ -17,10 +20,43 @@ contra STD-SEC-001 y Part-IS, no solo entre documentos parecidos (lo dice el enu
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from src.esquemas import Cita, Hallazgo, TipoClausula, TipoHallazgo, Veredicto
 
 UMBRAL_CONFIANZA = 0.6
 MAX_RONDAS = 2
+# Confianza media del OCR (SaludDocumento.confianza_ocr) por debajo de la cual los hallazgos de ese documento no se dan
+# por buenos. Un escaneado normal del corpus queda por encima de 0,80 (verde); un sintético muy degradado (100 ppp,
+# giro, ruido y sello) da 0,56 y 37 filas falsas. Ver docs/decisiones.md.
+UMBRAL_OCR_DUDOSO = 0.65
+
+
+def ocr_dudoso(salud, documentos=()) -> dict[str, str]:
+    """{código de documento: motivo} de los documentos cuya confianza media del OCR no llega a UMBRAL_OCR_DUDOSO.
+
+    Si el semáforo no trae el código, se busca por el nombre del PDF en las fichas del extractor."""
+    por_archivo = {Path(d.ruta).name.lower(): d.codigo for d in documentos or () if getattr(d, "ruta", None)}
+    dudosos = {}
+    for s in salud or ():
+        if s.confianza_ocr is None or s.confianza_ocr >= UMBRAL_OCR_DUDOSO:
+            continue
+        codigo = s.codigo or por_archivo.get(Path(s.archivo).name.lower(), "")
+        if codigo:
+            dudosos[codigo] = (f"OCR dudoso: confianza media {round(s.confianza_ocr * 100)} % "
+                               f"(< {round(UMBRAL_OCR_DUDOSO * 100)} %); el texto leído puede estar mal")
+    return dudosos
+
+
+def a_revision_por_ocr(hallazgos: list[Hallazgo], dudosos: dict[str, str]) -> list[Hallazgo]:
+    """Los hallazgos de documentos con OCR dudoso pasan a Requiere revisión con el motivo en la traza (no van al CSV)."""
+    out = []
+    for h in hallazgos:
+        motivo = dudosos.get(h.documento)
+        if motivo and h.veredicto != Veredicto.REVISAR:
+            h = h.model_copy(update={"veredicto": Veredicto.REVISAR, "traza": [*h.traza, f"crítico: {motivo} → Requiere revisión"]})
+        out.append(h)
+    return out
 
 
 def consistencia(requisitos, demo: bool = False) -> list[Hallazgo]:
@@ -50,8 +86,9 @@ def consistencia(requisitos, demo: bool = False) -> list[Hallazgo]:
 
 def nodo(estado: dict) -> dict:
     demo = estado.get("demo", False)
-    hallazgos = list(estado["hallazgos"])
-    dudosos = [
+    ocr = ocr_dudoso(estado.get("salud"), estado.get("documentos_info"))
+    hallazgos = a_revision_por_ocr(list(estado["hallazgos"]), ocr)
+    dudosos = [  # lo de un OCR dudoso ya va a Requiere revisión: no se reevalúa
         h for h in hallazgos
         if h.origen == "auditor" and h.confianza < UMBRAL_CONFIANZA and h.rondas_reflexion < MAX_RONDAS
         and h.veredicto != Veredicto.REVISAR
@@ -60,6 +97,6 @@ def nodo(estado: dict) -> dict:
         argumentos = {h.id: "confianza baja: justifica con la cláusula exacta o pasa a Requiere revisión" for h in dudosos}
         return {"reevaluar": [h.id for h in dudosos], "argumentos_critico": argumentos, "critica_hecha": True}
     ya = {h.id for h in hallazgos if h.origen == "critico"}  # si choca con el ID de otra etapa, el grafo lo renombra
-    nuevos = [h for h in consistencia(estado["requisitos"], demo) if h.id not in ya]
+    nuevos = a_revision_por_ocr([h for h in consistencia(estado["requisitos"], demo) if h.id not in ya], ocr)
     # Lo nuevo también pasa por trazabilidad (sus citas se verifican en código)
     return {"hallazgos": hallazgos + nuevos, "critica_hecha": True, "trazabilidad_hecha": not nuevos}

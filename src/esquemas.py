@@ -96,6 +96,9 @@ class SaludDocumento(BaseModel):
     codigo: str = Field(default="", description="Código del documento si se ha leído; vacío si no")
     estado: EstadoSalud
     motivos: list[str] = Field(default_factory=list, description="Por qué no está en verde, una frase por motivo")
+    confianza_ocr: float | None = Field(default=None, ge=0, le=1,
+                                        description="Confianza media de las palabras del OCR (0–1); None si no es "
+                                                    "escaneado o no se ha medido. La usa el crítico (OCR dudoso)")
 
     @field_validator("estado", mode="before")
     @classmethod
