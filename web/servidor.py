@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,8 +76,8 @@ def quitar(carpeta: Path, k: str) -> None:
         from src.seguridad.registro import anotar
 
         anotar(carpeta, "deshacer", k)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001 — la misma línea que revision.guardar: solo el tipo de error
+        logging.getLogger("auditoria").error("revision_registro: %s", type(e).__name__)
 
 
 def asistente_configurado() -> bool:
