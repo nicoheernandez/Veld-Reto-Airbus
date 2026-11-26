@@ -555,6 +555,25 @@ def _col_e_indice(items: list[tuple[str, str]], palabras: set[str], desde: int =
     return None
 
 
+def _col_e_indice_fecha(items: list[tuple[str, str]], palabras: set[str], desde: int = 0) -> tuple[int, str, str] | None:
+    """Como `_col_e_indice`, pero sigue buscando hasta encontrar una columna cuyo valor sea de
+
+    verdad una fecha interpretable: una columna puede compartir vocabulario (p. ej. "Notificación
+    externa" con "notificacion" de `_FIN_PALABRAS`) sin ser la fecha correcta de la fila (su valor
+    es "No"/"No aplica" en vez de fecha, con la fecha real en OTRA columna más allá) — quedarse con
+    la primera que solo comparte vocabulario hace que `fecha_imposible` descarte la fila entera en
+    vez de mirar la columna siguiente (bug real: LOG-INC-2026, "Fecha detección" / "Fecha cierre"
+    con "Notificación externa" por en medio).
+    """
+    idx = desde
+    while (encontrado := _col_e_indice(items, palabras, desde=idx)) is not None:
+        i, cab, val = encontrado
+        if _fecha(val) is not None:
+            return encontrado
+        idx = i + 1
+    return None
+
+
 def _valor_fecha_o_abierta(valor: str | None) -> tuple[date | None, bool]:
     """(fecha, abierta). Si la celda es '-', '—', vacía, o contiene 'abierto/a(s)', 'pendiente'
 
@@ -2314,18 +2333,21 @@ def fecha_imposible(requisitos: list[Requisito]) -> list[Hallazgo]:
     detección, cierre antes de apertura…): un registro incoherente que se detecta sin ningún
     `Parametro` de STD-SEC-001. Mismas palabras de cabecera que `plazo_registro` (nunca por nombre
     de documento); si la fila está abierta ('Pendiente', '—'…) no hay dos fechas que comparar y no
-    es esta regla la que debe mirarla.
+    es esta regla la que debe mirarla. Busca columnas que de verdad sean fecha (`_col_e_indice_
+    fecha`), no solo que compartan vocabulario: una columna categórica de por medio ("Notificación
+    externa": "No"/"No aplica") no debe hacer que se descarte la fila entera si la fecha real está
+    en la columna siguiente.
     """
     out = []
     for r in requisitos:
         if r.canal != "tabla" or not r.columnas:
             continue
         items = list(r.columnas.items())
-        inicio_col = _col_e_indice(items, _INICIO_PALABRAS)
+        inicio_col = _col_e_indice_fecha(items, _INICIO_PALABRAS)
         if inicio_col is None:
             continue
         idx_inicio, cab_inicio, val_inicio = inicio_col
-        fin_col = _col_e_indice(items, _FIN_PALABRAS, desde=idx_inicio + 1)
+        fin_col = _col_e_indice_fecha(items, _FIN_PALABRAS, desde=idx_inicio + 1)
         if fin_col is None:
             continue
         _, cab_fin, val_fin = fin_col

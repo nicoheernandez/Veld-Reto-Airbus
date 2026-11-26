@@ -943,6 +943,36 @@ def test_fecha_imposible_no_marca_filas_con_fechas_coherentes():
     assert "Tabla 1, VUL-2026-067" not in ubs
 
 
+# LOG-INC-2026 (issue-36, caso real): "Notificación externa" comparte vocabulario con _FIN_PALABRAS
+# ("notificacion") pero su valor es categórico ("No"/"No aplica") en vez de fecha, con la fecha de
+# cierre real una columna más allá — sin `_col_e_indice_fecha`, la fila se descartaba entera.
+FILA_LOG_INC_NOTIFICACION_NO_FECHA = Requisito(
+    id="INC-2026-999", texto="ID: INC-2026-999 · Fecha detección: 2026-05-10 · Notificación "
+                             "externa: No aplica · Fecha cierre: 2026-01-02",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-2026-999", tabla="Tabla 1",
+    columnas={"ID": "INC-2026-999", "Fecha detección": "2026-05-10", "Notificación externa": "No aplica",
+              "Fecha cierre": "2026-01-02"},
+)
+FILA_LOG_INC_NOTIFICACION_COHERENTE = Requisito(
+    id="INC-2026-998", texto="ID: INC-2026-998 · Fecha detección: 2026-01-12 · Notificación "
+                             "externa: No · Fecha cierre: 2026-01-13",
+    canal="tabla", documento="LOG-INC-DEMO", ubicacion="Tabla 1, INC-2026-998", tabla="Tabla 1",
+    columnas={"ID": "INC-2026-998", "Fecha detección": "2026-01-12", "Notificación externa": "No",
+              "Fecha cierre": "2026-01-13"},
+)
+
+
+def test_fecha_imposible_no_se_pierde_tras_una_columna_categorica_de_por_medio():
+    hs = reglas.fecha_imposible([FILA_LOG_INC_NOTIFICACION_NO_FECHA])
+    assert len(hs) == 1
+    assert hs[0].ubicacion == "Tabla 1, INC-2026-999"
+    assert "Fecha cierre" in hs[0].citas[0].texto_literal or "2026-01-02" in hs[0].justificacion
+
+
+def test_fecha_imposible_columna_categorica_de_por_medio_con_fechas_coherentes_no_es_defecto():
+    assert reglas.fecha_imposible([FILA_LOG_INC_NOTIFICACION_COHERENTE]) == []
+
+
 def test_recuento_resumen_vs_detalle_no_cuadra():
     """Un solo Hallazgo por tabla resumen, no uno por categoría: la clave de desarrollo trata todo
 
