@@ -18,6 +18,7 @@ import json
 import logging
 import re
 from collections import OrderedDict
+from contextvars import ContextVar
 from threading import Lock
 from typing import Literal
 
@@ -35,13 +36,14 @@ Modo = Literal["explicar", "corregir"]
 # valores de página web: alguien espera delante, así que menos tiempo y un solo reintento.
 ESPERA = 60  # segundos como mucho por intento
 REINTENTOS = 1  # ante 429, 5xx o red; con tiempo agotado, también 1
-RUTA_COSTES = DATOS / "costes" / "ayuda.jsonl"  # una línea por llamada real (no se sube: datos/)
+RUTA_COSTES = DATOS / "costes" / "ayuda.jsonl"  # una línea por llamada real: solo números e identificadores
 MAX_TEXTO = 2500  # caracteres del requisito que se pasan como mucho
 MAX_CITAS = 6  # citas del modelo que se comprueban como mucho
 MAX_MEMORIA = 500  # respuestas que se recuerdan como mucho (se olvida la más antigua)
 MAX_CLAUSULA = 4000  # caracteres de cada punto de la Part-IS que se pasan como mucho
 RUTA_NORMATIVA = auditor.RUTA_NORMATIVA  # Part-IS (la genera src.normativa.cargar, puesto 1)
 log = logging.getLogger("ayuda")
+_AVISO: ContextVar[str] = ContextVar("aviso", default="")  # id del aviso en curso, solo para la línea de coste
 
 POR_QUE = {
     "No cumple": "contradice la norma o el estándar interno",
@@ -167,7 +169,8 @@ def llamar_llm(modo: Modo, p: dict) -> BaseModel:
                 {"role": "user", "content": PIDE[modo] + "\n\nPrueba del aviso (JSON):\n" + json.dumps(p, ensure_ascii=False)}]
     try:
         respuesta, _ = auditor.llamar_llm(mensajes, ESQUEMA[modo], ruta_costes=RUTA_COSTES, max_reintentos=REINTENTOS,
-                                          max_reintentos_tiempo=REINTENTOS, tiempo_max=ESPERA, opciones={})
+                                          max_reintentos_tiempo=REINTENTOS, tiempo_max=ESPERA, opciones={},
+                                          etiquetas={"modo": modo, "id": _AVISO.get()})
         return ESQUEMA[modo].model_validate(respuesta.model_dump())
     except ValidationError as e:
         raise AyudaNoDisponible("El asistente ha devuelto una respuesta que no cumple el formato. Prueba otra vez.") from e
@@ -228,6 +231,7 @@ class Asistente:
                 if (r := self._recordada(k)) is not None:
                     return r
                 try:
+                    _AVISO.set(h.id)  # cada petición va en su hilo: no se mezcla con otras
                     respuesta = componer(modo, self.llamar(modo, p), p, self.indice)
                 except AyudaNoDisponible:
                     raise

@@ -334,6 +334,29 @@ def test_un_reintento_si_azure_se_cuelga_y_despues_503(azure):
         ayuda.llamar_llm("explicar", prueba(H1, INFORME))
     assert falso.llamadas == 1 + ayuda.REINTENTOS
     assert "APITimeoutError" in str(e.value) and "recurso-secreto" not in str(e.value)
+    # con 429 también: 1 reintento como mucho (el auditor haría 5)
+    limitado = [openai.RateLimitError("429", response=httpx.Response(429, request=httpx.Request("POST", "https://x.invalid")),
+                                      body=None) for _ in range(5)]
+    falso = azure(RespuestaExplicar(texto="ok"), limitado)
+    with pytest.raises(AyudaNoDisponible, match="RateLimitError"):
+        ayuda.llamar_llm("explicar", prueba(H1, INFORME))
+    assert falso.llamadas == 2 and ayuda.ESPERA <= 60 and ayuda.REINTENTOS <= 1
+
+
+def test_la_linea_de_coste_solo_lleva_numeros_e_identificadores(azure, monkeypatch):
+    from web import ayuda
+
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "sk-CLAVE-QUE-NO-SALE")
+    azure(RespuestaCorregir(sustituye="2 años", por="5 años y RESPUESTA-DEL-MODELO"))
+    Asistente().responder(INFORME, {"id": "H-001", "modo": "corregir"})
+    crudo = ayuda.RUTA_COSTES.read_text(encoding="utf-8")
+    [linea] = [json.loads(x) for x in crudo.splitlines()]
+    assert set(linea) == {"fecha", "ejecucion", "modelo", "esquema", "prompt_tokens", "cached_tokens", "completion_tokens",
+                          "reasoning_tokens", "segundos", "reintentos", "n429", "modo", "id"}
+    assert (linea["modo"], linea["id"], linea["esquema"]) == ("corregir", "H-001", "RespuestaCorregir")
+    assert all(isinstance(v, (int, float)) or (isinstance(v, str) and len(v) <= 40 and " " not in v) for v in linea.values())
+    for prohibido in ("RESPUESTA-DEL-MODELO", TEXTO, H1.justificacion, "Veld", "CLAVE-QUE-NO-SALE", "un periodo mínimo"):
+        assert prohibido not in crudo
 
 
 # ---------------------------------------------------------------- Contrato: ejemplos y claves

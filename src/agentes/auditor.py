@@ -364,14 +364,16 @@ def _espera(e: Exception, reintento: int) -> float:
     return min(ESPERA_BASE * 2 ** reintento, ESPERA_MAX) * random.uniform(0.5, 1.0)
 
 
-def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict, ruta: Path | None = None) -> None:
-    """Una línea por llamada real en `ruta` (por defecto `RUTA_COSTES`). Si no se puede escribir, se avisa y se sigue."""
+def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict, ruta: Path | None = None,
+                     etiquetas: dict[str, str | int | float] | None = None) -> None:
+    """Una línea por llamada real en `ruta` (por defecto `RUTA_COSTES`). Si no se puede escribir, se avisa y se sigue.
+    `etiquetas`: identificadores que añade quien llama (p. ej. modo e id del aviso); nunca textos del prompt."""
     ruta = ruta or RUTA_COSTES
     linea = {"fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"), "ejecucion": _EJECUCION["id"],
              "modelo": modelo, "esquema": esquema.__name__, "prompt_tokens": uso["entrada"],
              "cached_tokens": uso["entrada_cacheada"], "completion_tokens": uso["salida"],
              "reasoning_tokens": uso["razonamiento"], "segundos": uso["segundos"], "reintentos": uso["reintentos"],
-             "n429": uso["n429"]}
+             "n429": uso["n429"], **(etiquetas or {})}
     try:
         with _CANDADO:
             ruta.parent.mkdir(parents=True, exist_ok=True)
@@ -383,7 +385,8 @@ def _registrar_coste(modelo: str, esquema: type[BaseModel], uso: dict, ruta: Pat
 
 def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: Path | None = None,
                max_reintentos: int | None = None, max_reintentos_tiempo: int | None = None,
-               tiempo_max: float | None = None, opciones: dict | None = None) -> tuple[BaseModel, dict]:
+               tiempo_max: float | None = None, opciones: dict | None = None,
+               etiquetas: dict[str, str | int | float] | None = None) -> tuple[BaseModel, dict]:
     """Una llamada con salida estructurada validada por `esquema`. Devuelve (objeto, uso).
 
     Pide temperatura 0 y `ESFUERZO_RAZONAMIENTO`; si el despliegue rechaza alguna, la omite desde entonces
@@ -394,7 +397,7 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: P
     se apunta en `RUTA_COSTES`.
 
     Los argumentos con nombre son para otros usos del mismo mecanismo (la ayuda de la web): sin ellos, todo es como
-    arriba. `opciones` sustituye a {temperature, reasoning_effort} ({} = ninguna).
+    arriba. `opciones` sustituye a {temperature, reasoning_effort} ({} = ninguna); `etiquetas` se añaden a la línea de coste.
     """
     import openai
 
@@ -449,7 +452,7 @@ def llamar_llm(mensajes: list[dict], esquema: type[BaseModel], *, ruta_costes: P
         "entrada_cacheada": getattr(entrada, "cached_tokens", 0) or 0,
         "segundos": round(time.perf_counter() - t0, 1), "reintentos": reintentos, "n429": n429,
     }
-    _registrar_coste(modelo, esquema, uso, ruta_costes)
+    _registrar_coste(modelo, esquema, uso, ruta_costes, etiquetas)
     return msg.parsed, uso
 
 
