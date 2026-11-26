@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import logging
 import re
 import sys
 from pathlib import Path
@@ -34,11 +35,19 @@ RE_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # controles C0 y DE
 MAX_CELDA = 4000  # caracteres; en el corpus de desarrollo la celda más larga es una justificación de 440
 
 
-def sanear_celda(valor, max_largo: int = MAX_CELDA) -> str:
-    """Una celda segura para abrir en una hoja de cálculo. None → «»; números y demás → texto."""
+_log = logging.getLogger("auditoria")  # el mismo que src/informe: va a ejecucion.log
+
+
+def sanear_celda(valor, max_largo: int = MAX_CELDA, donde: str | None = None) -> str:
+    """Una celda segura para abrir en una hoja de cálculo. None → «»; números y demás → texto.
+
+    Si recorta y se da `donde` (documento, ubicación y columna), deja UNA línea en el log con eso y la longitud,
+    nunca con el texto: lo pudo escribir el autor del PDF. `sanear_fila` siempre lo da."""
     texto = "" if valor is None else str(valor)
     texto = RE_CONTROL.sub("", texto)
     if len(texto) > max_largo:
+        if donde:
+            _log.warning("CSV: celda recortada a %d caracteres (tenía %d): %s", max_largo, len(texto), donde)
         texto = texto[: max_largo - 1] + "…"
     if texto.startswith(INICIO_PELIGROSO):
         texto = "'" + texto
@@ -50,8 +59,13 @@ COLUMNAS_TEXTO = ("justificacion", "evidencia")  # texto libre: lo único que se
 
 def sanear_fila(fila: dict, columnas=COLUMNAS_TEXTO, max_largo: int = MAX_CELDA) -> dict:
     """La misma fila con las columnas de texto libre pasadas por `sanear_celda`. El resto (documento, ubicacion, tipo,
-    clausula, confianza, pagina) sale TAL CUAL, con su tipo: es la clave del puntuador y no se toca nunca."""
-    return {c: sanear_celda(v, max_largo) if c in columnas and v is not None else v for c, v in fila.items()}
+    clausula, confianza, pagina) sale TAL CUAL, con su tipo: es la clave del puntuador y no se toca nunca.
+
+    Una celda recortada deja una línea en el log con documento, ubicación y columna (ver `sanear_celda`).
+    `escribir_entrega` sanea celda a celda sin ese dato, pero siempre va detrás de `escribir_csv`, que ya avisa."""
+    donde = f"{fila.get('documento', '')} · {fila.get('ubicacion', '')}"
+    return {c: sanear_celda(v, max_largo, f"{donde} · {c}") if c in columnas and v is not None else v
+            for c, v in fila.items()}
 
 
 def cambios_al_sanear(ruta, columnas=COLUMNAS_TEXTO) -> tuple[int, list[Riesgo]]:
