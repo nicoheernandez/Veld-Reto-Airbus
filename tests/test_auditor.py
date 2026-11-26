@@ -146,7 +146,9 @@ def test_un_reintento_y_si_vuelve_a_fallar_se_sigue(llm):
     falso = llm(lote={"DEM-SEC-001 (§6.1)": _defecto("DEM-SEC-001")}, fallos=1)
     assert len(_auditar([_req(1)])) == 1 and len(falso.llamadas) == 2
     falso = llm(fallos=99)
-    assert _auditar([_req(1)]) == [] and len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+    [h] = _auditar([_req(1)])  # el lote falla del todo: su requisito queda en Requiere revisión, no se pierde
+    assert len(auditor.consumo["errores"]) == 1 and len(falso.llamadas) == 2
+    assert h.veredicto == Veredicto.REVISAR and h.ubicacion == "DEM-SEC-001 (§6.1)" and h.confianza == 0
 
 
 def test_cache_evita_repetir_la_llamada(llm, tmp_path):
@@ -408,3 +410,141 @@ def test_trazabilidad_por_debajo_de_su_umbral_queda_en_revisar(llm):
     assert hs["DEM-SEC-001"].veredicto == Veredicto.REVISAR and hs["DEM-SEC-001"].clausula == "IS.I.OR.205"
     assert any("< 0.8" in t for t in hs["DEM-SEC-001"].traza)
     assert hs["DEM-SEC-002"].veredicto == Veredicto.NO_CUMPLE
+
+
+# ---------------------------------------------------------------- Concurrencia, reintentos y costes (sin red)
+
+import httpx
+import openai
+
+
+def test_concurrencia_por_variable_de_entorno(monkeypatch):
+    monkeypatch.delenv("AUDITOR_CONCURRENCIA", raising=False)
+    assert auditor.concurrencia() == auditor.MAX_PARALELO == 8
+    for valor, esperado in (("4", 4), (" 12 ", 12), ("0", 1), ("ocho", 8)):
+        monkeypatch.setenv("AUDITOR_CONCURRENCIA", valor)
+        assert auditor.concurrencia() == esperado
+
+
+def _error(estado: int, cabeceras: dict | None = None):
+    respuesta = httpx.Response(estado, headers=cabeceras or {}, request=httpx.Request("POST", "https://llm.invalid"))
+    clase = {429: openai.RateLimitError, 400: openai.BadRequestError}.get(estado, openai.InternalServerError)
+    return clase(f"error {estado}", response=respuesta, body=None)
+
+
+class ClienteFalso:
+    """Imita `AzureOpenAI`: lanza los errores de `errores` en orden y después responde con `usage`."""
+
+    def __init__(self, errores=()):
+        self.errores, self.llamadas, self.opciones = list(errores), 0, None
+        self.chat = type("Chat", (), {"completions": self})()
+
+    def with_options(self, **kw):
+        self.opciones = kw
+        return self
+
+    def parse(self, **kw):
+        self.llamadas += 1
+        if self.errores:
+            raise self.errores.pop(0)
+        uso = type("U", (), {"prompt_tokens": 1000, "completion_tokens": 50,
+                             "prompt_tokens_details": type("P", (), {"cached_tokens": 800})(),
+                             "completion_tokens_details": type("C", (), {"reasoning_tokens": 20})()})()
+        msg = type("M", (), {"parsed": auditor.RespuestaLote(defectos=[]), "refusal": None})()
+        return type("R", (), {"choices": [type("Ch", (), {"message": msg})()], "usage": uso})()
+
+
+@pytest.fixture
+def cliente(monkeypatch, tmp_path):
+    import src.config as config
+
+    esperas = []
+    monkeypatch.setattr(auditor.time, "sleep", esperas.append)
+    monkeypatch.setattr(auditor, "RUTA_COSTES", tmp_path / "costes" / "auditor.jsonl")
+    monkeypatch.setattr(config, "despliegue", lambda tipo: "modelo-falso")
+
+    def instalar(errores=()):
+        falso = ClienteFalso(errores)
+        monkeypatch.setattr(config, "cliente_llm", lambda: falso)
+        auditor._reiniciar_consumo()
+        return falso, esperas
+
+    return instalar
+
+
+MENSAJES = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+
+
+def test_429_reintenta_respetando_retry_after_y_cuenta(cliente):
+    falso, esperas = cliente([_error(429, {"retry-after": "3"}), _error(429, {"retry-after-ms": "1500"}), _error(503)])
+    _, uso = auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 4 and falso.opciones == {"max_retries": 0, "timeout": auditor.TIEMPO_MAX_LLAMADA}  # sin los del SDK
+    assert esperas[:2] == [3.0, 1.5] and 2 <= esperas[2] <= 4  # 3.º sin Retry-After: exponencial (4 s × 0,5–1)
+    assert uso["n429"] == 2 and uso["reintentos"] == 3
+    assert auditor.consumo["n429"] == 2 and auditor.consumo["reintentos"] == 3
+
+
+def test_espera_exponencial_sin_retry_after_con_tope():
+    esperas = [auditor._espera(_error(500), n) for n in range(8)]
+    assert all(auditor.ESPERA_BASE * 2 ** n * 0.5 <= e <= auditor.ESPERA_BASE * 2 ** n for n, e in enumerate(esperas[:5]))
+    assert max(esperas) <= auditor.ESPERA_MAX
+
+
+def test_tras_5_reintentos_falla_sin_insistir_y_el_lote_queda_en_revisar(cliente):
+    falso, esperas = cliente([_error(429)] * 20)
+    assert auditor._llamar_con_cache(MENSAJES, auditor.RespuestaLote, None) is None
+    assert falso.llamadas == 1 + auditor.MAX_REINTENTOS  # sin la segunda vuelta de `_llamar_con_cache`
+    assert auditor.consumo["reintentos"] == 5 and auditor.consumo["n429"] == 6 and len(auditor.consumo["errores"]) == 1
+    assert "FalloTransitorio" not in auditor.consumo["errores"][0] and "tras 5 reintentos" in auditor.consumo["errores"][0]
+
+
+def test_error_no_transitorio_no_se_reintenta(cliente):
+    falso, esperas = cliente([_error(400)])
+    with pytest.raises(openai.BadRequestError):
+        auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 1 and esperas == []
+
+
+def test_cada_llamada_real_apunta_su_usage(cliente):
+    cliente([_error(429, {"retry-after": "0"})])
+    auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    [linea] = [json.loads(x) for x in auditor.RUTA_COSTES.read_text(encoding="utf-8").splitlines()]
+    assert {k: linea[k] for k in ("modelo", "esquema", "prompt_tokens", "cached_tokens", "completion_tokens",
+                                   "reasoning_tokens", "reintentos", "n429")} == {
+        "modelo": "modelo-falso", "esquema": "RespuestaLote", "prompt_tokens": 1000, "cached_tokens": 800,
+        "completion_tokens": 50, "reasoning_tokens": 20, "reintentos": 1, "n429": 1}
+    assert linea["ejecucion"] and linea["fecha"]
+
+
+def test_un_fallo_definitivo_no_tumba_la_auditoria_y_no_quita_defectos(llm, monkeypatch):
+    # el lote de DEM-SEC-001..010 responde; el de pares falla siempre: un hallazgo en revisión por documento
+    falso = llm(lote={"DEM-SEC-002 (§6.2)": _defecto("DEM-SEC-002")})
+    original = falso.__call__
+
+    def con_pares_rotos(mensajes, esquema):
+        if mensajes[0]["content"].startswith(auditor.PROMPT_CONTRADICCIONES[:40]):
+            raise auditor.FalloTransitorio("429 tras 5 reintentos")
+        return original(mensajes, esquema)
+
+    monkeypatch.setattr(auditor, "llamar_llm", con_pares_rotos)
+    hs = _auditar([_req(i) for i in range(1, 4)])
+    defecto = [h for h in hs if h.veredicto == Veredicto.NO_CUMPLE]
+    revisar = [h for h in hs if h.veredicto == Veredicto.REVISAR]
+    assert [h.ubicacion for h in defecto] == ["DEM-SEC-002 (§6.2)"]
+    assert len(revisar) == 1 and revisar[0].tipo.value == "Inconsistencia" and revisar[0].confianza == 0
+    assert revisar[0].requisito_ids == ["DEM-SEC-001", "DEM-SEC-002", "DEM-SEC-003"]
+    assert len({h.id for h in hs}) == len(hs)
+
+
+def test_llamada_colgada_cuenta_como_transitoria(cliente):
+    falso, esperas = cliente([openai.APITimeoutError(request=httpx.Request("POST", "https://llm.invalid"))])
+    _, uso = auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 2 and uso["reintentos"] == 1 and uso["n429"] == 0 and len(esperas) == 1
+
+
+def test_tiempo_agotado_como_mucho_2_reintentos(cliente):
+    colgada = openai.APITimeoutError(request=httpx.Request("POST", "https://llm.invalid"))
+    falso, esperas = cliente([colgada] * 10)
+    with pytest.raises(auditor.FalloTransitorio, match="tras 2 reintentos"):
+        auditor.llamar_llm(MENSAJES, auditor.RespuestaLote)
+    assert falso.llamadas == 1 + auditor.MAX_REINTENTOS_TIEMPO == 3 and len(esperas) == 2

@@ -177,6 +177,14 @@
   dos dudosos, con 0,65, pasan a Requiere revisión); C2L/MPS/MDR sin cambios.
   Tras el merge de main (9cf3548, PYTHONHASHSEED=0): combinado F1 0,800 (main) → 0,835 (rama), P 0,952 → 0,956,
   R 0,690 → 0,741; auditor solo 0,513 → 0,568. Sin clave: 10 filas de Trazabilidad en 10 documentos.
+- Concurrencia y reintentos (rama issue-concurrencia): `AUDITOR_CONCURRENCIA` llamadas a la vez (por defecto 8),
+  hasta 5 reintentos ante 429 y errores transitorios (Retry-After o espera exponencial), 120 s como máximo por llamada
+  y 2 reintentos como mucho si se agota (el SDK esperaba hasta 600 s). Un fallo definitivo deja lo de esa llamada en
+  Requiere revisión y se sigue. `consumo` cuenta `n429` y `reintentos`; el `usage` de cada llamada va a
+  `datos/costes/auditor.jsonl`. Medido en frío con 10 documentos variados (53 llamadas): 4 → 118 s, 8 → 71 s,
+  12 → 57 s; 0 × 429 y 0 errores en las tres. Extrapolado a los 75 PDF (304 llamadas): 11,3 / 6,8 / 5,5 min y
+  unos 1,3–1,6 $. Los hallazgos varían 5–6 de ~31 entre pasadas por el propio LLM (sin temperatura), no por la
+  concurrencia. C2L/MPS/MDR con concurrencia 8: F1 combinado 0,835, igual que en issue-23, con caché y en frío.
 
 ### Propuesta (issue siguiente): Cobertura faltante comparando con documentos hermanos
 La issue-22 ya hace No verificable (en los lotes) y Cobertura faltante con una llamada por documento. Lo que falla:
