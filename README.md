@@ -29,7 +29,11 @@ flowchart LR
     IN --> HTML[("informe.html")]
     IN --> JSON[("informe.json")]
     JSON --> PANEL["Panel Streamlit"]
-    PANEL -->|"revision.json"| CSV
+    JSON --> VELD["Veld<br/>revisión en el navegador"]
+    PANEL <-->|"decisiones"| REV[("revision.json")]
+    VELD <-->|"decisiones"| REV
+    PANEL -->|"regenera"| CSV
+    VELD -->|"entrega revisada"| REVCSV[("*_revisado.csv")]
 ```
 
 Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un supervisor determinista decide el paso siguiente con banderas de etapa, y cada nodo va envuelto en una red de seguridad: si falla, el error queda apuntado y la auditoría sigue. **El CSV se escribe siempre.**
@@ -47,6 +51,7 @@ Los nodos se pasan objetos Pydantic (`src/esquemas.py`), nunca texto libre. Un s
 | Crítico | Pide reevaluar lo dudoso y filtra antes del CSV | `src/agentes/critico.py` | Bucle hecho; la consistencia con LLM, pendiente |
 | Informe | CSV oficial (una fila por defecto), JSON y HTML | `src/informe/` | Hecho |
 | Panel | Filtros, evidencia resaltada, revisión firmada, regenerar el CSV, semáforo de salud por documento | `app.py` | Hecho |
+| Veld | Revisión en el navegador: lista, detalle con la evidencia y la cita comprobada, decisiones con teclado, cobertura, entrega revisada e informe con las decisiones | `web/` | Hecho |
 | Evaluación | Puntuador oficial y lista de fallos | `evaluacion/evaluar.py` | Hecho |
 
 ## Puesta en marcha
@@ -107,6 +112,46 @@ Por defecto va **en modo lote**: no espera a nadie y no da nada por aprobado. El
 
 Qué sale en el CSV: solo los «No cumple» que no estén rechazados. Un «Requiere revisión» solo sale si alguien lo corrige a «No cumple» y tiene citas.
 
+## Veld (revisión en el navegador)
+
+Una página web (`web/index.html`) con un servidor que solo usa la biblioteca estándar de Python (`web/servidor.py`). Es para revisar rápido los avisos de una ejecución. No llama a los agentes y funciona sin internet.
+
+```bash
+python -m web.servidor                                   # salidas/ en http://127.0.0.1:8000
+python -m web.servidor --salidas salidas/prueba --puerto 8002 --sin-ia
+```
+
+- `--salidas`: la carpeta con `informe.json` (por defecto `salidas/`).
+- `--puerto`: por defecto 8000.
+- `--sin-ia`: apaga la ayuda de Azure OpenAI aunque `.env` la tenga. Sin ella Veld funciona igual.
+- `--host`: por defecto `127.0.0.1`, solo este equipo.
+
+Qué hace:
+
+- **Resumen:** cuántos avisos quedan por revisar y qué se ha encontrado, por tipo.
+- **Lista:** se filtra por familia, tipo, estado de revisión y texto, y se ordena por documento, gravedad o cláusula.
+- **Detalle de cada aviso:** lo que dice el documento con el fragmento resaltado, y las citas de la norma, del estándar o del documento marcadas «Cita comprobada en el original» cuando el código las ha encontrado en el texto real.
+- **Decisiones con el teclado:** A aprueba, R rechaza, C abre «Corregir…» y U deshace.
+  - Corregir permite cambiar tipo, veredicto, cláusula, ubicación y justificación, y el aviso queda «Aprobado con cambios».
+  - Una corrección sin citas no se guarda.
+  - Cada decisión va firmada con el nombre del revisor y la fecha.
+- **Cobertura:** una matriz de documentos × IS.I.OR.200–260, con las cláusulas que ningún documento cubre.
+- **Entrega revisada:** escribe `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv` con «Todo menos lo rechazado» o con «Solo lo aprobado», y comprueba el formato.
+  - Lo dudoso y lo que cumple nunca salen, y dos avisos que señalan lo mismo dan una sola fila.
+  - La salida del grafo (`respuestas.csv`, `respuestas_entrega.csv`) no se toca.
+- **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva.
+
+Lee la misma salida que el CSV: `informe.json`, que escribe el grafo, y `revision.json`, donde quedan las decisiones. `revision.json` es el mismo archivo que usa el panel de Streamlit, con la misma clave estable (documento | ubicación | tipo), así que lo que se decide en uno se ve en el otro.
+
+Seguridad:
+- Escucha solo en `127.0.0.1` y sirve una lista cerrada de archivos (nunca `.env`).
+- **Solo atiende a su propia página.**
+  - `Host` tiene que ser este equipo; si no, 403.
+  - En un POST, un `Origin` de otra web da 403, y lo que no es `application/json` da 415.
+  - Así, otra web abierta en el navegador no puede cambiar decisiones ni escribir la entrega.
+
+Las rutas, las respuestas y los errores están en [`docs/veld-contrato.md`](docs/veld-contrato.md).
+
 ## Decisiones de diseño
 
 - **Una fila por defecto.** Si dos hallazgos señalan lo mismo queda el aprobado o el de más confianza: un duplicado cuenta como error.
@@ -166,6 +211,7 @@ El puesto 1 generó escaneados sintéticos de los 14 documentos con clave sin n�
 
 ## Límites conocidos
 
+- **El 0,991 de 11376f2 sobreestima la nota.** Unos 51 de sus aciertos salen de reglas que solo disparan en documentos con clave, sobre todo cruces entre registros ACC, FOR, PER, VUL y CAM. Se contaron en 143c662, y la densidad fuera de la clave no ha cambiado desde entonces. `docs/memoria.md` (§7, «Generalización») estima entre 0,70 y 0,90 en el corpus oculto. Es una estimación, no una medida.
 - **La precisión medida solo vale para los documentos de la clave** (14 sin el núcleo). Para vigilar el sobreajuste se cuentan las filas fuera de ella: en 8f50f76, 309 en 49 documentos, 6,31 por documento frente a 10,93 en los de la clave (en 0941670, 6,12 frente a 9,28).
 - **El auditor no es determinista.** Con el mismo código, sus falsos positivos van de 0 a 2 entre ejecuciones, y su tiempo, de unos 7 min a 17 min en el peor caso medido.
 - **Quedan 2 defectos sin detectar sin núcleo** en 11376f2 (18 en 8f50f76; los 2 son de prosa). En 0941670 eran 24, y todos tenían su requisito extraído: 20 de tablas o cruces donde una regla no disparaba (los cruces 2 recuperaron 6), 3 del auditor y 1 de visión.
