@@ -272,19 +272,34 @@ documento**. Ese día, en frío, la ejecución tardó 17 min, 14 de ellos del au
 
 Dos interfaces sobre la misma salida (`salidas/informe.json`) y el mismo archivo de decisiones
 (`salidas/revision.json`, con la misma clave estable: documento | ubicación | tipo, porque los `H-xxx` cambian en cada
-ejecución). Ninguna llama a los agentes ni a Azure.
+ejecución). Ninguna llama a los agentes. Veld solo llama a Azure OpenAI para una ayuda opcional, que se apaga con
+`--sin-ia`.
 
 - **Panel de Streamlit** (`streamlit run app.py`, puesto 5): cada hallazgo con su evidencia; aprobar, rechazar o
   corregir campos con quién y cuándo; filtros por familia, tipo y veredicto; semáforo de salud por documento;
   regenera el CSV con todo el lote o solo con lo aprobado.
-- **Veld** (`python -m web.servidor`, rama `interfaz-grafica`, pendiente de integrar): interfaz web para revisar
-  rápido. Resumen («quedan N avisos por revisar», qué se ha encontrado por tipo), lista con el detalle de cada aviso
-  (lo que dice el documento con el fragmento resaltado y la cita de la norma comprobada en el original), aprobar o
-  rechazar con el teclado (A, R, U para deshacer), matriz de cobertura de Part-IS (documentos × IS.I.OR.200–260, con
-  las cláusulas que ningún documento cubre) y exportación. Funciona sin internet; no regenera el CSV.
+- **Veld** (`python -m web.servidor`, `web/`): interfaz web para revisar rápido. Funciona sin internet.
+  - **Resumen:** «quedan N avisos por revisar» y qué se ha encontrado, por tipo.
+  - **Lista:** se filtra y se ordena por documento, gravedad o cláusula.
+  - **Detalle de cada aviso:** lo que dice el documento con el fragmento resaltado, y la cita de la norma comprobada en el original.
+  - **Matriz de cobertura de Part-IS:** documentos × IS.I.OR.200–260, con las cláusulas que ningún documento cubre.
+  - **Decisiones con el teclado:** A aprueba, R rechaza, C corrige y U deshace.
+  - **Corrección:** «Corregir…» cambia tipo, veredicto, cláusula, ubicación o justificación, y el aviso queda «Aprobado con cambios», firmado y con fecha. Una corrección que se queda sin citas no se guarda: sin evidencia no hay veredicto.
+  - **Entrega revisada:** a partir de las decisiones escribe `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv`, con «Todo menos lo rechazado» o con «Solo lo aprobado», y comprueba su formato. Lo dudoso y lo que cumple nunca salen, y un defecto da una sola fila. La salida del grafo no se toca, así que la ejecución desatendida sigue siendo reproducible.
+  - **Informe con tus decisiones:** el informe HTML de la ejecución con lo aprobado, lo rechazado y lo corregido.
+  - **Seguridad:** el servidor solo escucha en `127.0.0.1` y solo atiende a su propia página. Otra web abierta en el navegador no puede cambiar decisiones ni escribir la entrega (403 y 415, `docs/veld-contrato.md` §6).
 
-Probado con la ejecución real (75 documentos, 480 avisos).
-[PENDIENTE: capturas de las dos interfaces y tiempo medio de revisión por aviso.]
+Como pide la guía (§9.7), la fuente es la misma que la del CSV: el `informe.json` del que también sale
+`respuestas.csv`. Nada de lo que enseñan las interfaces se calcula aparte.
+
+Probado con la salida del corpus oculto (554 avisos). Las capturas son de la demo (`fixtures/veld/salida_demo`),
+porque los datos del reto no se suben al repo.
+
+![Veld: detalle de un aviso con el fragmento resaltado y las citas comprobadas en el original](img/veld/veld-detalle.png)
+
+![Veld: «Corregir…» con el formulario de corrección](img/veld/veld-corregir.png)
+
+![Veld: generar la entrega revisada, con sus dos alcances](img/veld/veld-entrega.png)
 
 ## 10. Uso responsable de la IA
 
@@ -338,8 +353,6 @@ Probado con la ejecución real (75 documentos, 480 avisos).
   la mañana.
 - Visión estable entre pasadas sin falsos positivos nuevos (§10).
 - Estimar la precisión fuera de la clave revisando 30 filas a mano.
-- Ayuda con IA en Veld («Explícamelo en sencillo», «Redacta la corrección»). La interfaz ya está preparada; falta el
-  servicio, que debe pasar al LLM solo la evidencia del aviso y validar la respuesta con un esquema.
 
 **Cómo se llevaría a producción**
 - **Ejecución:** cada documento en paralelo y con caché por hash (§3.8). Un documento nuevo o cambiado solo paga lo
