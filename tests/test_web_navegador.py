@@ -1,0 +1,177 @@
+"""Veld en un navegador de verdad (Playwright) · puesto 4. Se salta si Playwright no está instalado.
+
+Cada test tiene su propia copia de fixtures/veld/salida_demo, su servidor y su navegador: no tocan datos/ ni salidas/
+y no dependen del orden. Navegador: Chromium de Playwright por defecto; VELD_NAVEGADOR=msedge (o chrome) usa el canal
+instalado en el equipo, y VELD_NAVEGADOR=firefox o webkit, esos motores.
+Selectores por rol y nombre accesible o por id; se espera a elementos concretos, nunca a «networkidle» ni con sleep.
+Si el navegador no está instalado (Chromium sin descargar, Edge ausente), los tests se saltan con el motivo y la
+solución; cualquier otro error al lanzarlo hace fallar el test con el mensaje original.
+Antes de pulsar un aviso se comprueba que su justificación sale una sola vez en la lista (en el corpus real se repiten).
+"""
+
+import json
+import os
+import re
+import shutil
+import threading
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("playwright")
+from playwright.sync_api import Error as ErrorPlaywright  # noqa: E402
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
+
+from src.config import FIXTURES  # noqa: E402
+from src.esquemas import InformeAuditoria, Veredicto  # noqa: E402
+from src.informe import donde, indexar  # noqa: E402
+from src.informe.revision import ARCHIVO, clave  # noqa: E402
+from web.servidor import crear_manejador  # noqa: E402
+
+REVISOR = "Revisora de prueba"
+# Lo que dice Playwright cuando falta el navegador: Chromium sin descargar ("Executable doesn't exist at …") o un canal
+# del sistema ausente ("Chromium distribution 'msedge' is not found at …"). Cualquier otro error al lanzar es un fallo.
+NO_INSTALADO = ("Executable doesn't exist", "is not found")
+
+
+def no_instalado(error):
+    """True si el error al lanzar el navegador se debe a que no está instalado (y entonces el test se salta)."""
+    return any(texto in str(error) for texto in NO_INSTALADO)
+
+
+def no_arranca(nombre, error):
+    """Motivo del skip cuando el navegador no se puede lanzar: qué ha pasado y cómo arreglarlo."""
+    motivo = (str(error).strip().splitlines() or [type(error).__name__])[0]
+    if nombre == "chromium":
+        solucion = ("python -m playwright install chromium (la descarga ocupa unos 750 MB) o VELD_NAVEGADOR=msedge, "
+                    "que usa el Edge instalado y no necesita descargar nada")
+    elif nombre in ("firefox", "webkit"):
+        solucion = f"python -m playwright install {nombre}"
+    else:
+        solucion = (f"instala {nombre} en el equipo o usa el Chromium de Playwright "
+                    "(quita VELD_NAVEGADOR y ejecuta python -m playwright install chromium)")
+    return f"No se puede lanzar el navegador {nombre!r}: {motivo}. Solución: {solucion}"
+
+
+@pytest.fixture
+def veld(tmp_path):
+    """Servidor en un puerto libre de 127.0.0.1 sobre una copia de la demo, una página nueva y el aviso a decidir."""
+    carpeta = tmp_path / "salidas"
+    shutil.copytree(FIXTURES / "veld" / "salida_demo", carpeta)
+    informe = InformeAuditoria.model_validate_json((carpeta / "informe.json").read_bytes())
+    indice = indexar(informe.requisitos)
+    h = next(x for x in informe.hallazgos if x.veredicto != Veredicto.CUMPLE)
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(carpeta))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        with sync_playwright() as p:
+            nombre = os.environ.get("VELD_NAVEGADOR", "").strip().lower() or "chromium"
+            motor = getattr(p, nombre) if nombre in ("firefox", "webkit") else p.chromium
+            try:
+                navegador = motor.launch(channel=None if nombre in ("chromium", "firefox", "webkit") else nombre)
+            except ErrorPlaywright as e:
+                if no_instalado(e):
+                    pytest.skip(no_arranca(nombre, e))
+                pytest.fail(f"No se puede lanzar el navegador {nombre!r} y no es por falta de instalación: {e}",
+                            pytrace=False)
+            page = navegador.new_page()
+            page.set_default_timeout(15_000)
+            errores = []
+            page.on("pageerror", lambda e: errores.append(f"pageerror: {e}"))
+            # revision.json da 404 mientras no hay decisiones y la página usa {}: es lo esperado, no un error
+            page.on("console", lambda m: errores.append(f"console: {m.text} ({m.location.get('url')})")
+                    if m.type == "error" and not (m.text.startswith("Failed to load resource")
+                                                  and m.location.get("url", "").endswith(f"/salidas/{ARCHIVO}"))
+                    else None)
+            yield SimpleNamespace(url=f"http://127.0.0.1:{servidor.server_address[1]}/", carpeta=carpeta, page=page,
+                                  errores=errores, justificacion=h.justificacion, ubicacion=donde(h, indice)[1],
+                                  clave=clave(h, indice))
+            navegador.close()
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+        hilo.join(5)
+
+
+def abrir(v):
+    """Carga la página con los datos del servidor y deja la vista Avisos con el filtro «Todos»."""
+    page = v.page
+    page.goto(v.url)
+    expect(page.get_by_role("main").get_by_role("heading", level=1),
+           "La página no ha pintado el resumen: no ha cargado informe.json").to_be_visible()
+    expect(page.locator("#demo-note"), "La página enseña la demo incrustada en vez de los datos del servidor").to_be_hidden()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name=re.compile(r"^Avisos")).click()
+    page.get_by_role("group", name="Estado").get_by_role("button", name="Todos", exact=True).click()
+    aviso(v)
+
+
+def aviso(v):
+    """El botón del aviso en la lista, tras comprobar que su justificación sale exactamente una vez.
+
+    Se cuenta antes de actuar para que un duplicado falle con un mensaje claro y no con el error de modo estricto de
+    Playwright. En el corpus real hay justificaciones repetidas y data-clave tampoco es única.
+    """
+    botones = v.page.get_by_role("button", name=v.justificacion)
+    expect(botones.first, "El aviso no sale en la lista de avisos").to_be_visible()
+    n = botones.count()
+    texto = v.justificacion if len(v.justificacion) <= 80 else v.justificacion[:79] + "…"
+    assert n == 1, (f'La justificación "{texto}" sale {n} veces en la lista: el test no sabe qué aviso pulsar. '
+                    "Elige en la fixture un aviso con justificación única")
+    return botones
+
+
+def decidir(v, boton):
+    """Selecciona el aviso, pulsa «Aprobar», «Rechazar» o «Deshacer» y espera a que el servidor conteste."""
+    page = v.page
+    aviso(v).click()
+    expect(page.get_by_role("heading", level=1, name=v.ubicacion, exact=True),
+           f"Al pulsar el aviso, el detalle no enseña {v.ubicacion}").to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith("/api/revision") and r.request.method == "POST") as r:
+        page.get_by_role("button", name=re.compile(rf"^{boton}\b")).click()
+    assert r.value.ok, f"Al pulsar {boton}, POST /api/revision respondió {r.value.status}: {r.value.text()}"
+
+
+def test_la_pagina_carga_sin_errores_de_javascript(veld):
+    page = veld.page
+    abrir(veld)
+    aviso(veld).click()
+    expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
+           "El detalle de un aviso pendiente no ofrece Aprobar").to_be_visible()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Cobertura").click()
+    expect(page.get_by_role("heading", level=1, name="Cobertura de Part-IS"), "La vista Cobertura no se pinta").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al recorrer la página: {veld.errores}"
+
+
+def test_aprobar_con_revisor_lo_guarda_en_revision_json(veld):
+    page = veld.page
+    abrir(veld)
+    page.locator("#revisor").fill(REVISOR)
+    decidir(veld, "Aprobar")
+    ruta = veld.carpeta / ARCHIVO
+    assert ruta.is_file(), "Tras aprobar no se ha creado revision.json en la carpeta de salidas"
+    decisiones = json.loads(ruta.read_text(encoding="utf-8"))
+    assert veld.clave in decisiones, f"revision.json no tiene la clave {veld.clave!r}; tiene {list(decisiones)}"
+    d = decisiones[veld.clave]
+    assert d["estado"] == "aprobado", f"Se guardó con estado {d['estado']!r} en vez de 'aprobado'"
+    assert d["revisor"] == REVISOR, f"Se guardó con revisor {d['revisor']!r} en vez de {REVISOR!r}"
+    expect(aviso(veld), "En la lista, el aviso no aparece como Aprobado").to_have_accessible_name(re.compile("Aprobado"))
+    assert veld.errores == [], f"Errores de JavaScript al aprobar: {veld.errores}"
+
+
+def test_deshacer_quita_la_decision(veld):
+    page = veld.page
+    abrir(veld)
+    page.locator("#revisor").fill(REVISOR)
+    decidir(veld, "Aprobar")
+    ruta = veld.carpeta / ARCHIVO
+    assert veld.clave in json.loads(ruta.read_text(encoding="utf-8")), "Aprobar no dejó la decisión en revision.json"
+    decidir(veld, "Deshacer")
+    decisiones = json.loads(ruta.read_text(encoding="utf-8"))
+    assert veld.clave not in decisiones, f"Tras deshacer, revision.json sigue teniendo {veld.clave!r}: {decisiones}"
+    expect(aviso(veld), "En la lista, el aviso no vuelve a Por revisar").to_have_accessible_name(re.compile("Por revisar"))
+    expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
+           "Tras deshacer, el detalle no vuelve a ofrecer Aprobar").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al deshacer: {veld.errores}"
