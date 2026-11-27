@@ -373,3 +373,27 @@ def test_una_correccion_no_valida_trae_la_frase_y_no_guarda(web, correccion, fra
     estado, r = _post(url, {"id": "H-001", "estado": "corregido", "revisor": "Ana", "correccion": correccion})
     assert estado == 400 and frase in r["error"]
     assert not (carpeta / "revision.json").exists()
+
+
+# ---------------------------------------------------------------- Accesibilidad (selectores del test de navegador)
+
+@pytest.mark.parametrize("boton, tecla, nombre", [("aprobar", "A", "Aprobar"), ("rechazar", "R", "Rechazar"),
+                                                   ("corregir", "C", "Corregir…"), ("deshacer", "U", "Deshacer")])
+def test_los_botones_de_decision_anuncian_su_tecla_fuera_del_nombre(boton, tecla, nombre):
+    html = PAGINA.read_text(encoding="utf-8")
+    m = re.search(rf'<button [^>]*id="{boton}"[^>]*>(.*?)</button>', html)
+    assert m, f"index.html ya no tiene el botón #{boton}"
+    assert f'aria-keyshortcuts="{tecla}"' in m.group(0), f"#{boton} no anuncia la tecla {tecla} (aria-keyshortcuts)"
+    texto = re.sub(r"\$\{ICO\.\w+\}", "", m.group(1))
+    assert texto == f'{nombre} <kbd aria-hidden="true">{tecla}</kbd>', f"#{boton}: la tecla entra en el nombre accesible"
+
+
+def test_la_decision_y_los_avisos_tienen_un_ancla_estable():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert "<kbd>" not in html, "hay teclas sin aria-hidden: entran en el nombre accesible"
+    assert '<div class="decided" id="decision" role="status">' in _funcion(html, "detalleHTML")
+    # la clave documento | ubicación | tipo de revision.json, no el H-xxx, que cambia en cada ejecución
+    assert 'data-clave="${esc(it.clave)}"' in _funcion(html, "listaHTML")
+    # el contador de «Avisos» no entra en el nombre: va como descripción
+    assert re.search(r'<button class="navi" data-view="avisos" aria-describedby="npend">[^\n]*'
+                     r'Avisos<span class="n num" id="npend" aria-hidden="true"></span></button>', html)
