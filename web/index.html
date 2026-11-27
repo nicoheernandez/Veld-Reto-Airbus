@@ -585,12 +585,14 @@ const conServidor = () => Boolean(S.servidor) && S.fuente !== "demo" && S.fuente
 async function sincronizar(it, estado, revisor = "", comentario = "") {
   if (!conServidor()) return false;
   try {
+    // Solo el rechazo del propio fetch es «sin conexión»; cualquier otro fallo enseña su mensaje
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) });
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
+      .catch(() => { throw new Error("Sin conexión con el servidor: la decisión queda solo en este navegador"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error);
+    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);
     return true;
-  } catch (e) { toast((e && e.message) || "Sin conexión con el servidor: la decisión queda solo en este navegador"); return false; }
+  } catch (e) { toast(e.message); return false; }
 }
 function exportar() {
   const todas = { ...S.base };
@@ -616,9 +618,11 @@ const ALCANCES = {
 // Enlace a GET /api/informe.html (barra lateral y Resumen): el informe regenerado con las decisiones de revision.json
 const TITULO_INFORME = "Abre en otra pestaña el informe regenerado ahora con lo guardado en el servidor (revision.json): lo que solo está en este navegador no sale";
 const ENTREGA = { alcance: "todo", filas: null, faltan: [], estado: "listo", error: "", resultado: null };
+// Lo que enseña el diálogo cuando el propio fetch falla (la red, no el servidor)
+const sinConexion = () => { throw new Error("Sin conexión con el servidor"); };
 // Decisiones de este navegador que el servidor no tiene (la entrega solo ve salidas/revision.json)
 async function sinSincronizar() {
-  const r = await fetch(S.fuente + "revision.json", { cache: "no-store" });
+  const r = await fetch(S.fuente + "revision.json", { cache: "no-store" }).catch(sinConexion);
   if (!r.ok && r.status !== 404) throw new Error("No se ha podido leer revision.json del servidor");
   const servidor = r.ok ? await r.json() : {};
   S.base = servidor;
@@ -631,11 +635,11 @@ async function abrirEntrega() {
   pintarEntrega();
   $("#entrega").showModal();
   try {
-    const [faltan, r] = await Promise.all([sinSincronizar(), fetch("api/resumen", { cache: "no-store" })]);
+    const [faltan, r] = await Promise.all([sinSincronizar(), fetch("api/resumen", { cache: "no-store" }).catch(sinConexion)]);
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || "No se ha podido leer el resumen del servidor");
     Object.assign(ENTREGA, { faltan, filas: c.filas_csv, estado: "listo" });
-  } catch (e) { Object.assign(ENTREGA, { estado: "error", error: (e && e.message) || "Sin conexión con el servidor" }); }
+  } catch (e) { Object.assign(ENTREGA, { estado: "error", error: e.message }); }
   pintarEntrega();
 }
 async function reenviarDecisiones() {
@@ -652,11 +656,11 @@ async function generarEntrega() {
   ENTREGA.estado = "enviando"; ENTREGA.error = ""; pintarEntrega();
   try {
     const r = await fetch("api/entrega", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ alcance: ENTREGA.alcance }) });
+      body: JSON.stringify({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
     Object.assign(ENTREGA, { estado: "hecho", resultado: c });
-  } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: (e && e.message) || "Sin conexión con el servidor" }); }
+  } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: e.message }); }
   pintarEntrega();
 }
 function pintarEntrega() {
@@ -1006,7 +1010,8 @@ async function guardarCorreccion(it, lista) {
   boton.disabled = true; err.hidden = true;
   try {
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) });
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
+      .catch(() => { throw new Error("Sin conexión con el servidor: la corrección no se ha guardado"); });
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
     const { clave, ...d } = c;  // lo que ha guardado el servidor (si no cambia nada de verdad, queda «aprobado»)
@@ -1015,7 +1020,7 @@ async function guardarCorreccion(it, lista) {
     trasDecidir(it, lista);
   } catch (e) {
     boton.disabled = false;
-    fallo((e && e.message) && e.message !== "Failed to fetch" ? e.message : "Sin conexión con el servidor: la corrección no se ha guardado");
+    fallo(e.message);
   }
 }
 function seleccionar(i) { S.sel = i; const y = $("#items").scrollTop; vAvisos(); $("#items").scrollTop = y; $("#items [aria-current='true']")?.scrollIntoView({ block: "nearest" }); }
