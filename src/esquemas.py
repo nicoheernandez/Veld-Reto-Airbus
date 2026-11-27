@@ -241,6 +241,62 @@ class FilaSalida(BaseModel):
         return m.group(0) if m else "—"
 
 
+# ---------------------------------------------------------------- Criba (antes de extraer)
+
+DecisionCriba = Literal["auditar", "dudoso", "descartar"]
+
+
+class EntradaCriba(BaseModel):
+    """Un archivo .pdf elegido y qué se hace con él, decidido solo con la portada (`src/criba.py`, sin Azure ni LLM).
+
+    `auditable` es False cuando no hay nada que auditar aunque se quisiera (no es un PDF o no se puede abrir): la página
+    no le pone casilla. Los descartados por duplicado o por no tener código sí se pueden forzar.
+    """
+
+    archivo: str = Field(default="", description="Nombre del archivo")
+    carpeta: str = Field(default="", description="Subcarpeta dentro de lo elegido ('' si está en la raíz)")
+    ruta: str = Field(default="", description="Ruta con la que se pasa al grafo")
+    decision: DecisionCriba = "descartar"
+    motivo: str = Field(default="", description="Por qué, en una frase: 'se audita', 'duplicado de …', 'ilegible'…")
+    auditable: bool = True
+    codigo: str = ""
+    codigo_de: Literal["portada", "nombre", ""] = Field(default="", description="De dónde sale el código")
+    titulo: str = ""
+    version: str | None = None
+    nivel: Nivel = "otro"
+    familia: str | None = None
+    paginas: int = 0
+    escaneado: bool = False
+    tamano: int = Field(default=0, description="Bytes")
+    sha256: str = ""
+    duplicado_de: str | None = Field(default=None, description="Archivo (carpeta/nombre) del que es copia exacta")
+    en_lista: bool | None = Field(default=None, description="El código está en la lista maestra; None si no hay lista")
+    mismo_codigo: list[str] = Field(default_factory=list, description="Otros PDF distintos con el mismo código")
+
+
+class ResumenCriba(BaseModel):
+    archivos: int = 0
+    auditar: int = 0
+    dudosos: int = 0
+    descartados: int = 0
+    paginas: int = Field(default=0, description="Páginas de todos los PDF legibles")
+    paginas_auditar: int = 0
+    paginas_ocr: int = Field(default=0, description="Páginas escaneadas entre los que se auditan: irán al OCR")
+    paginas_dudosas: int = Field(default=0, description="Páginas de los dudosos (escaneados: OCR si se marcan)")
+    paginas_descartadas: int = Field(default=0, description="Páginas que se ahorran (descartados legibles)")
+    segundos: float = 0.0
+
+
+class Criba(BaseModel):
+    """Resultado de la criba de un lote: una entrada por archivo .pdf, avisos del lote y resumen (`criba.json`)."""
+
+    entradas: list[EntradaCriba] = Field(default_factory=list)
+    avisos: list[str] = Field(default_factory=list, description="Del lote: nunca descartan nada")
+    lista_maestra: str | None = Field(default=None, description="Código de la lista maestra elegida, si hay")
+    estandar: str | None = Field(default=None, description="Código del estándar corporativo elegido, si hay")
+    resumen: ResumenCriba = Field(default_factory=ResumenCriba)
+
+
 class InformeAuditoria(BaseModel):
     documento: str = Field(description="Documentos auditados (texto)")
     sha256_documento: str
