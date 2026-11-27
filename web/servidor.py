@@ -55,7 +55,10 @@ LECTURAS = {"/api/resumen": lambda c, q: datos.resumen(c), "/api/hallazgos": dat
 
 
 def cargar_informe(carpeta: Path) -> InformeAuditoria:
-    return InformeAuditoria.model_validate_json((carpeta / "informe.json").read_bytes())
+    ruta = carpeta / "informe.json"
+    if not ruta.is_file():  # la frase va a la página: sin rutas de esta máquina
+        raise FileNotFoundError("No hay informe.json en la carpeta de salidas")
+    return InformeAuditoria.model_validate_json(ruta.read_bytes())
 
 
 def registrar(carpeta: Path, cuerpo: dict) -> dict:
@@ -72,13 +75,16 @@ def registrar(carpeta: Path, cuerpo: dict) -> dict:
     indice = indexar(informe.requisitos)
     k = clave(h, indice)
     with _ESCRIBIENDO:
-        if estado == "pendiente":
-            quitar(carpeta, k)
-            return {"clave": k, "estado": "pendiente"}
-        # «corregido» es aprobar con campos cambiados (revision.decidir); sin ningún cambio real queda «aprobado»
-        d = decidir(h, indice, "aprobado" if estado == "corregido" else estado, str(cuerpo.get("revisor") or ""),
-                    str(cuerpo.get("comentario") or ""), campos=campos)
-        guardar(carpeta, k, d)
+        try:
+            if estado == "pendiente":
+                quitar(carpeta, k)
+                return {"clave": k, "estado": "pendiente"}
+            # «corregido» es aprobar con campos cambiados (revision.decidir); sin ningún cambio real queda «aprobado»
+            d = decidir(h, indice, "aprobado" if estado == "corregido" else estado, str(cuerpo.get("revisor") or ""),
+                        str(cuerpo.get("comentario") or ""), campos=campos)
+            guardar(carpeta, k, d)
+        except PermissionError:  # Windows no deja sustituir un archivo abierto en otro programa → 409 (en _datos)
+            raise PermissionError(f"{ARCHIVO} está abierto en otro programa: ciérralo y repite") from None
     # Un «No cumple» sin ninguna cita no llega aquí: decidir da ValueError (400), así que nunca sale en el CSV
     return {"clave": k, **d.model_dump(mode="json", exclude_none=True)}
 
@@ -135,9 +141,7 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
                     r = funcion(carpeta, *args)
             except FileNotFoundError as e:
                 return self._json(404, {"error": str(e) or "No hay informe: ejecuta el grafo primero"})
-            except PermissionError as e:
-                return self._json(409, {"error": str(e)})
-            except LookupError as e:
+            except (PermissionError, LookupError) as e:  # archivo abierto en otro programa; aviso que ya no está
                 return self._json(409, {"error": str(e)})
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
@@ -185,9 +189,9 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
                     raise ValueError("Se esperaba un objeto JSON")
                 if ruta == "/api/entrega":
                     return self._datos(datos.entregar, cuerpo)
-                if ruta == "/api/ayuda":
-                    return self._json(200, asistente.responder(cargar_informe(carpeta), cuerpo))
-                return self._json(200, registrar(carpeta, cuerpo))
+                if ruta == "/api/revision":  # mismos errores que la API de datos (400, 404, 409, 500 en JSON)
+                    return self._datos(registrar, cuerpo)
+                return self._json(200, asistente.responder(cargar_informe(carpeta), cuerpo))
             except AyudaNoDisponible as e:
                 return self._json(503, {"error": str(e)})
             except LookupError as e:

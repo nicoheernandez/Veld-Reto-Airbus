@@ -111,6 +111,37 @@ def test_decisiones_no_validas_no_tocan_revision_json(web, cuerpo, codigo):
     assert not (carpeta / "revision.json").exists()
 
 
+@pytest.mark.parametrize("estado", ["aprobado", "pendiente"])
+def test_un_revision_json_bloqueado_da_409_con_su_frase(web, monkeypatch, estado):
+    """Windows no deja sustituir un archivo abierto en otro programa: el servidor contesta 409 en JSON (antes cortaba
+    la conexión y la página decía «Sin conexión»), sin rutas en la frase, y revision.json no cambia."""
+    import os
+
+    url, carpeta = web
+    assert _post(url, {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})[0] == 200  # hay algo que deshacer
+    antes = (carpeta / "revision.json").read_bytes()
+
+    def bloqueado(origen, destino):
+        raise PermissionError(13, "Permission denied", str(destino))
+
+    monkeypatch.setattr(os, "replace", bloqueado)
+    codigo, r = _post(url, {"id": "H-001", "estado": estado, "revisor": "Ana"})
+    assert codigo == 409 and r["error"] == "revision.json está abierto en otro programa: ciérralo y repite"
+    assert (carpeta / "revision.json").read_bytes() == antes
+
+
+def test_sin_informe_la_revision_da_404_con_la_frase_de_siempre(tmp_path):
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        codigo, r = _post(f"http://127.0.0.1:{servidor.server_address[1]}", {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert codigo == 404 and r == {"error": "No hay informe.json en la carpeta de salidas"}
+
+
 def test_un_revision_json_roto_no_se_sobrescribe(web):
     url, carpeta = web
     (carpeta / "revision.json").write_text("{roto", encoding="utf-8")
