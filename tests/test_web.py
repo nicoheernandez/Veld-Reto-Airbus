@@ -45,14 +45,19 @@ def _get(url):
         return e.code, e.read()
 
 
-def _post(url, cuerpo):
-    datos = cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
-    req = urllib.request.Request(url + "/api/revision", data=datos, headers={"Content-Type": "application/json"})
+def _api(url, ruta, cuerpo=None, cabeceras=None):
+    """GET sin cuerpo; con cuerpo, POST en JSON (los bytes van tal cual). Devuelve (código, JSON de la respuesta)."""
+    datos = None if cuerpo is None else cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
+    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json", **(cabeceras or {})})
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
+
+
+def _post(url, cuerpo):
+    return _api(url, "/api/revision", cuerpo)
 
 
 # ---------------------------------------------------------------- Lo que se sirve
@@ -111,6 +116,37 @@ def test_decisiones_no_validas_no_tocan_revision_json(web, cuerpo, codigo):
     assert not (carpeta / "revision.json").exists()
 
 
+@pytest.mark.parametrize("estado", ["aprobado", "pendiente"])
+def test_un_revision_json_bloqueado_da_409_con_su_frase(web, monkeypatch, estado):
+    """Windows no deja sustituir un archivo abierto en otro programa: el servidor contesta 409 en JSON (antes cortaba
+    la conexión y la página decía «Sin conexión»), sin rutas en la frase, y revision.json no cambia."""
+    import os
+
+    url, carpeta = web
+    assert _post(url, {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})[0] == 200  # hay algo que deshacer
+    antes = (carpeta / "revision.json").read_bytes()
+
+    def bloqueado(origen, destino):
+        raise PermissionError(13, "Permission denied", str(destino))
+
+    monkeypatch.setattr(os, "replace", bloqueado)
+    codigo, r = _post(url, {"id": "H-001", "estado": estado, "revisor": "Ana"})
+    assert codigo == 409 and r["error"] == "revision.json está abierto en otro programa: ciérralo y repite"
+    assert (carpeta / "revision.json").read_bytes() == antes
+
+
+def test_sin_informe_la_revision_da_404_con_la_frase_de_siempre(tmp_path):
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        codigo, r = _post(f"http://127.0.0.1:{servidor.server_address[1]}", {"id": "H-001", "estado": "aprobado", "revisor": "Ana"})
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert codigo == 404 and r == {"error": "No hay informe.json en la carpeta de salidas"}
+
+
 def test_un_revision_json_roto_no_se_sobrescribe(web):
     url, carpeta = web
     (carpeta / "revision.json").write_text("{roto", encoding="utf-8")
@@ -142,6 +178,17 @@ def test_la_pagina_guarda_en_el_servidor_solo_si_lo_hay():
     assert re.search(r"S\.servidor = true", html) and 'fetch("api/revision"' in html
 
 
+def test_con_una_carpeta_abierta_a_mano_las_decisiones_no_van_al_servidor():
+    """«Abrir carpeta» con el servidor encendido: los avisos son de otro informe; sus decisiones se quedan en el
+    navegador y no llegan al revision.json del servidor (podrían caer en otro hallazgo con el mismo id)."""
+    html = PAGINA.read_text(encoding="utf-8")
+    assert "if (!conServidor()) return false;" in _funcion(html, "sincronizar")
+    # S.servidor solo se pone al cargar y solo se consulta dentro de conServidor
+    assert sorted(re.findall(r"S\.servidor\b[^\n]*", html)) == sorted(
+        ["S.servidor = true;", 'S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";'])
+    assert re.search(r'preparar\(informe, [^;]*"carpeta"\);', html)  # la carpeta abierta a mano se marca como tal
+
+
 # ---------------------------------------------------------------- Entrega revisada desde la página (POST /api/entrega)
 
 
@@ -163,8 +210,8 @@ def test_la_pagina_entrega_solo_con_servidor_y_tras_confirmar():
     assert 'data-dlg="generar"' in _funcion(html, "pintarEntrega") and '<dialog class="dlg" id="entrega"' in html
     # el botón de la barra lateral nace oculto y solo se enseña con el servidor y sus salidas
     assert re.search(r'<button[^>]*id="entregar"[^>]*\bhidden\b', html)
-    assert re.search(r"conEntrega = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
-    assert re.search(r'\$\("#entregar"\)\.hidden = [^;]*!conEntrega\(\);', html) and "if (!conEntrega()) return;" in _funcion(html, "abrirEntrega")
+    assert re.search(r"conServidor = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
+    assert re.search(r'\$\("#entregar"\)\.hidden = [^;]*!conServidor\(\);', html) and "if (!conServidor()) return;" in _funcion(html, "abrirEntrega")
     # las filas de cada opción salen de GET /api/resumen
     assert 'fetch("api/resumen"' in _funcion(html, "abrirEntrega") and "c.filas_csv" in _funcion(html, "abrirEntrega")
 
@@ -179,16 +226,6 @@ def test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo
     # fuera de los comentarios, la página solo nombra los CSV revisados
     codigo = "\n".join(linea for linea in html.splitlines() if not linea.lstrip().startswith("//"))
     assert set(re.findall(r"respuestas[\w]*\.csv", codigo)) == {datos.REVISADO, datos.ENTREGA_REVISADO}
-
-
-def _api(url, ruta, cuerpo=None):
-    datos = None if cuerpo is None else json.dumps(cuerpo).encode()
-    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req) as r:
-            return r.status, json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
 
 
 def test_lo_que_dice_el_dialogo_de_cada_alcance_es_lo_que_entrega_el_servidor(web):
@@ -255,8 +292,8 @@ def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
     assert re.search(r'JSON\.stringify\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
     # en el navegador solo se guarda lo que el servidor ha aceptado (después de comprobar r.ok)
     assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
-    assert "if (!conEntrega()" in _funcion(html, "abrirCorreccion")
-    assert re.search(r'\$\{conEntrega\(\) \? `<button class="btn" id="corregir"', html)
+    assert "if (!conServidor()" in _funcion(html, "abrirCorreccion")
+    assert re.search(r'\$\{conServidor\(\) \? `<button class="btn" id="corregir"', html)
     # la tecla C no puede llegar al desplegable de tipo recién enfocado (lo cambiaría a «Cobertura faltante»)
     assert re.search(r'e\.key === "C"\)[^\n]*\{ e\.preventDefault\(\); abrirCorreccion\(', html)
 
@@ -290,8 +327,8 @@ def test_el_enlace_al_informe_solo_con_servidor_y_en_otra_pestana():
         assert 'target="_blank"' in a and 'rel="noopener"' in a
     # el de la barra lateral nace oculto; los dos solo se enseñan con el servidor y sus salidas
     assert re.search(r'<a [^>]*id="informe"[^>]*\bhidden\b', html)
-    assert '$("#entregar").hidden = $("#informe").hidden = !conEntrega();' in html
-    assert re.search(r"const entrega = avisos\.length && conEntrega\(\) \?[^;]*data-go=\"informe\"", html, re.S)
+    assert '$("#entregar").hidden = $("#informe").hidden = !conServidor();' in html
+    assert re.search(r"const entrega = avisos\.length && conServidor\(\) \?[^;]*data-go=\"informe\"", html, re.S)
     assert re.search(r'const TITULO_INFORME = "[^"]*guardado en el servidor', html)
     assert re.search(r"a\.btn \{[^}]*color: var\(--text\)", html)  # como los botones, no azul de enlace
 
@@ -310,6 +347,23 @@ def test_el_informe_refleja_la_correccion_guardada(web):
         assert nueva not in r.read().decode("utf-8")  # deshecho: el informe vuelve a lo de Veld
 
 
+def test_el_orden_por_gravedad_es_el_acordado_y_solo_ordena():
+    from src.esquemas import TipoHallazgo
+
+    html = PAGINA.read_text(encoding="utf-8")
+    gravedad = _js_objeto(html, "GRAVEDAD")
+    assert gravedad == ["No cumple", "Inconsistencia", "Trazabilidad incorrecta", "Cobertura faltante", "No verificable"]
+    assert sorted(gravedad) == sorted(t.value for t in TipoHallazgo)
+    assert _js_objeto(html, "ORDENES") == ["documento", "gravedad", "clausula"]
+    assert 'orden: "documento"' in html  # por defecto, como antes
+    ordenar = _funcion(html, "ordenar")
+    # solo ordena una copia: devuelve los mismos avisos y no escribe en ellos
+    assert ".sort(cmp).map((x) => x.it)" in ordenar and not re.search(r"\b(it|h)\.\w+ = ", ordenar)
+    assert "b.it.h.confianza - a.it.h.confianza" in ordenar  # dentro de cada tipo, de mayor a menor confianza
+    assert "rota(a) - rota(b)" in ordenar  # por cláusula, «—» al final
+    assert "S.f.orden)" in _funcion(html, "filtrados")
+
+
 @pytest.mark.parametrize("correccion, frase", [
     ({"clausula": "IS.I.OR.21"}, "clausula"),             # mal escrita: no se guarda nada
     ({"veredicto": "Quizá"}, "veredicto"),
@@ -319,3 +373,94 @@ def test_una_correccion_no_valida_trae_la_frase_y_no_guarda(web, correccion, fra
     estado, r = _post(url, {"id": "H-001", "estado": "corregido", "revisor": "Ana", "correccion": correccion})
     assert estado == 400 and frase in r["error"]
     assert not (carpeta / "revision.json").exists()
+
+
+# ---------------------------------------------------------------- Accesibilidad (selectores del test de navegador)
+
+@pytest.mark.parametrize("boton, tecla, nombre", [("aprobar", "A", "Aprobar"), ("rechazar", "R", "Rechazar"),
+                                                   ("corregir", "C", "Corregir…"), ("deshacer", "U", "Deshacer")])
+def test_los_botones_de_decision_anuncian_su_tecla_fuera_del_nombre(boton, tecla, nombre):
+    html = PAGINA.read_text(encoding="utf-8")
+    m = re.search(rf'<button [^>]*id="{boton}"[^>]*>(.*?)</button>', html)
+    assert m, f"index.html ya no tiene el botón #{boton}"
+    assert f'aria-keyshortcuts="{tecla}"' in m.group(0), f"#{boton} no anuncia la tecla {tecla} (aria-keyshortcuts)"
+    texto = re.sub(r"\$\{ICO\.\w+\}", "", m.group(1))
+    assert texto == f'{nombre} <kbd aria-hidden="true">{tecla}</kbd>', f"#{boton}: la tecla entra en el nombre accesible"
+
+
+def test_la_decision_y_los_avisos_tienen_un_ancla_estable():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert "<kbd>" not in html, "hay teclas sin aria-hidden: entran en el nombre accesible"
+    assert '<div class="decided" id="decision" role="status">' in _funcion(html, "detalleHTML")
+    # la clave documento | ubicación | tipo de revision.json, no el H-xxx, que cambia en cada ejecución
+    assert 'data-clave="${esc(it.clave)}"' in _funcion(html, "listaHTML")
+    # el contador de «Avisos» no entra en el nombre: va como descripción
+    assert re.search(r'<button class="navi" data-view="avisos" aria-describedby="npend">[^\n]*'
+                     r'Avisos<span class="n num" id="npend" aria-hidden="true"></span></button>', html)
+
+
+# ---------------------------------------------------------------- Solo su propia página (Host, Origin, Content-Type)
+
+APROBAR = {"id": "H-001", "documento": "DOC-A", "estado": "aprobado", "revisor": "Ana"}
+
+
+@pytest.mark.parametrize("ruta, cuerpo", [("/api/revision", APROBAR), ("/api/entrega", {"alcance": "todo"})])
+def test_un_post_desde_otra_web_da_403_y_no_escribe_nada(web, ruta, cuerpo):
+    url, carpeta = web
+    estado, r = _api(url, ruta, cuerpo, {"Origin": "http://otra-web.example"})
+    assert estado == 403 and "otra web" in r["error"], f"POST {ruta} con Origin ajeno respondió {estado}: {r}"
+    assert sorted(p.name for p in carpeta.iterdir()) == ["informe.json", "respuestas.csv"], "se ha escrito algo"
+
+
+@pytest.mark.parametrize("tipo", ["text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded"])
+def test_un_post_que_no_es_json_da_415_y_no_escribe_nada(web, tipo):
+    """Un fetch no-cors con text/plain desde otra web es una petición simple: el navegador no pregunta antes."""
+    url, carpeta = web
+    req = urllib.request.Request(url + "/api/revision", data=json.dumps(APROBAR).encode(), headers={"Content-Type": tipo})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 415 and "JSON" in json.loads(e.value.read())["error"]
+    assert not (carpeta / "revision.json").exists()
+
+
+@pytest.mark.parametrize("metodo", ["GET", "POST"])
+@pytest.mark.parametrize("host", ["otra-web.example:{p}", "127.0.0.1:1", "localhost.otra-web.example:{p}"])
+def test_un_host_ajeno_da_403_contra_el_dns_rebinding(web, metodo, host):
+    url, carpeta = web
+    puerto = url.rsplit(":", 1)[1]
+    for ruta in (("/", "/salidas/informe.json", "/api/resumen") if metodo == "GET" else ("/api/revision",)):
+        req = urllib.request.Request(url + ruta, data=json.dumps(APROBAR).encode() if metodo == "POST" else None,
+                                     headers={"Host": host.format(p=puerto), "Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 403 and "propia página" in json.loads(e.value.read())["error"], f"{metodo} {ruta}"
+    assert not (carpeta / "revision.json").exists()
+
+
+@pytest.mark.parametrize("nombre", ["127.0.0.1", "localhost", "LOCALHOST"])
+def test_la_propia_pagina_si_puede(web, nombre):
+    """El Host y el Origin del navegador que abrió la página (127.0.0.1 o localhost con su puerto) sí valen."""
+    url, carpeta = web
+    puerto = url.rsplit(":", 1)[1]
+    propio = {"Host": f"{nombre}:{puerto}", "Origin": f"http://{nombre.lower()}:{puerto}"}
+    assert _api(url, "/api/revision", APROBAR, propio)[0] == 200
+    assert _api(url, "/api/resumen", None, {"Host": f"{nombre}:{puerto}"})[0] == 200
+    assert APROBAR["documento"] in (carpeta / "revision.json").read_text(encoding="utf-8")
+
+
+def test_el_host_de_arranque_tambien_vale(tmp_path):
+    """--host: si el servidor se arranca con otro nombre, ese nombre con su puerto también se acepta."""
+    informe = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=REQ, hallazgos=HALLAZGOS)
+    (tmp_path / "informe.json").write_text(informe.model_dump_json(), encoding="utf-8")
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, host="veld.local"))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{servidor.server_address[1]}"
+        puerto = servidor.server_address[1]
+        assert _api(url, "/api/resumen", None, {"Host": f"veld.local:{puerto}"})[0] == 200
+        assert _api(url, "/api/revision", APROBAR, {"Host": f"veld.local:{puerto}", "Origin": f"http://veld.local:{puerto}"})[0] == 200
+        assert _api(url, "/api/resumen", None, {"Host": f"otro.local:{puerto}"})[0] == 403
+    finally:
+        servidor.shutdown()
+        servidor.server_close()

@@ -135,6 +135,9 @@ h2 { font-size: 17px; letter-spacing: -.01em; margin: 0 0 10px; font-weight: 650
 .listhead { padding: 18px 16px 10px; display: grid; gap: 10px; }
 .listhead h1 { font-size: 22px; margin: 0; display: flex; align-items: baseline; gap: 10px; }
 .listhead h1 span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.lhtop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lhtop select { margin-left: auto; }
+.item .t1 .sem { margin-right: 6px; position: relative; top: -1px; }  /* orden por gravedad o cláusula: el documento va en cada aviso */
 .search { width: 100%; padding: 6px 10px 6px 32px; border: 0; border-radius: 8px; background: var(--hover) no-repeat 10px 50% / 15px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5l3 3'/%3E%3C/svg%3E"); }
 .search::placeholder { color: var(--muted); }
@@ -211,6 +214,13 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .actions input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
 .actions input::placeholder { color: var(--muted); }
 
+/* ---------- avisos y botonera de los formularios (corregir un aviso y entrega revisada) ---------- */
+.alerta { padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14px; line-height: 1.5; }
+.alerta.mal { background: var(--no-soft); }
+.alerta.bien { background: var(--ok-soft); }
+.alerta b { font-weight: 600; }
+.pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
 /* ---------- corregir un aviso (POST api/revision «corregido») ---------- */
 .corr { margin: 8px 0 0; padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--paper); scroll-margin-bottom: 90px; }
 .corr h2 { font-size: 17px; color: var(--text); margin: 0 0 4px; }
@@ -223,8 +233,8 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .corr select { appearance: auto; cursor: pointer; }
 .corr textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
 .corr .cambiado { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.corr .alerta { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--no-soft); font-size: 14px; }
-.corr .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.corr .alerta { margin-top: 14px; }
+.corr .pie { margin-top: 16px; }
 .cambios { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
 .cambios dt { color: var(--muted); }
 .cambios dd { margin: 0; }
@@ -301,14 +311,10 @@ button.cell:active { transform: scale(.92); }
 .dlg .opc b { font-weight: 600; }
 .dlg .opc .n { font-weight: 600; white-space: nowrap; }
 .dlg .opc small { grid-column: 2 / 4; color: var(--muted); font-size: 13px; line-height: 1.45; }
-.dlg .alerta { padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14px; line-height: 1.5; }
-.dlg .alerta.mal { background: var(--no-soft); }
-.dlg .alerta.bien { background: var(--ok-soft); }
-.dlg .alerta b { font-weight: 600; }
 .dlg ul { margin: -6px 0 0; padding-left: 20px; font-size: 14px; }
 .dlg .alerta ul { margin: 6px 0 0; padding-left: 18px; }
 .dlg code { font: 13px/1.4 var(--mono); }
-.dlg .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.dlg .pie { padding-top: 4px; }
 
 /* ---------- ayuda de Veld ---------- */
 .ayuda { margin: -16px 0 36px; }
@@ -361,7 +367,7 @@ ins .hueco { color: var(--warn); font-weight: 600; }
     <div class="logo"><span class="light"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="l-m-light-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#l-g-light-word)" mask="url(#l-m-light-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#l-g-light-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#l-g-light-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#l-g-light-word)"/></g></svg></span><span class="dark"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="d-m-dark-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#d-g-dark-word)" mask="url(#d-m-dark-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#d-g-dark-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#d-g-dark-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#d-g-dark-word)"/></g></svg></span></div>
     <nav class="nav" aria-label="Secciones">
       <button class="navi" data-view="resumen"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 10.5v-2M8 10.5v-5M10.5 10.5V7"/></svg>Resumen</button>
-      <button class="navi" data-view="avisos"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M4.2 3.5h7.6l1.7 6v2.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2.5 12V9.5z"/></svg>Avisos<span class="n num" id="npend"></span></button>
+      <button class="navi" data-view="avisos" aria-describedby="npend"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M4.2 3.5h7.6l1.7 6v2.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2.5 12V9.5z"/></svg>Avisos<span class="n num" id="npend" aria-hidden="true"></span></button>
       <button class="navi" data-view="cobertura"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="9" width="4.5" height="4.5" rx="1.2"/></svg>Cobertura</button>
     </nav>
     <div class="fams" id="fams"></div>
@@ -489,7 +495,7 @@ function semHTML(doc, extra = "") {
 // ---------------------------------------------------------------- estado
 const S = {
   view: "resumen", fuente: "demo", asistente: null, informe: null, documentos: [], base: {}, local: {}, items: [], sel: null,
-  f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "" },
+  f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "", orden: "documento" },
 };
 
 function preparar(informe, documentos, base, fuente) {
@@ -525,7 +531,7 @@ function preparar(informe, documentos, base, fuente) {
   S.codigos = [...codigos].sort();
   S.sinAuditar = S.codigos.filter((c) => !conAlgo.has(c));
   $("#demo-note").hidden = fuente !== "demo";
-  $("#entregar").hidden = $("#informe").hidden = !conEntrega();
+  $("#entregar").hidden = $("#informe").hidden = !conServidor();
   $("#informe").title = TITULO_INFORME;
   S.sel = null;
   render();
@@ -542,7 +548,6 @@ function estadoDe(it) {
   return it.h.revision_humana || "pendiente";
 }
 const esAviso = (it) => it.h.veredicto !== "Cumple";
-const revisado = (e) => e !== "pendiente";
 function decisionDe(it) { return it.clave in S.local ? S.local[it.clave] : S.base[it.clave] || null; }
 // Lo que se pinta: el aviso con la corrección del revisor puesta (como src/informe/revision.aplicar). La clave no cambia.
 function efectivo(it) {
@@ -572,17 +577,22 @@ function decidir(it, estado) {
   return true;
 }
 function deshacer(it) { S.local[it.clave] = null; store.set(S.claveLocal, S.local); toast("Decisión deshecha"); sincronizar(it, "pendiente"); }
+// Lo que habla con el servidor (decisiones, corregir, entrega, informe) solo vale si la página enseña SUS salidas:
+// con la demo o con una carpeta abierta a mano, los avisos son de otro informe y acabarían en el revision.json del servidor.
+const conServidor = () => Boolean(S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";
 // Con web/servidor.py la decisión también va a salidas/revision.json (la misma que usa el panel de Streamlit).
 // Si falla, se queda en este navegador y se puede exportar igual: la revisión nunca se bloquea por el servidor.
 async function sincronizar(it, estado, revisor = "", comentario = "") {
-  if (!S.servidor) return false;
+  if (!conServidor()) return false;
   try {
+    // Solo el rechazo del propio fetch es «sin conexión»; cualquier otro fallo enseña su mensaje
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) });
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
+      .catch(() => { throw new Error("Sin conexión con el servidor: la decisión queda solo en este navegador"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error);
+    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);
     return true;
-  } catch (e) { toast((e && e.message) || "Sin conexión con el servidor: la decisión queda solo en este navegador"); return false; }
+  } catch (e) { toast(e.message); return false; }
 }
 function exportar() {
   const todas = { ...S.base };
@@ -605,14 +615,14 @@ const ALCANCES = {
   aprobados: { t: "Solo lo aprobado",
     d: "Solo los avisos «No cumple» aprobados, con o sin cambios. Lo que sigue por revisar y lo rechazado no salen." },
 };
-// Solo con el servidor y sus salidas: con la demo o una carpeta abierta a mano la entrega escribiría en otra parte
-const conEntrega = () => Boolean(S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";
 // Enlace a GET /api/informe.html (barra lateral y Resumen): el informe regenerado con las decisiones de revision.json
 const TITULO_INFORME = "Abre en otra pestaña el informe regenerado ahora con lo guardado en el servidor (revision.json): lo que solo está en este navegador no sale";
 const ENTREGA = { alcance: "todo", filas: null, faltan: [], estado: "listo", error: "", resultado: null };
+// Lo que enseña el diálogo cuando el propio fetch falla (la red, no el servidor)
+const sinConexion = () => { throw new Error("Sin conexión con el servidor"); };
 // Decisiones de este navegador que el servidor no tiene (la entrega solo ve salidas/revision.json)
 async function sinSincronizar() {
-  const r = await fetch(S.fuente + "revision.json", { cache: "no-store" });
+  const r = await fetch(S.fuente + "revision.json", { cache: "no-store" }).catch(sinConexion);
   if (!r.ok && r.status !== 404) throw new Error("No se ha podido leer revision.json del servidor");
   const servidor = r.ok ? await r.json() : (await r.text(), {});  // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
   S.base = servidor;
@@ -620,16 +630,16 @@ async function sinSincronizar() {
   return Object.entries(S.local).filter(([k, d]) => hay.has(k) && (d ? servidor[k]?.estado !== d.estado : k in servidor)).map(([k]) => k);
 }
 async function abrirEntrega() {
-  if (!conEntrega()) return;
+  if (!conServidor()) return;
   Object.assign(ENTREGA, { filas: null, faltan: [], estado: "cargando", error: "", resultado: null });
   pintarEntrega();
   $("#entrega").showModal();
   try {
-    const [faltan, r] = await Promise.all([sinSincronizar(), fetch("api/resumen", { cache: "no-store" })]);
+    const [faltan, r] = await Promise.all([sinSincronizar(), fetch("api/resumen", { cache: "no-store" }).catch(sinConexion)]);
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || "No se ha podido leer el resumen del servidor");
     Object.assign(ENTREGA, { faltan, filas: c.filas_csv, estado: "listo" });
-  } catch (e) { Object.assign(ENTREGA, { estado: "error", error: (e && e.message) || "Sin conexión con el servidor" }); }
+  } catch (e) { Object.assign(ENTREGA, { estado: "error", error: e.message }); }
   pintarEntrega();
 }
 async function reenviarDecisiones() {
@@ -646,11 +656,11 @@ async function generarEntrega() {
   ENTREGA.estado = "enviando"; ENTREGA.error = ""; pintarEntrega();
   try {
     const r = await fetch("api/entrega", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ alcance: ENTREGA.alcance }) });
+      body: JSON.stringify({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
     Object.assign(ENTREGA, { estado: "hecho", resultado: c });
-  } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: (e && e.message) || "Sin conexión con el servidor" }); }
+  } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: e.message }); }
   pintarEntrega();
 }
 function pintarEntrega() {
@@ -744,7 +754,7 @@ function vResumen() {
   const avisosDe = (doc) => avisos.filter((it) => it.documento === doc).length;
   const boton = pend ? `<button class="btn primary big" data-go="revisar">${rev ? "Seguir revisando" : "Empezar a revisar"}</button>`
     : avisos.length ? `<button class="btn primary big" data-go="exportar">Exportar revisión</button>` : "";
-  const entrega = avisos.length && conEntrega() ? `<button class="btn big" data-go="entregar">Generar entrega revisada</button>
+  const entrega = avisos.length && conServidor() ? `<button class="btn big" data-go="entregar">Generar entrega revisada</button>
     <a class="btn big" data-go="informe" href="api/informe.html" target="_blank" rel="noopener" title="${esc(TITULO_INFORME)}">Informe con tus decisiones</a>` : "";
   $("#view").innerHTML = `<div class="page home">
     <h1 class="num">${titulo}</h1>
@@ -776,7 +786,7 @@ function vResumen() {
 
 function filtrados() {
   const q = normalizar(S.f.q);
-  return S.items.filter((it) => {
+  return ordenar(S.items.filter((it) => {
     if (!S.f.cumple && !esAviso(it)) return false;
     const e = estadoDe(it);
     if (S.f.estado === "pendiente" && e !== "pendiente") return false;
@@ -788,7 +798,23 @@ function filtrados() {
     if (S.f.clausula && v.clausula !== S.f.clausula) return false;
     if (q && !normalizar(`${it.documento} ${it.ubicacion} ${v.ubicacion} ${v.justificacion} ${v.clausula}`).includes(q)) return false;
     return true;
-  }).sort((a, b) => a.familia.localeCompare(b.familia) || a.documento.localeCompare(b.documento) || a.i - b.i);
+  }), S.f.orden);
+}
+// Orden de la lista (solo el orden: no cambia ningún dato). Cada orden dice también por qué se agrupa la lista.
+const ORDENES = { documento: "Por documento", gravedad: "Por gravedad", clausula: "Por cláusula" };
+const GRAVEDAD = ["No cumple", "Inconsistencia", "Trazabilidad incorrecta", "Cobertura faltante", "No verificable"];
+function grupoDe(it, v, orden) {  // [clave del grupo, título, subtítulo]
+  if (orden === "gravedad") return it.h.veredicto === "Cumple" ? ["Cumple", "Cumple", "Comprobaciones conformes"] : [v.tipo, v.tipo, TIPO_FRASE[v.tipo] || ""];
+  if (orden === "clausula") return [v.clausula, v.clausula === "—" ? "Sin cláusula" : v.clausula, CLAUSULAS[v.clausula] || "Referencia rota o sin punto aplicable"];
+  return [it.documento, it.documento || "Sin documento", (S.docInfo[it.documento] || {}).titulo || nombreFamilia(it.familia)];
+}
+function ordenar(lista, orden) {
+  const base = (a, b) => a.it.familia.localeCompare(b.it.familia) || a.it.documento.localeCompare(b.it.documento) || a.it.i - b.it.i;
+  const rango = (x) => (x.it.h.veredicto === "Cumple" ? GRAVEDAD.length : GRAVEDAD.indexOf(x.v.tipo));
+  const rota = (x) => (x.v.clausula === "—" ? 1 : 0);  // «—» al final (localeCompare pondría «~» o «—» antes)
+  const cmp = orden === "gravedad" ? (a, b) => rango(a) - rango(b) || b.it.h.confianza - a.it.h.confianza || base(a, b)
+    : orden === "clausula" ? (a, b) => rota(a) - rota(b) || a.v.clausula.localeCompare(b.v.clausula) || base(a, b) : base;
+  return lista.map((it) => ({ it, v: efectivo(it) })).sort(cmp).map((x) => x.it);
 }
 function stClase(it, e) { return e === "pendiente" && it.h.veredicto === "Requiere revisión" ? "dudoso" : e; }
 function stIcono(e) { return e === "aprobado" || e === "corregido" ? ICO.ok : e === "rechazado" ? ICO.no : ""; }
@@ -801,7 +827,9 @@ function vAvisos() {
   $("#view").innerHTML = `<div class="split">
     <section class="listcol" aria-label="Lista de avisos">
       <div class="listhead">
-        <h1>${esc(titulo)} <span class="num" aria-live="polite">${plural(lista.length, "aviso", "avisos")}</span></h1>
+        <div class="lhtop"><h1>${esc(titulo)} <span class="num" aria-live="polite">${plural(lista.length, "aviso", "avisos")}</span></h1>
+          <label class="sr" for="forden">Orden</label>
+          <select id="forden" title="Orden de la lista">${Object.entries(ORDENES).map(([k, t]) => `<option value="${k}" ${S.f.orden === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
         <label class="sr" for="q">Buscar</label>
         <input id="q" name="q" class="search" type="search" placeholder="Buscar documento, ubicación o texto…" value="${esc(S.f.q)}" autocomplete="off" spellcheck="false">
         <div class="seg" role="group" aria-label="Estado">
@@ -825,6 +853,7 @@ function vAvisos() {
   document.querySelectorAll("[data-est]").forEach((b) => b.addEventListener("click", () => { S.f.estado = b.dataset.est; repintar(); }));
   $("#ftipo").addEventListener("change", (e) => { S.f.tipo = e.target.value; repintar(); });
   $("#fcumple").addEventListener("change", (e) => { S.f.cumple = e.target.checked; repintar(); });
+  $("#forden").addEventListener("change", (e) => { S.f.orden = e.target.value; vAvisos(); });  // el aviso elegido sigue elegido
   $("#quitar")?.addEventListener("click", () => { S.f.doc = ""; S.f.clausula = ""; S.f.familia = ""; repintar(); });
   $("#items").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) seleccionar(+b.dataset.i); });
   enlazarDetalle(lista);
@@ -836,14 +865,16 @@ function listaHTML(lista) {
     return `<div class="empty"><div><h2>${S.f.estado === "pendiente" && !hayFiltros ? "Todo revisado" : "Ningún aviso"}</h2>
       <p>${S.f.estado === "pendiente" && !hayFiltros ? "No queda nada por revisar. Exporta la revisión para guardarla." : "Prueba con otra búsqueda o cambia los filtros."}</p></div></div>`;
   }
-  let html = "", doc = null;
+  let html = "", grupo = null;
+  const porDoc = S.f.orden === "documento" || !ORDENES[S.f.orden];
   for (const it of lista) {
-    if (it.documento !== doc) { doc = it.documento; const info = S.docInfo[doc] || {};
-      html += `<div class="group"><b translate="no">${semHTML(doc)}${esc(doc || "Sin documento")}</b><span>${esc(info.titulo || nombreFamilia(it.familia))}</span></div>`; }
     const e = estadoDe(it), c = stClase(it, e), v = efectivo(it);
-    html += `<button class="item" data-i="${it.i}" aria-current="${it.i === S.sel}">
+    const [k, titulo, sub] = grupoDe(it, v, porDoc ? "documento" : S.f.orden);
+    if (k !== grupo) { grupo = k;
+      html += `<div class="group"><b translate="no">${porDoc ? semHTML(k) : ""}${esc(titulo)}</b><span>${esc(sub)}</span></div>`; }
+    html += `<button class="item" data-i="${it.i}" data-clave="${esc(it.clave)}" aria-current="${it.i === S.sel}">
       <span class="st ${c}" aria-hidden="true">${stIcono(e)}</span>
-      <span class="t1"><span>${esc(v.ubicacion)}</span><span translate="no">${esc(v.clausula === "—" ? "Sin cláusula" : v.clausula)}</span></span>
+      <span class="t1"><span>${porDoc ? "" : `<span translate="no">${semHTML(it.documento)}${esc(it.documento)}</span> · `}${esc(v.ubicacion)}</span><span translate="no">${esc(v.clausula === "—" ? "Sin cláusula" : v.clausula)}</span></span>
       <span class="t2">${esc(v.tipo)}${v.veredicto === "Requiere revisión" ? ", dudoso" : ""}<span class="sr">. ${esc(ESTADO[c] || e)}</span></span>
       <span class="t3">${esc(v.justificacion)}</span></button>`;
   }
@@ -906,11 +937,11 @@ function detalleHTML(lista) {
   <div class="actions"><div class="in">
     ${e === "pendiente" ? `<label class="sr" for="comentario">Comentario</label>
       <input id="comentario" name="comentario" type="text" placeholder="Añade un comentario si hace falta…" autocomplete="off" value="${esc(d?.comentario || "")}">
-      ${conEntrega() ? `<button class="btn" id="corregir" title="Cambiar tipo, cláusula, veredicto, ubicación o justificación">${ICO.lapiz}Corregir… <kbd>C</kbd></button>` : ""}
-      <button class="btn no" id="rechazar">Rechazar <kbd>R</kbd></button><button class="btn ok" id="aprobar">Aprobar <kbd>A</kbd></button>`
-    : `<div class="decided"><span class="st ${c}" aria-hidden="true">${stIcono(e)}</span><span><b>${esc(ESTADO[c] || e)}</b>
+      ${conServidor() ? `<button class="btn" id="corregir" title="Cambiar tipo, cláusula, veredicto, ubicación o justificación" aria-keyshortcuts="C">${ICO.lapiz}Corregir… <kbd aria-hidden="true">C</kbd></button>` : ""}
+      <button class="btn no" id="rechazar" aria-keyshortcuts="R">Rechazar <kbd aria-hidden="true">R</kbd></button><button class="btn ok" id="aprobar" aria-keyshortcuts="A">Aprobar <kbd aria-hidden="true">A</kbd></button>`
+    : `<div class="decided" id="decision" role="status"><span class="st ${c}" aria-hidden="true">${stIcono(e)}</span><span><b>${esc(ESTADO[c] || e)}</b>
         <span class="who">${d?.revisor ? "por " + esc(d.revisor) : ""}${cuando ? ", " + esc(cuando) : ""}${d?.comentario ? `. «${esc(d.comentario)}»` : ""}</span></span></div>
-      <button class="btn" id="deshacer">Deshacer <kbd>U</kbd></button>`}
+      <button class="btn" id="deshacer" aria-keyshortcuts="U">Deshacer <kbd aria-hidden="true">U</kbd></button>`}
   </div></div>`;
 }
 function enlazarDetalle(lista) {
@@ -952,12 +983,12 @@ function formCorreccion(it) {
       <label class="todo">${CAMPOS.justificacion}<textarea name="justificacion">${esc(o.justificacion)}</textarea></label>
     </div>
     <datalist id="corr-cl">${[...Object.keys(CLAUSULAS), "—"].map((k) => `<option value="${k}">${esc(CLAUSULAS[k] || "Sin punto aplicable (referencia rota)")}</option>`).join("")}</datalist>
-    <div class="alerta" id="corr-err" role="alert" hidden></div>
+    <div class="alerta mal" id="corr-err" role="alert" hidden></div>
     <div class="pie"><button class="btn" data-corr="cancelar">Cancelar</button><button class="btn ok" data-corr="guardar">Guardar corrección</button></div>
   </section>`;
 }
 function abrirCorreccion(it, lista) {
-  if (!conEntrega() || estadoDe(it) !== "pendiente" || $("#corr")) return;
+  if (!conServidor() || estadoDe(it) !== "pendiente" || $("#corr")) return;
   $("#detail .dwrap").insertAdjacentHTML("beforeend", formCorreccion(it));
   const f = $("#corr"), o = original(it);
   $("#corregir").hidden = true;
@@ -979,7 +1010,8 @@ async function guardarCorreccion(it, lista) {
   boton.disabled = true; err.hidden = true;
   try {
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) });
+      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
+      .catch(() => { throw new Error("Sin conexión con el servidor: la corrección no se ha guardado"); });
     const c = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
     const { clave, ...d } = c;  // lo que ha guardado el servidor (si no cambia nada de verdad, queda «aprobado»)
@@ -988,7 +1020,7 @@ async function guardarCorreccion(it, lista) {
     trasDecidir(it, lista);
   } catch (e) {
     boton.disabled = false;
-    fallo((e && e.message) && e.message !== "Failed to fetch" ? e.message : "Sin conexión con el servidor: la corrección no se ha guardado");
+    fallo(e.message);
   }
 }
 function seleccionar(i) { S.sel = i; const y = $("#items").scrollTop; vAvisos(); $("#items").scrollTop = y; $("#items [aria-current='true']")?.scrollIntoView({ block: "nearest" }); }
@@ -1070,7 +1102,6 @@ function simularCorreccion(it) {
   }
   return { modo: "corregir", antes: texto, sustituye: res, por: nuevo, sin_fuente: [] };
 }
-function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
 function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
 async function pedirAyuda(it, modo) {
   if (S.asistente === "simulado") {

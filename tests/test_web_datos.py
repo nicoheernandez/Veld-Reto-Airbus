@@ -350,7 +350,8 @@ def test_sin_informe_404(tmp_path, ruta):
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(url + ruta)
         assert e.value.code == 404 and set(json.loads(e.value.read())) == {"error"}
-        req = urllib.request.Request(url + "/api/entrega", data=b'{"alcance": "todo"}')
+        req = urllib.request.Request(url + "/api/entrega", data=b'{"alcance": "todo"}',
+                                     headers={"Content-Type": "application/json"})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         assert e.value.code == 404

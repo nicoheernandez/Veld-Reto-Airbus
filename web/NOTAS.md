@@ -34,7 +34,7 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - En Chrome con la ejecución real (75 documentos, 480 avisos), sobre una copia de `salidas/`: resumen, lista, detalle, cobertura, aprobar y deshacer (llegan a `revision.json`), sin errores de consola.
 
 ## Entrega revisada desde la página (27/11, parte 1 de la noche)
-- Botón «Generar entrega revisada» en la barra lateral y en el Resumen. Solo aparece con el servidor y sus salidas, nunca con la demo ni con una carpeta abierta a mano (`conEntrega`).
+- Botón «Generar entrega revisada» en la barra lateral y en el Resumen. Solo aparece con el servidor y sus salidas, nunca con la demo ni con una carpeta abierta a mano (`conServidor`).
 - Abre un `<dialog>` con los dos alcances del contrato, `todo` y `aprobados`, y sus filas, sacadas de `GET /api/resumen` (`filas_csv`).
 - Qué entra en cada alcance (`src/informe.elegir`): solo «No cumple», con las correcciones aplicadas y una fila por defecto. `todo` quita lo rechazado y deja lo que sigue por revisar; `aprobados` deja solo lo aprobado o corregido.
 - Antes de generar, la página relee `revision.json` del servidor. Si hay decisiones que solo están en este navegador, no deja generar hasta enviarlas («Enviar las decisiones al servidor»).
@@ -42,7 +42,7 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Probado en Edge contra la salida del corpus oculto: aprobados 3 filas, todo 528 con 1 rechazado, 409 con `respuestas_revisado.csv` abierto. `respuestas.csv` y `respuestas_entrega.csv` tienen el mismo hash antes y después.
 
 ## Corregir un aviso desde la página (27/11, parte 2 de la noche)
-- Botón «Corregir…» (tecla C) en la barra de acciones de un aviso pendiente. Solo aparece con el servidor y sus salidas (`conEntrega`), como la entrega.
+- Botón «Corregir…» (tecla C) en la barra de acciones de un aviso pendiente. Solo aparece con el servidor y sus salidas (`conServidor`), como la entrega.
 - El formulario sale bajo el detalle, sin repintarlo, con los valores actuales: tipo (los 5), veredicto, cláusula (IS.I.OR.200-260 o «—», con sugerencias), ubicación y justificación.
 - Se envía `POST /api/revision` con `estado: "corregido"`; en `correccion` va solo lo que cambia. Hace falta el nombre del revisor, como al aprobar, y sin ningún cambio no se envía nada.
 - 400 y 409: la frase del servidor sale junto al formulario y no se guarda nada en el navegador. Con 200 se guarda lo que devuelve el servidor y se pasa al siguiente pendiente, como al aprobar.
@@ -51,7 +51,31 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Probado en Edge con la salida del corpus oculto: el 400 por una cláusula mal escrita no guarda nada; la corrección queda en `revision.json` como «corregido»; la entrega «aprobados» da 1 fila con el tipo y la cláusula corregidos; al deshacer, `revision.json` vuelve a `{}`. Los hashes de `respuestas.csv` y `respuestas_entrega.csv` no cambian.
 
 ## Informe con tus decisiones (27/11, parte 3 de la noche)
-- Enlace «Informe con tus decisiones» en el Resumen, junto a los otros dos botones, y en la barra lateral. Solo aparece con el servidor y sus salidas (`conEntrega`).
+- Enlace «Informe con tus decisiones» en el Resumen, junto a los otros dos botones, y en la barra lateral. Solo aparece con el servidor y sus salidas (`conServidor`).
 - Abre `GET /api/informe.html` en otra pestaña (`target="_blank" rel="noopener"`). Su `title` avisa de que refleja lo guardado en el servidor (`revision.json`) y de que lo que solo está en el navegador no sale.
 - Probado en Edge: tras corregir SEC-REQ-011, el informe sale con la cláusula IS.I.OR.205, la justificación nueva y «revisión: corregido». Al deshacer, el informe vuelve a lo de Veld y `revision.json` a `{}`.
 - Arreglo de la parte 2: la tecla C llegaba al desplegable de tipo recién enfocado y lo cambiaba a «Cobertura faltante». Ahora hace `preventDefault`, y un test lo vigila.
+
+## Personalización (27/11, parte 4)
+- a) Selector «Orden» en la cabecera de la lista. Tres órdenes:
+  - Por documento: el de siempre y el que sale por defecto.
+  - Por gravedad: No cumple → Inconsistencia → Trazabilidad incorrecta → Cobertura faltante → No verificable; dentro de cada tipo, por confianza de mayor a menor; lo que cumple, al final.
+  - Por cláusula: de IS.I.OR.200 a IS.I.OR.260, con «—» al final.
+- La lista se agrupa por lo mismo que ordena. Fuera del orden por documento, cada aviso lleva su documento.
+- `ordenar` solo reordena una copia; usa los valores corregidos, como lo que se pinta. El aviso elegido sigue elegido al cambiar de orden.
+- Probado en Edge: los tres órdenes muestran los mismos 554 avisos; «Por documento» da el mismo orden que antes; ningún dato cambia; sin errores de JavaScript.
+- Arreglo: con una carpeta abierta a mano y el servidor encendido, las decisiones ya no se envían a `api/revision`. Los avisos son de otro informe y podían caer en otro hallazgo del `revision.json` del servidor. `conEntrega` se llama ahora `conServidor` y también la usa `sincronizar`.
+- Arreglo (`web/servidor.py`): `POST /api/revision` pasa por `_datos`, igual que la API de datos. Con `revision.json` abierto en otro programa, el servidor contesta 409 «revision.json está abierto en otro programa: ciérralo y repite»; antes cortaba la conexión y la página decía «Sin conexión». Sin informe, el 404 conserva su frase de siempre, sin rutas de la máquina. En `_datos`, `PermissionError` y `LookupError` comparten el 409.
+- Limpieza sin cambiar el comportamiento: fuera el código muerto (`huecos` estaba dos veces y `revisado` no se usaba). Los avisos del formulario de corregir y del diálogo de entrega comparten `.alerta` y `.pie`. En `tests/test_web.py`, un solo `_api`; `_post` es `_api` sobre `/api/revision`.
+- Pendiente para cuando entre el MR 69 (test de navegador): una sola `api()` para los `fetch` y que las teclas A/R/C/U pulsen el botón visible. Rompen aserciones que leen el texto del HTML, que antes tienen que pasar al test de navegador: en `tests/test_web.py`, `test_la_pagina_guarda_en_el_servidor_solo_si_lo_hay` (`fetch("api/revision"`), `test_la_pagina_entrega_solo_con_servidor_y_tras_confirmar` (`fetch("api/entrega"` solo en `generarEntrega`, `fetch("api/resumen"` en `abrirEntrega`), `test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo` (el cuerpo del alcance) y `test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor` (`fetch("api/revision"` dos veces, `if (!r.ok) throw` antes de `S.local[it.clave] = d` en `guardarCorreccion` y la tecla C con `preventDefault`). Aquí se quedan dos guardas sueltas: `api/entrega` solo desde el diálogo y `correccion` solo con «corregido».
+- Arreglo: sin red, aprobar, corregir, abrir la entrega y generarla enseñaban el mensaje del navegador («Failed to fetch» en Edge y Chromium, otro en Firefox y Safari). Ahora solo el rechazo del propio `fetch` cuenta como «Sin conexión…», con la frase de siempre de cada sitio; cualquier otro fallo enseña su mensaje. En `sincronizar`, un error sin frase da «El servidor ha respondido N», como en los demás. Probado en Edge contra el 8002: con `revision.json` bloqueado, aprobar y corregir enseñan la frase del 409; con el servidor parado, las cuatro acciones enseñan «Sin conexión…».
+- Accesibilidad, sin cambiar nada de lo que se ve:
+  - Aprobar, Rechazar, Corregir… y Deshacer llevan `aria-keyshortcuts`, y su `<kbd>` lleva `aria-hidden`, así que el nombre accesible es solo «Aprobar», etc.
+  - La decisión del detalle es `#decision` con `role="status"`.
+  - El contador de «Avisos» queda fuera del nombre: `aria-hidden` en el número, que pasa a ser la descripción (`aria-describedby`).
+  - Cada aviso de la lista lleva `data-clave`, la clave documento | ubicación | tipo de `revision.json`, igual a `clave()` del servidor. Es estable entre ejecuciones, pero no única: en el corpus oculto hay 554 avisos y 538 claves, porque los avisos con el mismo documento, ubicación y tipo comparten clave y decisión.
+- Arreglo e (`web/servidor.py`, contrato v1.3 §6): el servidor solo atiende a su propia página.
+  - Antes, desde cualquier web abierta en el navegador, un `fetch` no-cors con `text/plain` a `/api/revision` cambiaba `revision.json`, porque es una petición simple y no hay preflight. Lo mismo pasaba con `/api/entrega` (escribe los CSV) y `/api/ayuda` (gasta Azure). Con DNS rebinding se podía leer `informe.json`.
+  - Ahora, en GET y POST, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el de `--host`) con su puerto; si no, 403. En POST, además, un `Origin` ajeno da 403, y un `Content-Type` que no es `application/json` da 415. Sin `Origin` se acepta.
+  - Antes de responder, el servidor lee el cuerpo sin usarlo; si no, Windows corta la conexión.
+  - La página no cambia. En `tests/test_web_datos.py`, el POST de `test_sin_informe_404` ahora manda `application/json`; antes no mandaba ninguno, y urllib ponía form-urlencoded.
