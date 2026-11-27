@@ -353,8 +353,6 @@ porque los datos del reto no se suben al repo.
   la mañana.
 - Visión estable entre pasadas sin falsos positivos nuevos (§10).
 - Estimar la precisión fuera de la clave revisando 30 filas a mano.
-- Ayuda con IA en Veld («Explícamelo en sencillo», «Redacta la corrección»). La interfaz ya está preparada; falta el
-  servicio, que debe pasar al LLM solo la evidencia del aviso y validar la respuesta con un esquema.
 
 **Cómo se llevaría a producción**
 - **Ejecución:** cada documento en paralelo y con caché por hash (§3.8). Un documento nuevo o cambiado solo paga lo
