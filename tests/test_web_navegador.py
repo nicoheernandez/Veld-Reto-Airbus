@@ -4,6 +4,8 @@ Cada test tiene su propia copia de fixtures/veld/salida_demo, su servidor y su n
 y no dependen del orden. Navegador: Chromium de Playwright por defecto; VELD_NAVEGADOR=msedge (o chrome) usa el canal
 instalado en el equipo, y VELD_NAVEGADOR=firefox o webkit, esos motores.
 Selectores por rol y nombre accesible o por id; se espera a elementos concretos, nunca a «networkidle» ni con sleep.
+Si el navegador no se puede lanzar (Chromium sin descargar, Edge ausente), los tests se saltan con el motivo y la solución.
+Antes de pulsar un aviso se comprueba que su justificación sale una sola vez en la lista (en el corpus real se repiten).
 """
 
 import json
@@ -17,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("playwright")
+from playwright.sync_api import Error as ErrorPlaywright  # noqa: E402
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
 from src.config import FIXTURES  # noqa: E402
@@ -26,6 +29,20 @@ from src.informe.revision import ARCHIVO, clave  # noqa: E402
 from web.servidor import crear_manejador  # noqa: E402
 
 REVISOR = "Revisora de prueba"
+
+
+def no_arranca(nombre, error):
+    """Motivo del skip cuando el navegador no se puede lanzar: qué ha pasado y cómo arreglarlo."""
+    motivo = (str(error).strip().splitlines() or [type(error).__name__])[0]
+    if nombre == "chromium":
+        solucion = ("python -m playwright install chromium (la descarga ocupa unos 750 MB) o VELD_NAVEGADOR=msedge, "
+                    "que usa el Edge instalado y no necesita descargar nada")
+    elif nombre in ("firefox", "webkit"):
+        solucion = f"python -m playwright install {nombre}"
+    else:
+        solucion = (f"instala {nombre} en el equipo o usa el Chromium de Playwright "
+                    "(quita VELD_NAVEGADOR y ejecuta python -m playwright install chromium)")
+    return f"No se puede lanzar el navegador {nombre!r}: {motivo}. Solución: {solucion}"
 
 
 @pytest.fixture
@@ -44,7 +61,10 @@ def veld(tmp_path):
         with sync_playwright() as p:
             nombre = os.environ.get("VELD_NAVEGADOR", "").strip().lower() or "chromium"
             motor = getattr(p, nombre) if nombre in ("firefox", "webkit") else p.chromium
-            navegador = motor.launch(channel=None if nombre in ("chromium", "firefox", "webkit") else nombre)
+            try:
+                navegador = motor.launch(channel=None if nombre in ("chromium", "firefox", "webkit") else nombre)
+            except ErrorPlaywright as e:
+                pytest.skip(no_arranca(nombre, e))
             page = navegador.new_page()
             page.set_default_timeout(15_000)
             errores = []
@@ -73,13 +93,28 @@ def abrir(v):
     expect(page.locator("#demo-note"), "La página enseña la demo incrustada en vez de los datos del servidor").to_be_hidden()
     page.get_by_role("navigation", name="Secciones").get_by_role("button", name=re.compile(r"^Avisos")).click()
     page.get_by_role("group", name="Estado").get_by_role("button", name="Todos", exact=True).click()
-    expect(page.get_by_role("button", name=v.justificacion), "El aviso no sale en la lista de avisos").to_be_visible()
+    aviso(v)
+
+
+def aviso(v):
+    """El botón del aviso en la lista, tras comprobar que su justificación sale exactamente una vez.
+
+    Se cuenta antes de actuar para que un duplicado falle con un mensaje claro y no con el error de modo estricto de
+    Playwright. En el corpus real hay justificaciones repetidas y data-clave tampoco es única.
+    """
+    botones = v.page.get_by_role("button", name=v.justificacion)
+    expect(botones.first, "El aviso no sale en la lista de avisos").to_be_visible()
+    n = botones.count()
+    texto = v.justificacion if len(v.justificacion) <= 80 else v.justificacion[:79] + "…"
+    assert n == 1, (f'La justificación "{texto}" sale {n} veces en la lista: el test no sabe qué aviso pulsar. '
+                    "Elige en la fixture un aviso con justificación única")
+    return botones
 
 
 def decidir(v, boton):
     """Selecciona el aviso, pulsa «Aprobar», «Rechazar» o «Deshacer» y espera a que el servidor conteste."""
     page = v.page
-    page.get_by_role("button", name=v.justificacion).click()
+    aviso(v).click()
     expect(page.get_by_role("heading", level=1, name=v.ubicacion, exact=True),
            f"Al pulsar el aviso, el detalle no enseña {v.ubicacion}").to_be_visible()
     with page.expect_response(lambda r: r.url.endswith("/api/revision") and r.request.method == "POST") as r:
@@ -90,7 +125,7 @@ def decidir(v, boton):
 def test_la_pagina_carga_sin_errores_de_javascript(veld):
     page = veld.page
     abrir(veld)
-    page.get_by_role("button", name=veld.justificacion).click()
+    aviso(veld).click()
     expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
            "El detalle de un aviso pendiente no ofrece Aprobar").to_be_visible()
     page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Cobertura").click()
@@ -110,8 +145,7 @@ def test_aprobar_con_revisor_lo_guarda_en_revision_json(veld):
     d = decisiones[veld.clave]
     assert d["estado"] == "aprobado", f"Se guardó con estado {d['estado']!r} en vez de 'aprobado'"
     assert d["revisor"] == REVISOR, f"Se guardó con revisor {d['revisor']!r} en vez de {REVISOR!r}"
-    expect(page.get_by_role("button", name=veld.justificacion),
-           "En la lista, el aviso no aparece como Aprobado").to_have_accessible_name(re.compile("Aprobado"))
+    expect(aviso(veld), "En la lista, el aviso no aparece como Aprobado").to_have_accessible_name(re.compile("Aprobado"))
     assert veld.errores == [], f"Errores de JavaScript al aprobar: {veld.errores}"
 
 
@@ -125,8 +159,7 @@ def test_deshacer_quita_la_decision(veld):
     decidir(veld, "Deshacer")
     decisiones = json.loads(ruta.read_text(encoding="utf-8"))
     assert veld.clave not in decisiones, f"Tras deshacer, revision.json sigue teniendo {veld.clave!r}: {decisiones}"
-    expect(page.get_by_role("button", name=veld.justificacion),
-           "En la lista, el aviso no vuelve a Por revisar").to_have_accessible_name(re.compile("Por revisar"))
+    expect(aviso(veld), "En la lista, el aviso no vuelve a Por revisar").to_have_accessible_name(re.compile("Por revisar"))
     expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
            "Tras deshacer, el detalle no vuelve a ofrecer Aprobar").to_be_visible()
     assert veld.errores == [], f"Errores de JavaScript al deshacer: {veld.errores}"
