@@ -624,7 +624,7 @@ const sinConexion = () => { throw new Error("Sin conexión con el servidor"); };
 async function sinSincronizar() {
   const r = await fetch(S.fuente + "revision.json", { cache: "no-store" }).catch(sinConexion);
   if (!r.ok && r.status !== 404) throw new Error("No se ha podido leer revision.json del servidor");
-  const servidor = r.ok ? await r.json() : {};
+  const servidor = r.ok ? await r.json() : (await r.text(), {});  // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
   S.base = servidor;
   const hay = new Set(S.items.map((it) => it.clave));
   return Object.entries(S.local).filter(([k, d]) => hay.has(k) && (d ? servidor[k]?.estado !== d.estado : k in servidor)).map(([k]) => k);
@@ -1171,9 +1171,10 @@ async function cargarServidor() {
   for (const base of ["../salidas/", "salidas/", "./"]) {
     try {
       const r = await fetch(base + "informe.json", { cache: "no-store" });
-      if (!r.ok) continue;
+      if (!r.ok) { await r.text(); continue; }  // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
       const informe = await r.json();
-      const opc = async (n, d) => { try { const x = await fetch(base + n, { cache: "no-store" }); return x.ok ? await x.json() : d; } catch { return d; } };
+      // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
+      const opc = async (n, d) => { try { const x = await fetch(base + n, { cache: "no-store" }); return x.ok ? await x.json() : (await x.text(), d); } catch { return d; } };
       return { informe, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
     } catch { /* abierto como archivo o sin servidor */ }
   }
