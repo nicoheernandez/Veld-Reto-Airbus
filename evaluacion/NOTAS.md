@@ -138,3 +138,26 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 
 ## Decisiones
 - La cobertura de la extracción usa `claves()` del `puntuar.py` oficial: una sola definición de «casar».
+
+## Coste por ejecución
+Auditor del 26/11, de `datos/costes/auditor.jsonl` (hora del log, UTC; en hora local +1). Una ejecución = líneas con menos de 5 min entre sí, separadas además por su id de `ejecucion`. El razonamiento se registra en `reasoning_tokens`, pero ya está contado dentro de la salida (`completion_tokens`): se cobra una vez, no se suma.
+
+| Inicio (UTC) | Qué | Llamadas | Entrada | Cacheados | Salida (razonamiento) | Coste |
+| --- | --- | --- | --- | --- | --- | --- |
+| 09:51 | 1 pasada | 53 | 471 363 | 446 886 (95 %) | 18 022 (2 062) | 0,27 $ |
+| 10:02–10:08 | pruebas de concurrencia 4/8/12 (3 pasadas de 53) | 159 | 1 414 089 | 1 413 612 (100 %) | 55 987 (6 136) | 0,70 $ |
+| 10:20 | 1 pasada | 37 | 391 009 | 368 255 (94 %) | 14 304 (988) | 0,23 $ |
+| 13:08–13:18 | 3 pasadas (304 + 315 + 11; la de 11 sin caché) | 630 | 5 279 213 | 5 051 848 (96 %) | 80 443 (12 478) | 1,76 $ |
+
+En las pruebas de concurrencia el 80 % del coste es salida (0,56 de 0,70 $), porque repiten los mismos lotes con la caché al 100 %. La diferencia con las 13:08 es de volumen (630 frente a 159 llamadas), no de caché ni de razonamiento: entrada sin caché 0,45 $ + cacheada 0,51 $ + salida 0,80 $.
+
+| Modelo | Entrada | Entrada cacheada | Salida (con razonamiento) |
+| --- | --- | --- | --- |
+| gpt-6.1-sol (auditor) | 2 $/M | 0,10 $/M | 10 $/M |
+
+Precios según fuentes públicas, BenchLM y dev.to, 26 nov; no es la tarifa oficial de Azure.
+
+- **Visión (figuras):** < 0,001 $ por documento (estimación con gpt-6-luna).
+- **OCR:** no incluido. Usamos Document Intelligence `prebuilt-layout` (no Read) para los 13 escaneados (`MODELO_OCR` en `src/agentes/extractor.py`).
+
+**Conclusión:** una pasada completa del auditor (75 PDF, 304 llamadas): 0,78 $ ≈ 0,01 $ por documento. El 1,6 $ citado antes sumaba varias pasadas.
