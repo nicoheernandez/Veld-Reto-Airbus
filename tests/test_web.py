@@ -45,14 +45,19 @@ def _get(url):
         return e.code, e.read()
 
 
-def _post(url, cuerpo):
-    datos = cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
-    req = urllib.request.Request(url + "/api/revision", data=datos, headers={"Content-Type": "application/json"})
+def _api(url, ruta, cuerpo=None):
+    """GET sin cuerpo; con cuerpo, POST en JSON (los bytes van tal cual). Devuelve (código, JSON de la respuesta)."""
+    datos = None if cuerpo is None else cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
+    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
+
+
+def _post(url, cuerpo):
+    return _api(url, "/api/revision", cuerpo)
 
 
 # ---------------------------------------------------------------- Lo que se sirve
@@ -221,16 +226,6 @@ def test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo
     # fuera de los comentarios, la página solo nombra los CSV revisados
     codigo = "\n".join(linea for linea in html.splitlines() if not linea.lstrip().startswith("//"))
     assert set(re.findall(r"respuestas[\w]*\.csv", codigo)) == {datos.REVISADO, datos.ENTREGA_REVISADO}
-
-
-def _api(url, ruta, cuerpo=None):
-    datos = None if cuerpo is None else json.dumps(cuerpo).encode()
-    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req) as r:
-            return r.status, json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
 
 
 def test_lo_que_dice_el_dialogo_de_cada_alcance_es_lo_que_entrega_el_servidor(web):

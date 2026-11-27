@@ -214,6 +214,13 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .actions input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
 .actions input::placeholder { color: var(--muted); }
 
+/* ---------- avisos y botonera de los formularios (corregir un aviso y entrega revisada) ---------- */
+.alerta { padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14px; line-height: 1.5; }
+.alerta.mal { background: var(--no-soft); }
+.alerta.bien { background: var(--ok-soft); }
+.alerta b { font-weight: 600; }
+.pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
 /* ---------- corregir un aviso (POST api/revision «corregido») ---------- */
 .corr { margin: 8px 0 0; padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--paper); scroll-margin-bottom: 90px; }
 .corr h2 { font-size: 17px; color: var(--text); margin: 0 0 4px; }
@@ -226,8 +233,8 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .corr select { appearance: auto; cursor: pointer; }
 .corr textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
 .corr .cambiado { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.corr .alerta { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--no-soft); font-size: 14px; }
-.corr .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.corr .alerta { margin-top: 14px; }
+.corr .pie { margin-top: 16px; }
 .cambios { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
 .cambios dt { color: var(--muted); }
 .cambios dd { margin: 0; }
@@ -304,14 +311,10 @@ button.cell:active { transform: scale(.92); }
 .dlg .opc b { font-weight: 600; }
 .dlg .opc .n { font-weight: 600; white-space: nowrap; }
 .dlg .opc small { grid-column: 2 / 4; color: var(--muted); font-size: 13px; line-height: 1.45; }
-.dlg .alerta { padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14px; line-height: 1.5; }
-.dlg .alerta.mal { background: var(--no-soft); }
-.dlg .alerta.bien { background: var(--ok-soft); }
-.dlg .alerta b { font-weight: 600; }
 .dlg ul { margin: -6px 0 0; padding-left: 20px; font-size: 14px; }
 .dlg .alerta ul { margin: 6px 0 0; padding-left: 18px; }
 .dlg code { font: 13px/1.4 var(--mono); }
-.dlg .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.dlg .pie { padding-top: 4px; }
 
 /* ---------- ayuda de Veld ---------- */
 .ayuda { margin: -16px 0 36px; }
@@ -545,7 +548,6 @@ function estadoDe(it) {
   return it.h.revision_humana || "pendiente";
 }
 const esAviso = (it) => it.h.veredicto !== "Cumple";
-const revisado = (e) => e !== "pendiente";
 function decisionDe(it) { return it.clave in S.local ? S.local[it.clave] : S.base[it.clave] || null; }
 // Lo que se pinta: el aviso con la corrección del revisor puesta (como src/informe/revision.aplicar). La clave no cambia.
 function efectivo(it) {
@@ -977,7 +979,7 @@ function formCorreccion(it) {
       <label class="todo">${CAMPOS.justificacion}<textarea name="justificacion">${esc(o.justificacion)}</textarea></label>
     </div>
     <datalist id="corr-cl">${[...Object.keys(CLAUSULAS), "—"].map((k) => `<option value="${k}">${esc(CLAUSULAS[k] || "Sin punto aplicable (referencia rota)")}</option>`).join("")}</datalist>
-    <div class="alerta" id="corr-err" role="alert" hidden></div>
+    <div class="alerta mal" id="corr-err" role="alert" hidden></div>
     <div class="pie"><button class="btn" data-corr="cancelar">Cancelar</button><button class="btn ok" data-corr="guardar">Guardar corrección</button></div>
   </section>`;
 }
@@ -1095,7 +1097,6 @@ function simularCorreccion(it) {
   }
   return { modo: "corregir", antes: texto, sustituye: res, por: nuevo, sin_fuente: [] };
 }
-function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
 function huecos(s) { return esc(s).replace(/\[([^\]]+)\]/g, '<span class="hueco">[$1]</span>'); }
 async function pedirAyuda(it, modo) {
   if (S.asistente === "simulado") {
