@@ -10,7 +10,8 @@ python -m pytest -q tests/test_web.py                  # un solo archivo
 Abren Veld en un navegador de verdad con Playwright: cargan la página, aprueban un aviso y deshacen la decisión. Cada test trabaja sobre su propia copia de `fixtures/veld/salida_demo`, así que no tocan `datos/` ni `salidas/`.
 
 - **Sin Playwright instalado**, se saltan solos y la suite sigue en verde.
-- **Si el navegador no se puede lanzar** (Chromium sin descargar o Edge ausente), también se saltan, y el motivo dice qué falta y cómo arreglarlo. Para ver ese motivo, añade `-rs`.
+- **Si el navegador no está instalado** (Chromium sin descargar o Edge ausente), también se saltan, y el motivo dice qué falta y cómo arreglarlo. Para ver ese motivo, añade `-rs`.
+- **Si el navegador está instalado pero no arranca** por otro motivo, los tests fallan con el mensaje original de Playwright: no se esconde detrás de un skip.
 
 Para ejecutarlos, instala Playwright y elige navegador:
 

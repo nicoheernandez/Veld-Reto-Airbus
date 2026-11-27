@@ -4,7 +4,8 @@ Cada test tiene su propia copia de fixtures/veld/salida_demo, su servidor y su n
 y no dependen del orden. Navegador: Chromium de Playwright por defecto; VELD_NAVEGADOR=msedge (o chrome) usa el canal
 instalado en el equipo, y VELD_NAVEGADOR=firefox o webkit, esos motores.
 Selectores por rol y nombre accesible o por id; se espera a elementos concretos, nunca a «networkidle» ni con sleep.
-Si el navegador no se puede lanzar (Chromium sin descargar, Edge ausente), los tests se saltan con el motivo y la solución.
+Si el navegador no está instalado (Chromium sin descargar, Edge ausente), los tests se saltan con el motivo y la
+solución; cualquier otro error al lanzarlo hace fallar el test con el mensaje original.
 Antes de pulsar un aviso se comprueba que su justificación sale una sola vez en la lista (en el corpus real se repiten).
 """
 
@@ -29,6 +30,14 @@ from src.informe.revision import ARCHIVO, clave  # noqa: E402
 from web.servidor import crear_manejador  # noqa: E402
 
 REVISOR = "Revisora de prueba"
+# Lo que dice Playwright cuando falta el navegador: Chromium sin descargar ("Executable doesn't exist at …") o un canal
+# del sistema ausente ("Chromium distribution 'msedge' is not found at …"). Cualquier otro error al lanzar es un fallo.
+NO_INSTALADO = ("Executable doesn't exist", "is not found")
+
+
+def no_instalado(error):
+    """True si el error al lanzar el navegador se debe a que no está instalado (y entonces el test se salta)."""
+    return any(texto in str(error) for texto in NO_INSTALADO)
 
 
 def no_arranca(nombre, error):
@@ -64,7 +73,10 @@ def veld(tmp_path):
             try:
                 navegador = motor.launch(channel=None if nombre in ("chromium", "firefox", "webkit") else nombre)
             except ErrorPlaywright as e:
-                pytest.skip(no_arranca(nombre, e))
+                if no_instalado(e):
+                    pytest.skip(no_arranca(nombre, e))
+                pytest.fail(f"No se puede lanzar el navegador {nombre!r} y no es por falta de instalación: {e}",
+                            pytrace=False)
             page = navegador.new_page()
             page.set_default_timeout(15_000)
             errores = []
