@@ -528,7 +528,7 @@ function preparar(informe, documentos, base, fuente) {
   S.codigos = [...codigos].sort();
   S.sinAuditar = S.codigos.filter((c) => !conAlgo.has(c));
   $("#demo-note").hidden = fuente !== "demo";
-  $("#entregar").hidden = $("#informe").hidden = !conEntrega();
+  $("#entregar").hidden = $("#informe").hidden = !conServidor();
   $("#informe").title = TITULO_INFORME;
   S.sel = null;
   render();
@@ -575,10 +575,13 @@ function decidir(it, estado) {
   return true;
 }
 function deshacer(it) { S.local[it.clave] = null; store.set(S.claveLocal, S.local); toast("Decisión deshecha"); sincronizar(it, "pendiente"); }
+// Lo que habla con el servidor (decisiones, corregir, entrega, informe) solo vale si la página enseña SUS salidas:
+// con la demo o con una carpeta abierta a mano, los avisos son de otro informe y acabarían en el revision.json del servidor.
+const conServidor = () => Boolean(S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";
 // Con web/servidor.py la decisión también va a salidas/revision.json (la misma que usa el panel de Streamlit).
 // Si falla, se queda en este navegador y se puede exportar igual: la revisión nunca se bloquea por el servidor.
 async function sincronizar(it, estado, revisor = "", comentario = "") {
-  if (!S.servidor) return false;
+  if (!conServidor()) return false;
   try {
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) });
@@ -608,8 +611,6 @@ const ALCANCES = {
   aprobados: { t: "Solo lo aprobado",
     d: "Solo los avisos «No cumple» aprobados, con o sin cambios. Lo que sigue por revisar y lo rechazado no salen." },
 };
-// Solo con el servidor y sus salidas: con la demo o una carpeta abierta a mano la entrega escribiría en otra parte
-const conEntrega = () => Boolean(S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";
 // Enlace a GET /api/informe.html (barra lateral y Resumen): el informe regenerado con las decisiones de revision.json
 const TITULO_INFORME = "Abre en otra pestaña el informe regenerado ahora con lo guardado en el servidor (revision.json): lo que solo está en este navegador no sale";
 const ENTREGA = { alcance: "todo", filas: null, faltan: [], estado: "listo", error: "", resultado: null };
@@ -623,7 +624,7 @@ async function sinSincronizar() {
   return Object.entries(S.local).filter(([k, d]) => hay.has(k) && (d ? servidor[k]?.estado !== d.estado : k in servidor)).map(([k]) => k);
 }
 async function abrirEntrega() {
-  if (!conEntrega()) return;
+  if (!conServidor()) return;
   Object.assign(ENTREGA, { filas: null, faltan: [], estado: "cargando", error: "", resultado: null });
   pintarEntrega();
   $("#entrega").showModal();
@@ -747,7 +748,7 @@ function vResumen() {
   const avisosDe = (doc) => avisos.filter((it) => it.documento === doc).length;
   const boton = pend ? `<button class="btn primary big" data-go="revisar">${rev ? "Seguir revisando" : "Empezar a revisar"}</button>`
     : avisos.length ? `<button class="btn primary big" data-go="exportar">Exportar revisión</button>` : "";
-  const entrega = avisos.length && conEntrega() ? `<button class="btn big" data-go="entregar">Generar entrega revisada</button>
+  const entrega = avisos.length && conServidor() ? `<button class="btn big" data-go="entregar">Generar entrega revisada</button>
     <a class="btn big" data-go="informe" href="api/informe.html" target="_blank" rel="noopener" title="${esc(TITULO_INFORME)}">Informe con tus decisiones</a>` : "";
   $("#view").innerHTML = `<div class="page home">
     <h1 class="num">${titulo}</h1>
@@ -930,7 +931,7 @@ function detalleHTML(lista) {
   <div class="actions"><div class="in">
     ${e === "pendiente" ? `<label class="sr" for="comentario">Comentario</label>
       <input id="comentario" name="comentario" type="text" placeholder="Añade un comentario si hace falta…" autocomplete="off" value="${esc(d?.comentario || "")}">
-      ${conEntrega() ? `<button class="btn" id="corregir" title="Cambiar tipo, cláusula, veredicto, ubicación o justificación">${ICO.lapiz}Corregir… <kbd>C</kbd></button>` : ""}
+      ${conServidor() ? `<button class="btn" id="corregir" title="Cambiar tipo, cláusula, veredicto, ubicación o justificación">${ICO.lapiz}Corregir… <kbd>C</kbd></button>` : ""}
       <button class="btn no" id="rechazar">Rechazar <kbd>R</kbd></button><button class="btn ok" id="aprobar">Aprobar <kbd>A</kbd></button>`
     : `<div class="decided"><span class="st ${c}" aria-hidden="true">${stIcono(e)}</span><span><b>${esc(ESTADO[c] || e)}</b>
         <span class="who">${d?.revisor ? "por " + esc(d.revisor) : ""}${cuando ? ", " + esc(cuando) : ""}${d?.comentario ? `. «${esc(d.comentario)}»` : ""}</span></span></div>
@@ -981,7 +982,7 @@ function formCorreccion(it) {
   </section>`;
 }
 function abrirCorreccion(it, lista) {
-  if (!conEntrega() || estadoDe(it) !== "pendiente" || $("#corr")) return;
+  if (!conServidor() || estadoDe(it) !== "pendiente" || $("#corr")) return;
   $("#detail .dwrap").insertAdjacentHTML("beforeend", formCorreccion(it));
   const f = $("#corr"), o = original(it);
   $("#corregir").hidden = true;

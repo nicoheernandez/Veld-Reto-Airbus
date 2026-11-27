@@ -34,7 +34,7 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - En Chrome con la ejecución real (75 documentos, 480 avisos), sobre una copia de `salidas/`: resumen, lista, detalle, cobertura, aprobar y deshacer (llegan a `revision.json`), sin errores de consola.
 
 ## Entrega revisada desde la página (27/11, parte 1 de la noche)
-- Botón «Generar entrega revisada» en la barra lateral y en el Resumen. Solo aparece con el servidor y sus salidas, nunca con la demo ni con una carpeta abierta a mano (`conEntrega`).
+- Botón «Generar entrega revisada» en la barra lateral y en el Resumen. Solo aparece con el servidor y sus salidas, nunca con la demo ni con una carpeta abierta a mano (`conServidor`).
 - Abre un `<dialog>` con los dos alcances del contrato, `todo` y `aprobados`, y sus filas, sacadas de `GET /api/resumen` (`filas_csv`).
 - Qué entra en cada alcance (`src/informe.elegir`): solo «No cumple», con las correcciones aplicadas y una fila por defecto. `todo` quita lo rechazado y deja lo que sigue por revisar; `aprobados` deja solo lo aprobado o corregido.
 - Antes de generar, la página relee `revision.json` del servidor. Si hay decisiones que solo están en este navegador, no deja generar hasta enviarlas («Enviar las decisiones al servidor»).
@@ -42,7 +42,7 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Probado en Edge contra la salida del corpus oculto: aprobados 3 filas, todo 528 con 1 rechazado, 409 con `respuestas_revisado.csv` abierto. `respuestas.csv` y `respuestas_entrega.csv` tienen el mismo hash antes y después.
 
 ## Corregir un aviso desde la página (27/11, parte 2 de la noche)
-- Botón «Corregir…» (tecla C) en la barra de acciones de un aviso pendiente. Solo aparece con el servidor y sus salidas (`conEntrega`), como la entrega.
+- Botón «Corregir…» (tecla C) en la barra de acciones de un aviso pendiente. Solo aparece con el servidor y sus salidas (`conServidor`), como la entrega.
 - El formulario sale bajo el detalle, sin repintarlo, con los valores actuales: tipo (los 5), veredicto, cláusula (IS.I.OR.200-260 o «—», con sugerencias), ubicación y justificación.
 - Se envía `POST /api/revision` con `estado: "corregido"`; en `correccion` va solo lo que cambia. Hace falta el nombre del revisor, como al aprobar, y sin ningún cambio no se envía nada.
 - 400 y 409: la frase del servidor sale junto al formulario y no se guarda nada en el navegador. Con 200 se guarda lo que devuelve el servidor y se pasa al siguiente pendiente, como al aprobar.
@@ -51,7 +51,7 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Probado en Edge con la salida del corpus oculto: el 400 por una cláusula mal escrita no guarda nada; la corrección queda en `revision.json` como «corregido»; la entrega «aprobados» da 1 fila con el tipo y la cláusula corregidos; al deshacer, `revision.json` vuelve a `{}`. Los hashes de `respuestas.csv` y `respuestas_entrega.csv` no cambian.
 
 ## Informe con tus decisiones (27/11, parte 3 de la noche)
-- Enlace «Informe con tus decisiones» en el Resumen, junto a los otros dos botones, y en la barra lateral. Solo aparece con el servidor y sus salidas (`conEntrega`).
+- Enlace «Informe con tus decisiones» en el Resumen, junto a los otros dos botones, y en la barra lateral. Solo aparece con el servidor y sus salidas (`conServidor`).
 - Abre `GET /api/informe.html` en otra pestaña (`target="_blank" rel="noopener"`). Su `title` avisa de que refleja lo guardado en el servidor (`revision.json`) y de que lo que solo está en el navegador no sale.
 - Probado en Edge: tras corregir SEC-REQ-011, el informe sale con la cláusula IS.I.OR.205, la justificación nueva y «revisión: corregido». Al deshacer, el informe vuelve a lo de Veld y `revision.json` a `{}`.
 - Arreglo de la parte 2: la tecla C llegaba al desplegable de tipo recién enfocado y lo cambiaba a «Cobertura faltante». Ahora hace `preventDefault`, y un test lo vigila.
@@ -64,3 +64,4 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - La lista se agrupa por lo mismo que ordena. Fuera del orden por documento, cada aviso lleva su documento.
 - `ordenar` solo reordena una copia; usa los valores corregidos, como lo que se pinta. El aviso elegido sigue elegido al cambiar de orden.
 - Probado en Edge: los tres órdenes muestran los mismos 554 avisos; «Por documento» da el mismo orden que antes; ningún dato cambia; sin errores de JavaScript.
+- Arreglo: con una carpeta abierta a mano y el servidor encendido, las decisiones ya no se envían a `api/revision`. Los avisos son de otro informe y podían caer en otro hallazgo del `revision.json` del servidor. `conEntrega` se llama ahora `conServidor` y también la usa `sincronizar`.

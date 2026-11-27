@@ -142,6 +142,17 @@ def test_la_pagina_guarda_en_el_servidor_solo_si_lo_hay():
     assert re.search(r"S\.servidor = true", html) and 'fetch("api/revision"' in html
 
 
+def test_con_una_carpeta_abierta_a_mano_las_decisiones_no_van_al_servidor():
+    """«Abrir carpeta» con el servidor encendido: los avisos son de otro informe; sus decisiones se quedan en el
+    navegador y no llegan al revision.json del servidor (podrían caer en otro hallazgo con el mismo id)."""
+    html = PAGINA.read_text(encoding="utf-8")
+    assert "if (!conServidor()) return false;" in _funcion(html, "sincronizar")
+    # S.servidor solo se pone al cargar y solo se consulta dentro de conServidor
+    assert sorted(re.findall(r"S\.servidor\b[^\n]*", html)) == sorted(
+        ["S.servidor = true;", 'S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";'])
+    assert re.search(r'preparar\(informe, [^;]*"carpeta"\);', html)  # la carpeta abierta a mano se marca como tal
+
+
 # ---------------------------------------------------------------- Entrega revisada desde la página (POST /api/entrega)
 
 
@@ -163,8 +174,8 @@ def test_la_pagina_entrega_solo_con_servidor_y_tras_confirmar():
     assert 'data-dlg="generar"' in _funcion(html, "pintarEntrega") and '<dialog class="dlg" id="entrega"' in html
     # el botón de la barra lateral nace oculto y solo se enseña con el servidor y sus salidas
     assert re.search(r'<button[^>]*id="entregar"[^>]*\bhidden\b', html)
-    assert re.search(r"conEntrega = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
-    assert re.search(r'\$\("#entregar"\)\.hidden = [^;]*!conEntrega\(\);', html) and "if (!conEntrega()) return;" in _funcion(html, "abrirEntrega")
+    assert re.search(r"conServidor = \(\) => Boolean\(S\.servidor\) && S\.fuente !== \"demo\" && S\.fuente !== \"carpeta\"", html)
+    assert re.search(r'\$\("#entregar"\)\.hidden = [^;]*!conServidor\(\);', html) and "if (!conServidor()) return;" in _funcion(html, "abrirEntrega")
     # las filas de cada opción salen de GET /api/resumen
     assert 'fetch("api/resumen"' in _funcion(html, "abrirEntrega") and "c.filas_csv" in _funcion(html, "abrirEntrega")
 
@@ -255,8 +266,8 @@ def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
     assert re.search(r'JSON\.stringify\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
     # en el navegador solo se guarda lo que el servidor ha aceptado (después de comprobar r.ok)
     assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
-    assert "if (!conEntrega()" in _funcion(html, "abrirCorreccion")
-    assert re.search(r'\$\{conEntrega\(\) \? `<button class="btn" id="corregir"', html)
+    assert "if (!conServidor()" in _funcion(html, "abrirCorreccion")
+    assert re.search(r'\$\{conServidor\(\) \? `<button class="btn" id="corregir"', html)
     # la tecla C no puede llegar al desplegable de tipo recién enfocado (lo cambiaría a «Cobertura faltante»)
     assert re.search(r'e\.key === "C"\)[^\n]*\{ e\.preventDefault\(\); abrirCorreccion\(', html)
 
@@ -290,8 +301,8 @@ def test_el_enlace_al_informe_solo_con_servidor_y_en_otra_pestana():
         assert 'target="_blank"' in a and 'rel="noopener"' in a
     # el de la barra lateral nace oculto; los dos solo se enseñan con el servidor y sus salidas
     assert re.search(r'<a [^>]*id="informe"[^>]*\bhidden\b', html)
-    assert '$("#entregar").hidden = $("#informe").hidden = !conEntrega();' in html
-    assert re.search(r"const entrega = avisos\.length && conEntrega\(\) \?[^;]*data-go=\"informe\"", html, re.S)
+    assert '$("#entregar").hidden = $("#informe").hidden = !conServidor();' in html
+    assert re.search(r"const entrega = avisos\.length && conServidor\(\) \?[^;]*data-go=\"informe\"", html, re.S)
     assert re.search(r'const TITULO_INFORME = "[^"]*guardado en el servidor', html)
     assert re.search(r"a\.btn \{[^}]*color: var\(--text\)", html)  # como los botones, no azul de enlace
 
