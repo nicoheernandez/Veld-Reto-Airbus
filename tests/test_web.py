@@ -45,10 +45,10 @@ def _get(url):
         return e.code, e.read()
 
 
-def _api(url, ruta, cuerpo=None):
+def _api(url, ruta, cuerpo=None, cabeceras=None):
     """GET sin cuerpo; con cuerpo, POST en JSON (los bytes van tal cual). Devuelve (código, JSON de la respuesta)."""
     datos = None if cuerpo is None else cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
-    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json", **(cabeceras or {})})
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read())
@@ -397,3 +397,70 @@ def test_la_decision_y_los_avisos_tienen_un_ancla_estable():
     # el contador de «Avisos» no entra en el nombre: va como descripción
     assert re.search(r'<button class="navi" data-view="avisos" aria-describedby="npend">[^\n]*'
                      r'Avisos<span class="n num" id="npend" aria-hidden="true"></span></button>', html)
+
+
+# ---------------------------------------------------------------- Solo su propia página (Host, Origin, Content-Type)
+
+APROBAR = {"id": "H-001", "documento": "DOC-A", "estado": "aprobado", "revisor": "Ana"}
+
+
+@pytest.mark.parametrize("ruta, cuerpo", [("/api/revision", APROBAR), ("/api/entrega", {"alcance": "todo"})])
+def test_un_post_desde_otra_web_da_403_y_no_escribe_nada(web, ruta, cuerpo):
+    url, carpeta = web
+    estado, r = _api(url, ruta, cuerpo, {"Origin": "http://otra-web.example"})
+    assert estado == 403 and "otra web" in r["error"], f"POST {ruta} con Origin ajeno respondió {estado}: {r}"
+    assert sorted(p.name for p in carpeta.iterdir()) == ["informe.json", "respuestas.csv"], "se ha escrito algo"
+
+
+@pytest.mark.parametrize("tipo", ["text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded"])
+def test_un_post_que_no_es_json_da_415_y_no_escribe_nada(web, tipo):
+    """Un fetch no-cors con text/plain desde otra web es una petición simple: el navegador no pregunta antes."""
+    url, carpeta = web
+    req = urllib.request.Request(url + "/api/revision", data=json.dumps(APROBAR).encode(), headers={"Content-Type": tipo})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 415 and "JSON" in json.loads(e.value.read())["error"]
+    assert not (carpeta / "revision.json").exists()
+
+
+@pytest.mark.parametrize("metodo", ["GET", "POST"])
+@pytest.mark.parametrize("host", ["otra-web.example:{p}", "127.0.0.1:1", "localhost.otra-web.example:{p}"])
+def test_un_host_ajeno_da_403_contra_el_dns_rebinding(web, metodo, host):
+    url, carpeta = web
+    puerto = url.rsplit(":", 1)[1]
+    for ruta in (("/", "/salidas/informe.json", "/api/resumen") if metodo == "GET" else ("/api/revision",)):
+        req = urllib.request.Request(url + ruta, data=json.dumps(APROBAR).encode() if metodo == "POST" else None,
+                                     headers={"Host": host.format(p=puerto), "Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 403 and "propia página" in json.loads(e.value.read())["error"], f"{metodo} {ruta}"
+    assert not (carpeta / "revision.json").exists()
+
+
+@pytest.mark.parametrize("nombre", ["127.0.0.1", "localhost", "LOCALHOST"])
+def test_la_propia_pagina_si_puede(web, nombre):
+    """El Host y el Origin del navegador que abrió la página (127.0.0.1 o localhost con su puerto) sí valen."""
+    url, carpeta = web
+    puerto = url.rsplit(":", 1)[1]
+    propio = {"Host": f"{nombre}:{puerto}", "Origin": f"http://{nombre.lower()}:{puerto}"}
+    assert _api(url, "/api/revision", APROBAR, propio)[0] == 200
+    assert _api(url, "/api/resumen", None, {"Host": f"{nombre}:{puerto}"})[0] == 200
+    assert APROBAR["documento"] in (carpeta / "revision.json").read_text(encoding="utf-8")
+
+
+def test_el_host_de_arranque_tambien_vale(tmp_path):
+    """--host: si el servidor se arranca con otro nombre, ese nombre con su puerto también se acepta."""
+    informe = InformeAuditoria(documento="DOC-A", sha256_documento="x", normativa="n", requisitos=REQ, hallazgos=HALLAZGOS)
+    (tmp_path / "informe.json").write_text(informe.model_dump_json(), encoding="utf-8")
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), crear_manejador(tmp_path, host="veld.local"))
+    servidor.RequestHandlerClass.log_message = lambda *a: None
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{servidor.server_address[1]}"
+        puerto = servidor.server_address[1]
+        assert _api(url, "/api/resumen", None, {"Host": f"veld.local:{puerto}"})[0] == 200
+        assert _api(url, "/api/revision", APROBAR, {"Host": f"veld.local:{puerto}", "Origin": f"http://veld.local:{puerto}"})[0] == 200
+        assert _api(url, "/api/resumen", None, {"Host": f"otro.local:{puerto}"})[0] == 403
+    finally:
+        servidor.shutdown()
+        servidor.server_close()

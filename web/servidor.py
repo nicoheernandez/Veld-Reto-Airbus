@@ -24,6 +24,8 @@ API de datos (contrato v1.1, sección 7; la lógica está en web/datos.py):
                                   justificacion}
   POST /api/entrega               {"alcance": todo|aprobados} → respuestas_revisado.csv y respuestas_entrega_revisado.csv
                                   (la única ruta que escribe CSV; nunca toca respuestas.csv ni respuestas_entrega.csv)
+Solo su propia página (contrato v1.3, §6): Host 127.0.0.1, localhost o [::1] (o el de --host) con su puerto, si no 403;
+en POST, además, Origin de esos mismos (o ninguno; si no, 403) y Content-Type application/json (si no, 415).
 """
 
 from __future__ import annotations
@@ -113,11 +115,47 @@ def asistente_configurado() -> bool:
     return not faltan("chat")
 
 
-def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[BaseHTTPRequestHandler]:
+LOCALES = ("127.0.0.1", "localhost", "[::1]")
+
+
+def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
+                    host: str | None = None) -> type[BaseHTTPRequestHandler]:
+    """`host`: el de --host, que también vale en Host y Origin además de 127.0.0.1, localhost y [::1]."""
     carpeta = Path(carpeta)
+    nombres = set(LOCALES)
+    if host:
+        nombres.add(f"[{host}]" if ":" in host and not host.startswith("[") else host.lower())
 
     class Manejador(BaseHTTPRequestHandler):
         server_version = "Veld"
+
+        def _ajena(self, post: bool) -> bool:
+            """Solo su propia página: Host de este equipo (contra el DNS rebinding) y, en POST, su Origin y JSON
+            (un fetch no-cors con text/plain desde otra web no tiene preflight). Si no, responde y da True."""
+            puerto = self.server.server_address[1]
+            validos = {f"{n}:{puerto}" for n in nombres}
+            if (self.headers.get("Host") or "").strip().lower() not in validos:
+                return self._rechazar(post, 403, "Petición rechazada: Veld solo atiende a su propia página "
+                                                 f"(http://127.0.0.1:{puerto} o http://localhost:{puerto})")
+            if not post:
+                return False
+            origen = self.headers.get("Origin")
+            if origen is not None and origen.strip().lower() not in {f"http://{v}" for v in validos}:
+                return self._rechazar(post, 403, "Petición rechazada: viene de otra web, no de la página de Veld")
+            if not (self.headers.get("Content-Type") or "").strip().lower().startswith("application/json"):
+                return self._rechazar(post, 415, "La petición tiene que ir en JSON (Content-Type: application/json)")
+            return False
+
+        def _rechazar(self, post: bool, codigo: int, frase: str) -> bool:
+            if post:  # se lee el cuerpo sin usarlo: si se cierra sin leerlo, Windows corta la conexión antes de la respuesta
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                    if 0 < largo <= MAX_CUERPO:
+                        self.rfile.read(largo)
+                except (ValueError, OSError):
+                    pass
+            self._json(codigo, {"error": frase})
+            return True
 
         def log_message(self, formato, *args):  # una línea por petición, sin cuerpos (pueden llevar nombres); ASCII: consola cp1252
             print(f"{self.command} {self.path.split('?')[0]} -> {args[1] if len(args) > 1 else ''}", flush=True)
@@ -153,6 +191,8 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
             return self._json(200, r)
 
         def do_GET(self):
+            if self._ajena(post=False):
+                return
             ruta, _, consulta = self.path.split("#")[0].partition("?")
             q = parse_qs(consulta, keep_blank_values=True)
             if ruta in LECTURAS:
@@ -177,6 +217,8 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None) -> type[B
             return self._json(404, {"error": "No encontrado"})
 
         def do_POST(self):
+            if self._ajena(post=True):
+                return
             ruta = self.path.split("?")[0]
             if ruta not in ("/api/revision", "/api/ayuda", "/api/entrega") or (ruta == "/api/ayuda" and asistente is None):
                 return self._json(404, {"error": "No encontrado"})
@@ -221,7 +263,7 @@ def main() -> None:
         print(f"Aviso: {carpeta} no tiene informe.json; la página abrirá en modo demo. "
               "Antes: python -m src.grafo datos/corpus (o --demo)", flush=True)
     asistente = None if args.sin_ia or not asistente_configurado() else Asistente()
-    servidor = ThreadingHTTPServer((args.host, args.puerto), crear_manejador(carpeta, asistente))
+    servidor = ThreadingHTTPServer((args.host, args.puerto), crear_manejador(carpeta, asistente, host=args.host))
     print(f"Veld en http://localhost:{args.puerto} | datos: {carpeta} | ayuda IA: {'si' if asistente else 'no'}"
           " | Ctrl+C para parar", flush=True)
     try:

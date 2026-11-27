@@ -1,4 +1,4 @@
-# Veld: contrato entre el frontend y el backend · v1.2 (26/11; v1 congelada a las 20:15, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas)
+# Veld: contrato entre el frontend y el backend · v1.3 (27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
 
 Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
 
@@ -107,6 +107,8 @@ El tipo de un «Cumple» es la palabra `Cumple`, no su tipo de defecto, para que
 
 Todas las respuestas son JSON en UTF-8, con `Cache-Control: no-store`. Los errores siempre llevan `{"error": "<frase para la persona>"}`: la página la enseña tal cual en un aviso, así que debe ser legible y sin trazas.
 
+Antes que cualquier ruta, el servidor comprueba que la petición viene de su propia página (§6): **403** si `Host` no es de este equipo o, en un POST, si `Origin` es de otra web; **415** si un POST no es `application/json`.
+
 ### 4.1 Lectura
 
 | Ruta | Respuesta |
@@ -193,6 +195,12 @@ Cada archivo trae `peticion` (método, ruta y cuerpo), `codigo` HTTP y `respuest
 - El servidor escucha solo en 127.0.0.1. Abrirlo a la red exige `--host` a propósito, y no tiene contraseña.
 - Ninguna respuesta ni línea de log lleva claves, endpoints ni el texto de los errores de Azure. Los errores del asistente solo dicen el tipo de excepción, y el log es una línea por petición con el método, la ruta y el código, sin cuerpos. Hay un test que lo comprueba con un error que contiene una clave falsa.
 - `.env` no se sirve nunca, como tampoco nada fuera de la lista cerrada.
+- **Solo su propia página (v1.3).** Desde cualquier web abierta en el navegador, un `fetch` no-cors con `text/plain` a `127.0.0.1:<puerto>` es una petición simple, sin preflight: sin esta regla cambiaría `revision.json`, escribiría los CSV de la entrega o gastaría Azure. Con DNS rebinding, otra web podría además leer `informe.json` por GET. Por eso:
+  - En **todas** las peticiones, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el nombre dado con `--host`) con el puerto del servidor. Si no, **403** `{"error": "Petición rechazada: Veld solo atiende a su propia página (…)"}`.
+  - En los **POST**, además:
+    - si llega `Origin`, tiene que ser `http://` más uno de esos hosts y el puerto; si no, **403** `{"error": "Petición rechazada: viene de otra web, no de la página de Veld"}`. Sin `Origin` se acepta: los tests y los clientes que no son navegador no lo mandan;
+    - `Content-Type` tiene que empezar por `application/json`; si no, **415** `{"error": "La petición tiene que ir en JSON (Content-Type: application/json)"}`.
+  - La página no cambia: todos sus POST ya mandan `application/json` desde su propio origen. Un 403 o un 415 no escribe nada.
 
 ## 7. API de datos (puesto 5) · v1.1
 

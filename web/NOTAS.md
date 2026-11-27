@@ -74,3 +74,8 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
   - La decisión del detalle es `#decision` con `role="status"`.
   - El contador de «Avisos» queda fuera del nombre: `aria-hidden` en el número, que pasa a ser la descripción (`aria-describedby`).
   - Cada aviso de la lista lleva `data-clave`, la clave documento | ubicación | tipo de `revision.json`, igual a `clave()` del servidor. Es estable entre ejecuciones, pero no única: en el corpus oculto hay 554 avisos y 538 claves, porque los avisos con el mismo documento, ubicación y tipo comparten clave y decisión.
+- Arreglo e (`web/servidor.py`, contrato v1.3 §6): el servidor solo atiende a su propia página.
+  - Antes, desde cualquier web abierta en el navegador, un `fetch` no-cors con `text/plain` a `/api/revision` cambiaba `revision.json`, porque es una petición simple y no hay preflight. Lo mismo pasaba con `/api/entrega` (escribe los CSV) y `/api/ayuda` (gasta Azure). Con DNS rebinding se podía leer `informe.json`.
+  - Ahora, en GET y POST, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el de `--host`) con su puerto; si no, 403. En POST, además, un `Origin` ajeno da 403, y un `Content-Type` que no es `application/json` da 415. Sin `Origin` se acepta.
+  - Antes de responder, el servidor lee el cuerpo sin usarlo; si no, Windows corta la conexión.
+  - La página no cambia. En `tests/test_web_datos.py`, el POST de `test_sin_informe_404` ahora manda `application/json`; antes no mandaba ninguno, y urllib ponía form-urlencoded.
