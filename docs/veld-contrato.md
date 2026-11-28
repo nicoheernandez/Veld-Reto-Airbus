@@ -1,4 +1,4 @@
-# Veld: contrato entre el frontend y el backend · v1.5 (28/11: §10 añade `etapas` a `GET /api/ejecucion` y lo que hace la página; las decisiones del navegador van por ejecución, §2.1; v1.4, 28/11: añade la sección 10, auditar desde la página; v1.3, 27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
+# Veld: contrato entre el frontend y el backend · v1.6 (28/11: una carpeta por ejecución, `ejecucion` en las peticiones que escriben y 409 si ha cambiado, §4 y §10; Content-Type exacto y timeout, §6; ejecuciones «interrumpida» al arrancar, §10; solo los dudosos se fuerzan, §10. v1.5, 28/11: §10 añade `etapas` a `GET /api/ejecucion` y lo que hace la página; las decisiones del navegador van por ejecución, §2.1; v1.4, 28/11: añade la sección 10, auditar desde la página; v1.3, 27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
 
 Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
 
@@ -30,7 +30,7 @@ La página prueba, por orden, `../salidas/`, `salidas/` y `./`, y usa la primera
 
 | Campo | Uso en la página |
 |---|---|
-| `sha256_documento` | Huella de los PDF auditados: es la misma en dos ejecuciones de los mismos PDF, así que **no** identifica la ejecución. Desde la v1.5, las decisiones guardadas en el navegador van bajo `veld:decisiones:<ejecución>`, con `<ejecución>` = `<sirviendo de GET /api/ejecucion, o «salidas» si es la carpeta de arranque>:<huella SHA-256 de informe.json>` («carpeta:…» si se abre a mano y «demo:…» en la demo). Al cambiar de ejecución, la página no enseña ni envía a `revision.json` las de otra. Las guardadas antes bajo `veld:decisiones:<sha256_documento>` pasan a la ejecución servida solo si su `revision.json` tiene esa decisión (mismo estado y revisor, fecha a menos de 2 minutos); las demás se quedan donde estaban y no se usan. |
+| `sha256_documento` | Huella de los PDF auditados: es la misma en dos ejecuciones de los mismos PDF, así que **no** identifica la ejecución. Desde la v1.5, las decisiones guardadas en el navegador van bajo `veld:decisiones:<ejecución>`, con `<ejecución>` = la cabecera `X-Veld-Ejecucion` con la que llegó `informe.json` (v1.6): `<«lote»/«ejecución» de la carpeta servida, o «salidas» si es la de arranque>:<los 24 primeros hex del SHA-256 de informe.json>`. Sin la cabecera (otro servidor), la página la calcula igual con `sirviendo` de `GET /api/ejecucion` («carpeta:…» si se abre a mano y «demo:…» en la demo). Al cambiar de ejecución, la página no enseña ni envía a `revision.json` las de otra. Las guardadas antes bajo `veld:decisiones:<sha256_documento>` pasan a la ejecución servida solo si su `revision.json` tiene esa decisión (mismo estado y revisor, fecha a menos de 2 minutos); las demás se quedan donde estaban y no se usan. |
 | `requisitos[]` | Índice para mostrar «Lo que dice el documento» y para la matriz de Cobertura. Los campos que usa son `id`, `documento`, `texto`, `ubicacion`, `pagina` y `clausula_declarada`. |
 | `hallazgos[]` | Cada hallazgo es un aviso de la lista (ver 2.2). |
 | `clausulas_sin_cubrir[]` | Columnas en naranja de Cobertura («ningún documento cubre ese punto»). |
@@ -114,12 +114,16 @@ Antes que cualquier ruta, el servidor comprueba que la petición viene de su pro
 | Ruta | Respuesta |
 |---|---|
 | `GET /` | La página. |
-| `GET /salidas/informe.json`, `/salidas/documentos_info.json`, `/salidas/revision.json` | El archivo, o 404 si no existe. **Lista cerrada**: cualquier otra ruta da 404, también `respuestas.csv`, `.env`, `hallazgos.json` y cualquier `../`. |
-| `GET /api/estado` | `{"asistente": bool, "hallazgos": n \| null, "servicios": {"chat": bool, "vision": bool, "ocr": bool}}`. Con `asistente: true` la página enseña los botones de ayuda IA; con `false` no aparecen. `servicios` (v1.4) dice solo si cada servicio de Azure tiene configuración, nunca valores. |
+| `GET /salidas/informe.json`, `/salidas/documentos_info.json`, `/salidas/revision.json` | El archivo, o 404 si no existe. **Lista cerrada**: cualquier otra ruta da 404, también `respuestas.csv`, `.env`, `hallazgos.json` y cualquier `../`. `informe.json` lleva la cabecera **`X-Veld-Ejecucion`** (v1.6): el identificador de la ejecución que se sirve, calculado sobre los mismos bytes (ver «`ejecucion` en las peticiones que escriben», abajo). Ni `informe.json` ni `documentos_info.json` llevan rutas absolutas de la máquina: las de fuera de la carpeta del proyecto quedan en «carpeta/archivo». |
+| `GET /api/estado` | `{"asistente": bool, "hallazgos": n \| null, "ejecucion": "…" \| null, "servicios": {"chat": bool, "vision": bool, "ocr": bool}}`. Con `asistente: true` la página enseña los botones de ayuda IA; con `false` no aparecen. `servicios` (v1.4) dice solo si cada servicio de Azure tiene configuración, nunca valores. `ejecucion` (v1.6): el mismo identificador que `X-Veld-Ejecucion`; null sin `informe.json`. |
+
+#### `ejecucion` en las peticiones que escriben (v1.6)
+
+`POST /api/revision`, `POST /api/entrega` y `POST /api/ayuda` llevan además `"ejecucion"`: el identificador que la página recibió con su `informe.json`. Los `id` H-xxx y los documentos se repiten entre ejecuciones con otro hallazgo detrás, así que sin esto una pestaña con una ejecución vieja escribiría en la nueva con un 200. Si falta o no es el de la ejecución que sirve ahora el servidor: **409** `{"error": "La ejecución ha cambiado: recarga la página", "recargar": true}`, sin escribir nada. La página enseña ese aviso arriba con un botón «Recargar» (no recarga sola, para no perder lo que se esté escribiendo) y la decisión queda solo en el navegador. Sin `informe.json` no hay ejecución y la petición sigue a su 404 de siempre. El servidor escribe en la carpeta que ha comprobado, aunque otra ejecución termine a la vez.
 
 ### 4.2 `POST /api/revision`: aprobar, rechazar o deshacer
 
-Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "estado": "aprobado" | "rechazado" | "pendiente", "revisor": "Nombre", "comentario": "…"}`.
+Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "estado": "aprobado" | "rechazado" | "pendiente", "revisor": "Nombre", "comentario": "…", "ejecucion": "…"}` (`ejecucion`: ver 4.1).
 
 El servidor:
 1. Valida `estado`.
@@ -135,7 +139,7 @@ La página guarda además una copia en el navegador. Si el servidor falla, avisa
 
 Solo existe si el chat de Azure está configurado en `.env` (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_VERSION` y `AZURE_OPENAI_DEPLOYMENT_CHAT`) y no se ha arrancado con `--sin-ia`. Si no existe, da 404.
 
-Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "modo": "explicar" | "corregir"}`.
+Petición: `{"id": "H-012", "documento": "SRS-SEC-C2L", "modo": "explicar" | "corregir", "ejecucion": "…"}` (`ejecucion`: ver 4.1).
 
 Respuestas que entiende la página:
 
@@ -199,9 +203,10 @@ Cada archivo trae `peticion` (método, ruta y cuerpo), `codigo` HTTP y `respuest
   - En **todas** las peticiones, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el nombre dado con `--host`) con el puerto del servidor. Si no, **403** `{"error": "Petición rechazada: Veld solo atiende a su propia página (…)"}`.
   - En los **POST**, además:
     - si llega `Origin`, tiene que ser `http://` más uno de esos hosts y el puerto; si no, **403** `{"error": "Petición rechazada: viene de otra web, no de la página de Veld"}`. Sin `Origin` se acepta: los tests y los clientes que no son navegador no lo mandan;
-    - `Content-Type` tiene que empezar por `application/json`; si no, **415** `{"error": "La petición tiene que ir en JSON (Content-Type: application/json)"}`.
+    - `Content-Type` tiene que ser `application/json`, con parámetros opcionales detrás de «;» (`application/json; charset=utf-8`); si no, **415** `{"error": "La petición tiene que ir en JSON (Content-Type: application/json)"}`. Desde la v1.6 se compara el tipo entero: `application/jsonp` o `application/json-seq` dan 415 (antes bastaba con que empezara igual).
   - La página no cambia: todos sus POST ya mandan `application/json` desde su propio origen. Un 403 o un 415 no escribe nada.
-  - En el **PUT** de la subida de PDF (v1.4, §10), `Origin` es **obligatorio** y propio (sin él, 403) y `Content-Type` tiene que ser `application/pdf` (415).
+  - En el **PUT** de la subida de PDF (v1.4, §10), `Origin` es **obligatorio** y propio (sin él, 403) y `Content-Type` tiene que ser `application/pdf`, con la misma regla (415).
+- **Timeout (v1.6):** una conexión que pasa 30 s sin mandar nada se cierra (`TIMEOUT` de `web/servidor.py`). Una subida que se queda a medias responde 400 «El archivo ha llegado incompleto» y no deja nada en el lote.
 
 ## 7. API de datos (puesto 5) · v1.1
 
@@ -269,7 +274,7 @@ Acordada el 26/11 entre los puestos 3, 5 y 2. Las secciones 2 a 4 **no cambian**
 - Ejemplos: `revision_corregir.json` y `revision_correccion_invalida_400.json`.
 
 **`POST /api/entrega`.** **La única ruta que escribe CSV**: genera la entrega revisada con las decisiones actuales.
-- Petición: `{"alcance": "todo" | "aprobados"}`.
+- Petición: `{"alcance": "todo" | "aprobados", "ejecucion": "…"}` (`ejecucion`, v1.6: ver 4.1; si ha cambiado, 409 sin escribir nada).
   - `todo`: lo mismo que el modo lote del grafo, menos lo rechazado.
   - `aprobados`: solo lo aprobado o corregido.
 - **Escribe solo `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv`.** Nunca toca `respuestas.csv` ni `respuestas_entrega.csv`, que son la salida del grafo.
@@ -337,24 +342,28 @@ La lógica está en `web/analisis.py`; las rutas, en `web/servidor.py`. Mismas r
 
 | Ruta | Qué hace |
 |---|---|
-| `POST /api/lotes` | Crea un lote vacío en `datos/entradas/<id>/` → `{"id"}`. El id lo pone el servidor (`AAAAMMDD-hhmmss-xxxxxx`). |
-| `PUT /api/lotes/<id>/archivos?ruta=<ruta relativa>` | El PDF en el cuerpo, con `Content-Type: application/pdf`, `Content-Length` y `Origin` propio obligatorios. Conserva las subcarpetas (la familia sale del nombre de la carpeta). → `{"ruta", "tamano", "archivos", "bytes"}`. La misma ruta otra vez sustituye el archivo. |
-| `POST /api/lotes/<id>/criba` | La criba (`src.criba`, sin Azure) del lote → la `Criba` de `src/esquemas.py`, con cada `ruta` relativa al lote. |
-| `POST /api/lotes/<id>/auditar` | `{"archivos": [rutas del lote], "auditor": bool, "figuras": bool}` (por defecto, true) → lanza el grafo y devuelve lo mismo que `GET /api/ejecucion` más `avisos`. |
-| `GET /api/ejecucion` | `{"id", "estado", "etapa", "etapas", "orden", "total", "segundos", "inicio", "documentos", "descartados", "error", "codigo", "auditor", "figuras", "sirviendo", "log"}`. `etapas` (v1.5): la lista de `progreso.json` (vacía hasta que el grafo la escribe). `estado`: `ninguna` (solo con `id` y `sirviendo`), `en_curso`, `terminado`, `error`, `cancelado`. `log`: las últimas 40 líneas de `ejecucion.log`, sin rutas de la máquina. `sirviendo`: el id de la ejecución que se sirve, o null si es la carpeta de arranque. |
+| `POST /api/lotes` | Crea un lote vacío en `datos/entradas/<lote>/` → `{"id", "max_ruta"}`. El id lo pone el servidor (`AAAAMMDD-hhmmss-xxxxxx`). `max_ruta` (v1.6): los caracteres (UTF-16) que le caben a la ruta relativa de un PDF en ese lote sin pasar de MAX_PATH en Windows (fuera de Windows, 400). |
+| `PUT /api/lotes/<lote>/archivos?ruta=<ruta relativa>` | El PDF en el cuerpo, con `Content-Type: application/pdf`, `Content-Length` y `Origin` propio obligatorios. Conserva las subcarpetas (la familia sale del nombre de la carpeta). → `{"ruta", "tamano", "archivos", "bytes"}`. La misma ruta otra vez sustituye el archivo. |
+| `POST /api/lotes/<lote>/criba` | La criba (`src.criba`, sin Azure) del lote → la `Criba` de `src/esquemas.py`, con cada `ruta` relativa al lote. |
+| `POST /api/lotes/<lote>/auditar` | `{"archivos": [rutas del lote], "auditor": bool, "figuras": bool}` (por defecto, true) → lanza el grafo y devuelve lo mismo que `GET /api/ejecucion` más `avisos`. |
+| `GET /api/ejecucion` | `{"id", "lote", "estado", "etapa", "etapas", "orden", "total", "segundos", "inicio", "documentos", "descartados", "error", "codigo", "auditor", "figuras", "sirviendo", "log"}`. `id` (v1.6): el de la ejecución, distinto en cada una; `lote`: el del lote (hasta la v1.5, `id` era el del lote). `etapas` (v1.5): la lista de `progreso.json` (vacía hasta que el grafo la escribe). `estado`: `ninguna` (solo con `id` y `sirviendo`), `en_curso`, `terminado`, `error`, `cancelado` o `interrumpida` (v1.6: el servidor murió con ella en marcha). `log`: las últimas 40 líneas de `ejecucion.log`, sin rutas de la máquina (tampoco con espacios en las carpetas). `sirviendo`: `<lote>/<ejecución>` de la que se sirve, o null si es la carpeta de arranque. |
 | `POST /api/ejecucion/cancelar` | Termina el subproceso; `progreso.json` queda `cancelado`. |
 
 Subida:
-- **Ruta:** relativa y limpia: sin `..` ni `.`, sin rutas absolutas ni unidades (`C:`), sin caracteres de control ni `< > : " | ? *`, sin nombres reservados de Windows, sin ocultos ni `__MACOSX`, como mucho 7 subcarpetas y acabada en `.pdf`. Si no, 400.
+- **Ruta:** relativa y limpia: sin `..` ni `.`, sin rutas absolutas ni unidades (`C:`), sin caracteres de control ni de control de dirección (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C), sin `< > : " | ? *`, sin nombres reservados de Windows (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0–9 y LPT0–9, también con ¹ ² ³, con cualquier extensión y aunque lleven espacios o puntos antes de ella: «con .pdf»), sin ocultos ni `__MACOSX`, como mucho 7 subcarpetas y acabada en `.pdf`. Si no, 400.
+- **Largo:** en Windows, la ruta final (carpeta del lote + ruta relativa) no puede pasar de MAX_PATH (259 caracteres; 247 la carpeta). Si pasa, **400** «La ruta del archivo es demasiado larga para Windows: acorta los nombres o quita subcarpetas», nunca un 500.
 - **Contenido:** tiene que empezar por `%PDF-` (400).
 - **Límites** (constantes de `web/analisis.py`): 50 MB por archivo, 500 MB y 500 archivos por lote (413).
 - Un lote que se está auditando no admite subidas (409).
+- El cuerpo se lee a un temporal **sin** el cerrojo del lote (v1.6): una subida lenta o a medias no para las demás subidas ni la criba del lote. El cerrojo solo se coge para comprobar el lote y mover el temporal a su sitio. Si el destino está abierto en otro programa, 409.
 
 Auditar:
-- Solo admite archivos que están en la criba del lote y son `auditable` (los descartados por duplicado o sin código se pueden forzar; los que no son PDF o no se abren, no). Si no, 400.
+- Solo admite archivos que están en la criba del lote y son `auditable`: desde la v1.6, solo los que se auditan y los **dudosos** (escaneados sin código). Los duplicados (solo añadirían filas repetidas), los PDF de texto sin código (el extractor los descarta igualmente), los ocultos, los que no son PDF y los que no se abren no se pueden forzar: 400, y en la página no tienen casilla.
 - Una sola ejecución a la vez en el servidor: 409 si ya hay una.
-- Lanza `python -m src.grafo --lista <lista> --sin-criba --criba-previa <criba.json> --salida salidas/ejecuciones/<id>` con `PYTHONHASHSEED=0`, y `--sin-auditor` / `--sin-figuras` si la opción es false o falta el servicio (chat o visión). El `criba.json` del lote se copia a la salida; con `--criba-previa`, el informe lista como descartados los PDF del lote que no se auditan.
-- Al terminar bien (código 0, `progreso.json` `terminado` e `informe.json`), el servidor pasa a servir esa carpeta en todas las rutas de lectura y escritura. Si falla o se cancela, sigue con la de antes. Al parar el servidor, la ejecución en marcha se cancela.
+- **Una carpeta por ejecución (v1.6):** cada una tiene su id y su carpeta, `salidas/ejecuciones/<lote>/<ejecución>/`, que empieza vacía (sin `revision.json`: las decisiones de otra ejecución no pasan). Lanza `python -m src.grafo --lista <lista> --sin-criba --criba-previa <criba.json> --salida <esa carpeta>` con `PYTHONHASHSEED=0`, y `--sin-auditor` / `--sin-figuras` si la opción es false o falta el servicio (chat o visión).
+- De la validación al lanzamiento se tiene el cerrojo del lote: lo que se copia a la ejecución como `criba.json` son los mismos bytes que se han validado, aunque una subida intente borrarlo entre medias. Con `--criba-previa`, el informe lista como descartados los PDF del lote que no se auditan; cada PDF de la lista se empareja con su entrada de la criba por su SHA-256 (y no por cómo está escrita la ruta).
+- Al terminar bien (código 0, `progreso.json` `terminado` e `informe.json`), el servidor pasa a servir esa carpeta en todas las rutas de lectura y escritura. Si falla o se cancela, sigue con la de antes. Nunca se escribe en la carpeta que se está sirviendo.
+- **Al parar el servidor:** con Ctrl+C, la ejecución en marcha se cancela. Si el servidor muere de otra forma (matado, cerrado a la fuerza), en Windows el subproceso muere con él (va en un Job Object con «matar al cerrar»). En cualquier sistema, al arrancar otra vez, el servidor mira las ejecuciones que quedaron en marcha (`proceso.json`: pid y hora de creación del subproceso): si su proceso sigue vivo y es el mismo `src.grafo`, lo termina, y las deja en `interrumpida` en su `progreso.json` («El servidor se paró con la auditoría en marcha»). `GET /api/ejecucion` enseña la última así hasta que se lance otra. Un log que el proceso viejo tenga abierto no da nunca un 500: la siguiente ejecución va en otra carpeta.
 
 Subidas a la vez (v1.5): la comprobación de que la ruta no sale del lote se hace dentro del cerrojo del lote, sobre la carpeta existente más cercana. Antes se hacía fuera, y en Windows resolver una carpeta que otra subida estaba creando daba a veces otra forma de la ruta: un 400 «La ruta del archivo sale del lote» falso, en 1 de cada 6 subidas del corpus desde Edge. Lo cubre `test_subidas_a_la_vez_a_subcarpetas_nuevas`.
 
@@ -365,10 +374,10 @@ Al cancelar o fallar, `progreso.json` guarda en `segundos` el tiempo desde el ar
 Solo con el servidor: la vista sale si `GET /api/estado` trae `servicios`, aunque aún no haya `informe.json` y la página enseñe la demo. Sin servidor (`?demo`, doble clic o una web estática), la vista dice que hace falta `python -m web.servidor`.
 
 1. **Elegir:** «Elegir PDF…» (`accept=".pdf,application/pdf"`), «Elegir carpeta…» (`webkitdirectory`) o arrastrar archivos y carpetas (`webkitGetAsEntry`, recursivo). La ruta de cada PDF es su `webkitRelativePath` (o la de la entrada soltada), con las subcarpetas.
-   - En el navegador se aplican las reglas de nombre de `limpiar_ruta` y los límites de `subir` (constantes `LIMITES`, que un test compara con `web/analisis.py`). Lo oculto, `__MACOSX` y lo que no es `.pdf` se ignoran y se cuentan («13 archivos, 10 PDF; el resto se ignora»). Un PDF vacío o de más de 50 MB sale con la frase del servidor y no se sube. Si el lote no cabe (500 archivos, 500 MB), no se sube nada.
+   - En el navegador se aplican las reglas de nombre de `limpiar_ruta` (`motivoRuta`, con las mismas frases; un test de navegador las compara caso por caso) y los límites de `subir` (constantes `LIMITES`, que un test compara con `web/analisis.py`). Lo que no cabe en `max_ruta` no se manda y sale con la frase del servidor. Lo oculto, `__MACOSX` y lo que no es `.pdf` se ignoran y se cuentan («13 archivos, 10 PDF; el resto se ignora»). Un PDF vacío o de más de 50 MB sale con la frase del servidor y no se sube. Si el lote no cabe (500 archivos, 500 MB), no se sube nada.
    - `POST /api/lotes` y después un `PUT` por PDF, 3 a la vez, con `XMLHttpRequest` (barra por bytes y «Parar la subida», que aborta lo que está en vuelo). Si un PDF falla, se dice cuál y la frase del servidor, y el resto sigue. Al acabar, la criba se pide sola.
-2. **Criba:** `POST /api/lotes/<id>/criba`. Tabla con archivo, carpeta, código, nivel, páginas, escaneado, si está en la lista maestra y motivo. Casilla «Auditar» marcada si `decision` es `auditar`, sin marcar si es `dudoso` o `descartar`, y sin casilla si `auditable` es false. Encima, los avisos del lote; debajo, lo que se audita (documentos y páginas), las páginas escaneadas que irán al OCR y lo que se ahorra, que cambian al marcar. «Auditor IA» y «Lectura de figuras» salen desactivadas, con el motivo, si falta `chat` o `vision`.
+2. **Criba:** `POST /api/lotes/<id>/criba`. Tabla con archivo, carpeta, código, nivel, páginas, escaneado, si está en la lista maestra y motivo. Casilla «Auditar» marcada si `decision` es `auditar`, sin marcar si es `dudoso`, y sin casilla si `auditable` es false (desde la v1.6, todos los descartados). Encima, los avisos del lote; debajo, lo que se audita (documentos y páginas), las páginas escaneadas que irán al OCR y lo que se ahorra, que cambian al marcar. «Auditor IA» y «Lectura de figuras» salen desactivadas, con el motivo, si falta `chat` o `vision`.
 3. **Ejecución:** `POST /api/lotes/<id>/auditar` con los marcados, en el orden de la criba, y `GET /api/ejecucion` cada 1,5 s hasta que deja de estar `en_curso`. Lista de etapas (`etapas`, con «Criba» delante como hecha; sin `etapas`, las de `src/grafo.ETAPAS`), la actual resaltada, barra `orden/total`, tiempo desde `inicio` y «Cancelar» (`POST /api/ejecucion/cancelar`).
    - `terminado`: la página vuelve a cargar los JSON (ahora los de la ejecución) y lleva al Resumen.
-   - `error`, `cancelado` o `ninguna`: el motivo (`error`), dónde se ha parado y las últimas líneas de `log`. «Volver a la criba» conserva lo marcado.
+   - `error`, `cancelado`, `interrumpida` o `ninguna`: el motivo (`error`), dónde se ha parado y las últimas líneas de `log`. «Volver a la criba» conserva lo marcado.
    - Si se recarga la página con una ejecución en marcha, vuelve a su progreso.

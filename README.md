@@ -142,10 +142,12 @@ Qué hace:
 - **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva.
 - **Nueva auditoría** (solo con el servidor), en tres pasos:
   1. Elegir PDF sueltos o carpetas enteras, o arrastrarlos. Se suben a `datos/entradas/<lote>/` con sus subcarpetas. Lo que no es `.pdf`, lo oculto y `__MACOSX` no se sube; los límites (50 MB por archivo, 500 MB y 500 archivos por lote) se comprueban antes de subir.
-  2. La criba (`src/criba.py`) mira solo la portada, sin Azure, y propone qué auditar. Se marca o desmarca cada PDF y se elige si se usan el auditor IA y la lectura de figuras.
-  3. El grafo corre en el servidor (`salidas/ejecuciones/<lote>`) con su progreso por etapas y un botón para cancelarlo. Al terminar, Veld enseña esa ejecución.
+  2. La criba (`src/criba.py`) mira solo la portada, sin Azure, y propone qué auditar. Ve los mismos PDF que el grafo sin criba (una sola lista, `src/rutas.py`), y todo lo que no se audita sale en el informe con su motivo. Se marca o desmarca cada PDF (solo los dudosos se pueden forzar; los duplicados y los PDF sin código no tienen casilla) y se elige si se usan el auditor IA y la lectura de figuras.
+  3. El grafo corre en el servidor, cada ejecución en su carpeta (`salidas/ejecuciones/<lote>/<ejecución>`, sin las decisiones de otra), con su progreso por etapas y un botón para cancelarlo. Al terminar bien, Veld enseña esa ejecución; mientras tanto, y si falla, sigue la de antes sin tocarla.
 
-  Con los 10 PDF del paquete de inicio: subir 0,3 s, criba 0,7 s y grafo sin auditor ni figuras 3,3 s (11 s hasta ver el Resumen, con el arranque de Python). Las decisiones que guarda el navegador van por ejecución: lo aprobado en una no aparece en otra.
+  Con los 10 PDF del paquete de inicio: subir 0,3 s, criba 0,7 s y grafo sin auditor ni figuras 3,3 s (11 s hasta ver el Resumen, con el arranque de Python). Las decisiones que guarda el navegador van por ejecución: lo aprobado en una no aparece en otra, y una pestaña que se quedó con una ejecución vieja no puede escribir en la nueva (el servidor responde 409 «La ejecución ha cambiado: recarga la página» y la página ofrece recargar).
+
+  Si el servidor muere con una auditoría en marcha (sin Ctrl+C, que la cancela), en Windows el grafo muere con él; en cualquier sistema, al arrancar otra vez, el servidor termina el que siga vivo y la deja como «interrumpida».
 
 | 1. Elegir | 2. Criba | 3. Auditoría |
 |---|---|---|
