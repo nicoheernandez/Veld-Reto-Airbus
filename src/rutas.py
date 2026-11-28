@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,20 +60,27 @@ def listar_pdf(rutas: list[str | Path] | str | Path | None, exigir: bool = False
 
 
 def ruta_publica(ruta: str | Path, respaldo: str | None = None) -> str:
-    """La ruta relativa a la carpeta de trabajo ('datos/corpus/…') o, si queda fuera (otra unidad, '../…'), `respaldo`
-    o 'carpeta/archivo' (los dos últimos nombres): lo que se escribe en una salida no dice nada de la máquina."""
+    """La ruta relativa a la carpeta de trabajo, la del proyecto ('datos/corpus/…'), o, si queda fuera (otra unidad,
+    '../…', una ruta de red), `respaldo` (la ruta dentro de lo que se eligió, 'familia/archivo.pdf') o solo el nombre
+    del archivo: la carpeta de arriba puede ser la del usuario (~/informe.pdf → 'informe.pdf', no 'pacom/…'). Lo que
+    se escribe en una salida no dice nada de la máquina."""
     if not ruta:
         return ""
     try:
         relativa = Path(os.path.relpath(ruta)).as_posix()
     except ValueError:  # otra unidad
         relativa = ".."
-    if not relativa.startswith("..") and not Path(relativa).is_absolute():
+    if relativa != ".." and not relativa.startswith("../") and not Path(relativa).is_absolute():
         return relativa
     if respaldo:
         return respaldo
-    p = Path(ruta)
-    return "/".join([x for x in p.parts if x != p.anchor][-2:])
+    return re.split(r"[\\/]", str(ruta).rstrip("\\/"))[-1]
+
+
+def en_carpeta_oculta(pdf: Pdf) -> bool:
+    """El PDF está dentro de una subcarpeta oculta de lo elegido (empieza por punto, '.git/…', o es '__MACOSX'). La CLI
+    lo audita; la página de Veld no lo sube (`web.analisis.limpiar_ruta`)."""
+    return any(p.startswith(".") or p == "__MACOSX" for p in pdf.carpeta.split("/") if p)
 
 
 def _carpeta(archivo: Path, raiz: Path) -> str:
