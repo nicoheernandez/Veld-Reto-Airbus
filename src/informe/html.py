@@ -111,7 +111,7 @@ def a_html(inf: InformeAuditoria, documentos: Sequence[Documento] = ()) -> str:
     orden = sorted(codigos, key=lambda c: (-defectos[c], c)) + ([""] if por_documento.get("") else [])
     ancla = {c: f"d{n}" for n, c in enumerate(orden)}
     cuerpo = [
-        _cabecera(inf, codigos, sin_auditar), _cifras(inf, filas, codigos), _salud(inf),
+        _cabecera(inf, codigos, sin_auditar), _cifras(inf, filas, codigos), _salud(inf), _descartados(inf),
         _por_familia(filas.values(), familia, sin_auditar),
         '<div class="dos">',
         _barras("Tipos de defecto", "Tipo", [(t.value, sum(f.tipo == t for f in filas.values()), QUE_ES[t]) for t in TipoHallazgo]),
@@ -173,6 +173,20 @@ def _salud(inf: InformeAuditoria) -> str:
              f"</thead><tbody>{cuerpo}</tbody></table>" if cuerpo else '<p class="gris">Todos en verde.</p>')
     return (f'<section><h2>Salud de los documentos</h2><p>{resumen} <small class="gris">(semáforo sin LLM; no son '
             f"defectos ni salen en el CSV)</small></p>{tabla}</section>")
+
+
+def _descartados(inf: InformeAuditoria) -> str:
+    """PDF que la criba ha dejado fuera antes de leerlos (duplicados, ilegibles, sin código), con su motivo."""
+    if not inf.descartados:
+        return ""
+    cuerpo = "".join(
+        f'<tr><th scope="row">{escape(f"{e.carpeta}/{e.archivo}" if e.carpeta else e.archivo)}</th>'
+        f"<td>{e.paginas or ''}</td><td>{escape(e.motivo)}</td></tr>" for e in inf.descartados)
+    paginas = sum(e.paginas for e in inf.descartados)
+    return (f'<section><h2>PDF que no se auditan</h2><p>{len(inf.descartados)} PDF descartados por la criba, sin '
+            f'leerlos enteros ni pasarlos por el OCR ({paginas} páginas). <small class="gris">No son defectos ni salen '
+            f'en el CSV.</small></p><table><thead><tr><th scope="col">Archivo</th><th scope="col">Páginas</th>'
+            f'<th scope="col">Motivo</th></tr></thead><tbody>{cuerpo}</tbody></table></section>')
 
 
 def _por_familia(filas: Iterable[FilaSalida], familia: dict[str, str], sin_auditar: list[str]) -> str:

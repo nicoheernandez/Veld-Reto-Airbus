@@ -307,3 +307,5 @@ class InformeAuditoria(BaseModel):
     clausulas_sin_cubrir: list[str] = Field(default_factory=list)
     documentos: list[str] = Field(default_factory=list, description="Códigos de los documentos auditados")
     salud: list[SaludDocumento] = Field(default_factory=list, description="Semáforo por documento; vacío si no se ha calculado")
+    descartados: list[EntradaCriba] = Field(default_factory=list,
+                                            description="PDF que la criba deja fuera, con su motivo (sin rutas de la máquina)")
