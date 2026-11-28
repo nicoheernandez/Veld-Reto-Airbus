@@ -143,3 +143,7 @@ La cuota no es el cuello de botella: lo es la latencia. Recomendación al puesto
 
 ## Decisiones
 - La cobertura de la extracción usa `claves()` del `puntuar.py` oficial: una sola definición de «casar».
+
+## Referencia local desde el 28/11 (portfolio)
+- 28/11 · **Referencia para comparar cada cambio a partir de ahora**: main `fb6f788`, caché actual y `PYTHONHASHSEED=0` → F1 **0,988** · P 0,994 · R 0,982 · 168/171 sin núcleo. El `respuestas.csv` (SHA-256 `1BAE2136…D17599`) es idéntico al de la rama `criba-y-selector` con criba y sin ella.
+  La diferencia con el 0,991 de `a1e9c03` es SRS-SEC-C2L Figura 3 (vlm): la respuesta del modelo de visión guardada en `cache/figuras.json` no detecta el defecto en C2L ni en TLM, y sí en las otras 5 especificaciones con la misma imagen. No es una regresión del código.
