@@ -24,8 +24,20 @@ API de datos (contrato v1.1, sección 7; la lógica está en web/datos.py):
                                   justificacion}
   POST /api/entrega               {"alcance": todo|aprobados} → respuestas_revisado.csv y respuestas_entrega_revisado.csv
                                   (la única ruta que escribe CSV; nunca toca respuestas.csv ni respuestas_entrega.csv)
+Auditar desde la página (la lógica está en web/analisis.py):
+  GET  /api/estado                además "servicios": {"chat", "vision", "ocr"}, solo true o false
+  POST /api/lotes                 crea un lote en datos/entradas/<id>/ → {"id"} (el id lo pone el servidor)
+  PUT  /api/lotes/<id>/archivos?ruta=<ruta relativa>   el PDF en el cuerpo (application/pdf y Origin propio
+                                  obligatorios); conserva las subcarpetas
+  POST /api/lotes/<id>/criba      la criba del lote (src.criba), con rutas relativas al lote
+  POST /api/lotes/<id>/auditar    {"archivos": [rutas del lote], "auditor": bool, "figuras": bool} → lanza el grafo
+                                  en un subproceso (salidas/ejecuciones/<id>); 409 si ya hay una en marcha
+  GET  /api/ejecucion             estado, etapa, orden, total, segundos y las últimas líneas del log
+  POST /api/ejecucion/cancelar    termina el subproceso (progreso.json queda «cancelado»)
+  Al terminar bien, el servidor pasa a servir salidas/ejecuciones/<id>; si falla o se cancela, sigue con la de antes.
 Solo su propia página (contrato v1.3, §6): Host 127.0.0.1, localhost o [::1] (o el de --host) con su puerto, si no 403;
-en POST, además, Origin de esos mismos (o ninguno; si no, 403) y Content-Type application/json (si no, 415).
+en POST, además, Origin de esos mismos (o ninguno; si no, 403) y Content-Type application/json (si no, 415). En PUT, el
+Origin es obligatorio (403) y el Content-Type, application/pdf (415).
 """
 
 from __future__ import annotations
@@ -34,6 +46,7 @@ import argparse
 import json
 import logging
 import os
+import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,11 +58,15 @@ from src.esquemas import InformeAuditoria
 from src.informe import indexar
 from src.informe.revision import ARCHIVO, clave, decidir, guardar, leer
 from web import datos
+from web.analisis import Analisis, ErrorAnalisis
 from web.ayuda import Asistente, AyudaNoDisponible
 
 PAGINA = Path(__file__).resolve().parent / "index.html"
 PUBLICOS = ("informe.json", "documentos_info.json", ARCHIVO)  # lo único de salidas/ que se sirve
 MAX_CUERPO = 64 * 1024
+MAX_DRENAR = 8 * 1024 * 1024  # un cuerpo rechazado se lee y se tira hasta aquí; más grande, se cierra la conexión
+RE_ARCHIVOS = re.compile(r"/api/lotes/([^/]+)/archivos")
+RE_LOTE_ACCION = re.compile(r"/api/lotes/([^/]+)/(criba|auditar)")
 _ESCRIBIENDO = datos.ESCRIBIENDO  # dos revisores a la vez no se pisan revision.json; tampoco una entrega
 _sin_cerrojo = nullcontext()  # las lecturas no esperan a nadie (los JSON se sustituyen con os.replace)
 LECTURAS = {"/api/resumen": lambda c, q: datos.resumen(c), "/api/hallazgos": datos.hallazgos,
@@ -119,9 +136,11 @@ LOCALES = ("127.0.0.1", "localhost", "[::1]")
 
 
 def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
-                    host: str | None = None) -> type[BaseHTTPRequestHandler]:
-    """`host`: el de --host, que también vale en Host y Origin además de 127.0.0.1, localhost y [::1]."""
-    carpeta = Path(carpeta)
+                    host: str | None = None, analisis: Analisis | None = None) -> type[BaseHTTPRequestHandler]:
+    """`host`: el de --host, que también vale en Host y Origin además de 127.0.0.1, localhost y [::1].
+    `analisis`: lotes y ejecuciones (por defecto, en datos/entradas y salidas/ejecuciones); su `carpeta` es la que se
+    sirve y cambia al terminar bien una auditoría lanzada desde la página."""
+    analisis = analisis or Analisis(Path(carpeta))
     nombres = set(LOCALES)
     if host:
         nombres.add(f"[{host}]" if ":" in host and not host.startswith("[") else host.lower())
@@ -129,9 +148,10 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
     class Manejador(BaseHTTPRequestHandler):
         server_version = "Veld"
 
-        def _ajena(self, post: bool) -> bool:
-            """Solo su propia página: Host de este equipo (contra el DNS rebinding) y, en POST, su Origin y JSON
-            (un fetch no-cors con text/plain desde otra web no tiene preflight). Si no, responde y da True."""
+        def _ajena(self, post: bool, tipo: str = "application/json", con_origen: bool = False) -> bool:
+            """Solo su propia página: Host de este equipo (contra el DNS rebinding) y, en POST y PUT, su Origin y su
+            tipo de contenido (un fetch no-cors con text/plain desde otra web no tiene preflight). `con_origen`: sin
+            Origin también es 403 (la subida de PDF). Si no, responde y da True."""
             puerto = self.server.server_address[1]
             validos = {f"{n}:{puerto}" for n in nombres}
             if (self.headers.get("Host") or "").strip().lower() not in validos:
@@ -140,22 +160,40 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
             if not post:
                 return False
             origen = self.headers.get("Origin")
+            if origen is None and con_origen:
+                return self._rechazar(post, 403, "Petición rechazada: la subida de archivos solo se acepta desde la "
+                                                 "página de Veld (falta Origin)")
             if origen is not None and origen.strip().lower() not in {f"http://{v}" for v in validos}:
                 return self._rechazar(post, 403, "Petición rechazada: viene de otra web, no de la página de Veld")
-            if not (self.headers.get("Content-Type") or "").strip().lower().startswith("application/json"):
-                return self._rechazar(post, 415, "La petición tiene que ir en JSON (Content-Type: application/json)")
+            if not (self.headers.get("Content-Type") or "").strip().lower().startswith(tipo):
+                frase = "en JSON" if tipo == "application/json" else f"como {tipo}"  # la de JSON, la del contrato
+                return self._rechazar(post, 415, f"La petición tiene que ir {frase} (Content-Type: {tipo})")
             return False
 
         def _rechazar(self, post: bool, codigo: int, frase: str) -> bool:
-            if post:  # se lee el cuerpo sin usarlo: si se cierra sin leerlo, Windows corta la conexión antes de la respuesta
-                try:
-                    largo = int(self.headers.get("Content-Length") or 0)
-                    if 0 < largo <= MAX_CUERPO:
-                        self.rfile.read(largo)
-                except (ValueError, OSError):
-                    pass
+            if post:
+                self._tirar_cuerpo()
             self._json(codigo, {"error": frase})
             return True
+
+        def _tirar_cuerpo(self, leidos: int = 0) -> None:
+            """Se lee el cuerpo sin usarlo: si se cierra sin leerlo, Windows corta la conexión antes de la respuesta.
+            Si es muy grande, no se lee y la conexión se cierra después de responder."""
+            try:
+                quedan = int(self.headers.get("Content-Length") or 0) - leidos
+            except ValueError:
+                quedan = 0
+            if quedan > MAX_DRENAR:
+                self.close_connection = True
+                return
+            try:
+                while quedan > 0:
+                    trozo = self.rfile.read(min(quedan, 64 * 1024))
+                    if not trozo:
+                        break
+                    quedan -= len(trozo)
+            except OSError:
+                self.close_connection = True
 
         def log_message(self, formato, *args):  # una línea por petición, sin cuerpos (pueden llevar nombres); ASCII: consola cp1252
             print(f"{self.command} {self.path.split('?')[0]} -> {args[1] if len(args) > 1 else ''}", flush=True)
@@ -176,7 +214,7 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
             """Una ruta de la API de datos, con los errores del contrato (400, 404, 409) y sin trazas."""
             try:
                 with _ESCRIBIENDO if funcion is datos.entregar else _sin_cerrojo:
-                    r = funcion(carpeta, *args)
+                    r = funcion(analisis.carpeta, *args)
             except FileNotFoundError as e:
                 return self._json(404, {"error": str(e) or "No hay informe: ejecuta el grafo primero"})
             except (PermissionError, LookupError) as e:  # archivo abierto en otro programa; aviso que ya no está
@@ -205,21 +243,91 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
                 return self._enviar(200, PAGINA.read_bytes(), "text/html; charset=utf-8")
             if ruta == "/api/estado":
                 try:
-                    n = len(cargar_informe(carpeta).hallazgos)
+                    n = len(cargar_informe(analisis.carpeta).hallazgos)
                 except (OSError, ValueError):
                     n = None
-                return self._json(200, {"asistente": asistente is not None, "hallazgos": n})
+                return self._json(200, {"asistente": asistente is not None, "hallazgos": n,
+                                        "servicios": analisis.servicios()})
+            if ruta == "/api/ejecucion":
+                return self._analisis(analisis.estado)
             nombre = ruta.removeprefix("/salidas/")
             if ruta.startswith("/salidas/") and nombre in PUBLICOS:  # lista cerrada: ni rutas ni otros archivos
-                archivo = carpeta / nombre
+                archivo = analisis.carpeta / nombre
                 if archivo.is_file():
                     return self._enviar(200, archivo.read_bytes(), "application/json; charset=utf-8")
             return self._json(404, {"error": "No encontrado"})
+
+        def _analisis(self, funcion, *args, leidos: int = 0):
+            """Una ruta de web/analisis.py: ErrorAnalisis lleva su código y su frase; lo demás, 500 sin trazas."""
+            try:
+                return self._json(200, funcion(*args))
+            except ErrorAnalisis as e:
+                self._tirar_cuerpo(leidos() if callable(leidos) else leidos)
+                return self._json(e.codigo, {"error": str(e)})
+            except Exception as e:  # noqa: BLE001 - la página enseña la frase; el tipo, solo en la consola
+                print(f"error en {self.path.split('?')[0]}: {type(e).__name__}", flush=True)
+                self._tirar_cuerpo(leidos() if callable(leidos) else leidos)
+                return self._json(500, {"error": "Error interno del servidor: repite o revisa la consola"})
+
+        def do_PUT(self):
+            ruta, _, consulta = self.path.split("#")[0].partition("?")
+            m = RE_ARCHIVOS.fullmatch(ruta)
+            if self._ajena(post=True, tipo="application/pdf", con_origen=True):
+                return
+            if not m:
+                return self._rechazar(True, 404, "No encontrado")
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                return self._rechazar(True, 411, "Hace falta Content-Length (sin envío por trozos)")
+            try:
+                largo = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._rechazar(True, 400, "Content-Length no válido")
+            leidos = 0
+
+            def leer(n: int) -> bytes:
+                nonlocal leidos
+                trozo = self.rfile.read(n)
+                leidos += len(trozo)
+                return trozo
+
+            ruta_rel = (parse_qs(consulta, keep_blank_values=True).get("ruta") or [None])[-1]
+            return self._analisis(analisis.subir, unquote(m.group(1)), ruta_rel, largo, leer, leidos=lambda: leidos)
+
+        def _post_analisis(self, ruta: str) -> bool:
+            """Las rutas POST de web/analisis.py (cuerpo JSON opcional). False si la ruta no es de las suyas."""
+            m = RE_LOTE_ACCION.fullmatch(ruta)
+            if ruta not in ("/api/lotes", "/api/ejecucion/cancelar") and not m:
+                return False
+            try:
+                largo = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                largo = -1
+            if not 0 <= largo <= MAX_CUERPO:
+                self._rechazar(True, 400, "Petición demasiado grande")
+                return True
+            try:
+                cuerpo = json.loads(self.rfile.read(largo)) if largo else {}
+            except ValueError:
+                cuerpo = None
+            if not isinstance(cuerpo, dict):
+                self._json(400, {"error": "Se esperaba un objeto JSON"})
+                return True
+            if ruta == "/api/lotes":
+                self._analisis(analisis.crear_lote, leidos=largo)
+            elif ruta == "/api/ejecucion/cancelar":
+                self._analisis(analisis.cancelar, leidos=largo)
+            elif m.group(2) == "criba":
+                self._analisis(analisis.cribar, unquote(m.group(1)), leidos=largo)
+            else:
+                self._analisis(analisis.auditar, unquote(m.group(1)), cuerpo, leidos=largo)
+            return True
 
         def do_POST(self):
             if self._ajena(post=True):
                 return
             ruta = self.path.split("?")[0]
+            if self._post_analisis(ruta):
+                return
             if ruta not in ("/api/revision", "/api/ayuda", "/api/entrega") or (ruta == "/api/ayuda" and asistente is None):
                 return self._json(404, {"error": "No encontrado"})
             try:
@@ -233,7 +341,7 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
                     return self._datos(datos.entregar, cuerpo)
                 if ruta == "/api/revision":  # mismos errores que la API de datos (400, 404, 409, 500 en JSON)
                     return self._datos(registrar, cuerpo)
-                return self._json(200, asistente.responder(cargar_informe(carpeta), cuerpo))
+                return self._json(200, asistente.responder(cargar_informe(analisis.carpeta), cuerpo))
             except AyudaNoDisponible as e:
                 return self._json(503, {"error": str(e)})
             except LookupError as e:
@@ -263,7 +371,9 @@ def main() -> None:
         print(f"Aviso: {carpeta} no tiene informe.json; la página abrirá en modo demo. "
               "Antes: python -m src.grafo datos/corpus (o --demo)", flush=True)
     asistente = None if args.sin_ia or not asistente_configurado() else Asistente()
-    servidor = ThreadingHTTPServer((args.host, args.puerto), crear_manejador(carpeta, asistente, host=args.host))
+    analisis = Analisis(carpeta)
+    servidor = ThreadingHTTPServer((args.host, args.puerto),
+                                   crear_manejador(carpeta, asistente, host=args.host, analisis=analisis))
     print(f"Veld en http://localhost:{args.puerto} | datos: {carpeta} | ayuda IA: {'si' if asistente else 'no'}"
           " | Ctrl+C para parar", flush=True)
     try:
@@ -272,6 +382,11 @@ def main() -> None:
         pass
     finally:
         servidor.server_close()
+        try:  # una auditoría lanzada desde la página no se queda huérfana
+            analisis.cancelar()
+            print("Auditoria en marcha cancelada al parar el servidor", flush=True)
+        except ErrorAnalisis:
+            pass
 
 
 if __name__ == "__main__":

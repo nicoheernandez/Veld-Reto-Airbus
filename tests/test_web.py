@@ -81,7 +81,10 @@ def test_solo_sirve_los_json_de_la_lista(web, ruta):
 def test_estado_sin_asistente(web):
     url, _ = web
     estado, cuerpo = _get(url + "/api/estado")
-    assert estado == 200 and json.loads(cuerpo) == {"asistente": False, "hallazgos": 2}
+    r = json.loads(cuerpo)
+    servicios = r.pop("servicios")  # solo sí o no por servicio: depende de lo que tenga .env en esta máquina
+    assert estado == 200 and r == {"asistente": False, "hallazgos": 2}
+    assert set(servicios) == {"chat", "vision", "ocr"} and all(isinstance(v, bool) for v in servicios.values())
 
 
 # ---------------------------------------------------------------- Decisiones en revision.json
