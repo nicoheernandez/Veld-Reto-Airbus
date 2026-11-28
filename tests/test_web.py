@@ -189,7 +189,8 @@ def test_con_una_carpeta_abierta_a_mano_las_decisiones_no_van_al_servidor():
     # S.servidor solo se pone al cargar y solo se consulta dentro de conServidor
     assert sorted(re.findall(r"S\.servidor\b[^\n]*", html)) == sorted(
         ["S.servidor = true;", 'S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";'])
-    assert re.search(r'preparar\(informe, [^;]*"carpeta"\);', html)  # la carpeta abierta a mano se marca como tal
+    # la carpeta abierta a mano se marca como tal, con su propia ejecución (sus decisiones van aparte)
+    assert re.search(r'preparar\(informe, [^;]*"carpeta", "carpeta:" \+ await huella\(texto\)\);', html)
 
 
 # ---------------------------------------------------------------- Entrega revisada desde la página (POST /api/entrega)
@@ -467,3 +468,70 @@ def test_el_host_de_arranque_tambien_vale(tmp_path):
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+# ---------------------------------------------------------------- Nueva auditoría desde la página (contrato v1.4, §10)
+
+
+def _js_claves(html, nombre):
+    """Claves de un `const NOMBRE = { clave: "texto", … }` de una o varias líneas, en orden."""
+    m = re.search(rf"\nconst {nombre} = \{{(.*?)\}};", html, re.S)
+    assert m, f"index.html ya no tiene const {nombre}"
+    return re.findall(r'(\w+): "', m.group(1))
+
+
+def test_la_vista_nueva_usa_los_limites_las_etapas_y_los_niveles_del_backend():
+    """Lo que la página comprueba antes de subir y lo que pinta sale de web/analisis.py, src/grafo.py y src/esquemas.py:
+    si cambian allí, este test lo dice (la página no puede importarlos)."""
+    from typing import get_args
+
+    from src import grafo
+    from src.esquemas import Nivel
+    from web import analisis
+
+    html = PAGINA.read_text(encoding="utf-8")
+    m = re.search(r"\nconst LIMITES = \{ archivo: (\d+) \* 1024 \* 1024, lote: (\d+) \* 1024 \* 1024, archivos: (\d+), ruta: (\d+), "
+                  r"niveles: (\d+) \};", html)
+    assert m, "index.html ya no tiene const LIMITES con la forma de siempre"
+    archivo, lote, archivos, ruta, niveles = map(int, m.groups())
+    assert (archivo * 1024 * 1024, lote * 1024 * 1024, archivos, ruta, niveles) == (
+        analisis.MAX_ARCHIVO, analisis.MAX_LOTE, analisis.MAX_ARCHIVOS, analisis.MAX_RUTA, analisis.MAX_NIVELES)
+    assert _js_claves(html, "ETAPA") == [grafo.CRIBA, *grafo.ETAPAS]
+    assert _js_claves(html, "NIVEL") == list(get_args(Nivel))
+    reservados = re.search(r'const RESERVADOS = new Set\(\["con", "prn", "aux", "nul", \.\.\.\[\.\.\."0123456789"\]', html)
+    assert reservados and analisis.RESERVADOS == {"con", "prn", "aux", "nul", *(f"{x}{i}" for x in ("com", "lpt") for i in range(10))}
+
+
+def test_la_vista_nueva_solo_habla_con_su_servidor():
+    """Cada ruta de §10 se llama desde un solo sitio, y la vista sin S.api enseña cómo arrancar el servidor."""
+    html = PAGINA.read_text(encoding="utf-8")
+    assert '<button class="navi" data-view="auditar"' in html and "auditar: vAuditar" in html
+    assert 'pedir("api/lotes")' in _funcion(html, "subir")
+    assert "api/lotes/${encodeURIComponent(A.lote)}/archivos?ruta=${encodeURIComponent(x.ruta)}" in _funcion(html, "subirUno")
+    assert 'setRequestHeader("Content-Type", "application/pdf")' in _funcion(html, "subirUno")
+    assert "/criba`" in _funcion(html, "cribar") and "/auditar`" in _funcion(html, "lanzar")
+    assert 'pedir("api/ejecucion/cancelar")' in _funcion(html, "cancelar")
+    assert 'fetch("api/ejecucion"' in _funcion(html, "sondear") and "SONDEO_MS" in _funcion(html, "sondear")
+    vista = _funcion(html, "vAuditar")
+    assert "if (!S.api)" in vista and "python -m web.servidor" in vista
+    assert 'accept=".pdf,application/pdf"' in vista and "webkitdirectory" in vista
+    assert "webkitGetAsEntry" in _funcion(html, "soltar") and "readEntries" in _funcion(html, "leerEntradas")
+
+
+def test_abrir_resultados_sustituye_a_abrir_carpeta():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert re.search(r'<button [^>]*id="abrir"[^>]*>.*?Abrir resultados…</button>', html)
+    assert "Abrir carpeta…" not in html
+
+
+def test_las_decisiones_del_navegador_van_por_ejecucion():
+    """La clave de localStorage lleva la ejecución (carpeta servida + huella de informe.json), no sha256_documento,
+    que es igual entre ejecuciones de los mismos PDF; las antiguas solo se adoptan si su revision.json las tiene."""
+    html = PAGINA.read_text(encoding="utf-8")
+    prep = _funcion(html, "preparar")
+    assert 'S.claveLocal = "veld:decisiones:" + ejecucion;' in prep and "adoptarAntiguas(informe);" in prep
+    assert "sha256_documento" not in prep.split("adoptarAntiguas")[0]
+    adoptar = _funcion(html, "adoptarAntiguas")
+    assert "S.base[c]" in adoptar and "120000" in adoptar
+    cargar = html.split("\nasync function cargar()", 1)[1]  # la última función: _funcion no ve dónde acaba
+    assert re.search(r"\(ejecucion && ejecucion\.sirviendo\) \|\| \"salidas\"\}:\$\{await huella\(real\.texto\)\}", cargar)

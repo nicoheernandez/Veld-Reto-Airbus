@@ -396,6 +396,7 @@ class Analisis:
             "id": e.id,
             "estado": EN_CURSO if vivo else e.estado,
             "etapa": progreso.get("etapa"),
+            "etapas": [x for x in progreso.get("etapas") or [] if isinstance(x, str)],  # v1.4: la lista que pinta la página
             "orden": progreso.get("orden", 0),
             "total": progreso.get("total", 0),
             "segundos": progreso.get("segundos", round(time.time() - e.inicio, 1)),
