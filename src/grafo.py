@@ -662,6 +662,29 @@ def pasar_criba(documentos: list[str] | str, rutas: list[str], carpeta: Path) ->
     return res
 
 
+NO_ELEGIDO = "no elegido para auditar"
+
+
+def usar_criba_previa(fichero: str | Path, rutas: list[str]) -> dict:
+    """Una criba ya hecha (`--criba-previa`, la que escribe Veld antes de que la persona elija): con `--sin-criba`, sus
+    PDF que no están entre `rutas` salen como descartados en el informe (sin rutas de la máquina). Los que la criba
+    mandaba auditar y no se han elegido llevan el motivo «no elegido para auditar». Las rutas de la criba se comparan
+    con las de `rutas` desde la carpeta de trabajo. No cambia qué se audita: eso lo dice la lista."""
+    from src import criba as cr
+
+    resultado = esquemas.Criba.model_validate_json(Path(fichero).read_bytes())
+    auditados = {_clave_ruta(r) for r in rutas}
+    descartados = []
+    for e in resultado.entradas:
+        if _clave_ruta(e.ruta) in auditados:
+            continue
+        if e.decision != "descartar":
+            e = e.model_copy(update={"decision": "descartar", "motivo": NO_ELEGIDO})
+        descartados.append(cr.sin_rutas(e))
+    avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
+    return {"descartados": descartados, "avisos": avisos}
+
+
 def leer_lista(fichero: str | Path) -> list[str]:
     """Rutas a auditar de un fichero (`--lista`): una por línea, sin líneas vacías ni comentarios (#). Lanza
     FileNotFoundError, con la línea, si el fichero o alguna ruta no existe."""
@@ -757,7 +780,8 @@ def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
              parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, salida: str | Path | None = None,
              sin_auditor: bool = False, sin_figuras: bool = False, grafo=None, tiempo_max: float | None = None,
-             inicio: float | None = None, criba: bool = False) -> tuple[dict, dict]:
+             inicio: float | None = None, criba: bool = False,
+             criba_previa: str | Path | None = None) -> tuple[dict, dict]:
     """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
 
     Fuera de `demo` trabaja con la normativa real y ningún fixture. Si faltan los PDF o la normativa falla antes de
@@ -765,6 +789,7 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
     `tiempo_max`: minutos desde `inicio` (un `time.monotonic()`; por defecto, ahora). Al llegar, se cierra con lo que
     haya (`_cerrar`). La revisión humana de después (`reanudar`) no cuenta.
     `criba`: antes del extractor, los PDF pasan por `pasar_criba` (la CLI la hace salvo con --sin-criba; en demo no).
+    `criba_previa`: sin `criba`, un criba.json ya hecho del que salen los descartados del informe (`usar_criba_previa`).
     """
     inicio = time.monotonic() if inicio is None else inicio
     rutas = buscar_pdf(documentos)
@@ -789,6 +814,13 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
                 log.warning(aviso)
             if entrada.get("error_grave"):
                 log.error(entrada["error_grave"])
+        elif criba_previa:
+            try:  # solo cambia lo que dice el informe de los que no se auditan: nunca para la auditoría
+                entrada.update(usar_criba_previa(criba_previa, rutas))
+                for aviso in entrada["avisos"]:
+                    log.warning(aviso)
+            except (OSError, ValueError) as e:
+                log.warning("--criba-previa: no se ha podido leer (%s)", type(e).__name__)
         if tiempo_max is not None:
             segundos = tiempo_max * 60 - (time.monotonic() - inicio)
             estado = _con_limite(grafo, entrada, config, segundos, partial(_cerrar, grafo, tiempo_max))
@@ -982,6 +1014,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sin-criba", action="store_true",
                    help="No pasar por la criba: todos los PDF van al extractor, como antes (los sin código los "
                         "descarta él después de leerlos)")
+    p.add_argument("--criba-previa", metavar="FICHERO",
+                   help="Con --sin-criba: criba.json ya hecho (p. ej. por Veld); sus PDF que no se auditan salen como "
+                        "descartados en el informe")
     p.add_argument("--salida", metavar="DIR", help="Carpeta de salida (por defecto, salidas/)")
     p.add_argument("--revisar", action="store_true", help="Parar en la revisión humana (por defecto, modo lote)")
     p.add_argument("--sin-auditor", action="store_true", help="No llamar al auditor (no cuenta como error)")
@@ -1020,7 +1055,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte,
                                  salida=args.salida, sin_auditor=args.sin_auditor, sin_figuras=args.sin_figuras, grafo=grafo,
-                                 tiempo_max=args.tiempo_max, inicio=arranque, criba=not args.sin_criba)
+                                 tiempo_max=args.tiempo_max, inicio=arranque, criba=not args.sin_criba,
+                                 criba_previa=args.criba_previa)
         if "__interrupt__" in final:
             final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
     except Exception as e:  # noqa: BLE001 - faltan los PDF o la normativa, o no se puede escribir en la salida
