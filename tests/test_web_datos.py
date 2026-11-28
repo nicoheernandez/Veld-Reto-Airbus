@@ -20,6 +20,7 @@ from src.config import FIXTURES
 from src.esquemas import InformeAuditoria, SaludDocumento
 from src.informe import a_filas, indexar, validar_csv
 from src.informe.revision import clave, leer
+from tests.test_web import con_ejecucion
 from web.servidor import crear_manejador
 
 DEMO = FIXTURES / "veld" / "salida_demo"
@@ -58,6 +59,7 @@ def _get(url, ruta, **params):
 
 
 def _post(url, ruta, cuerpo):
+    cuerpo = con_ejecucion(url, ruta, cuerpo)
     req = urllib.request.Request(url + ruta, data=json.dumps(cuerpo).encode(), headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req) as r:

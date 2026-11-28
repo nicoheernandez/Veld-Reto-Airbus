@@ -98,7 +98,10 @@ def generar() -> dict[str, dict]:
         try:
             for nombre, metodo, ruta, cuerpo in PETICIONES:
                 s = servidores["vacia" if nombre == "sin_informe_404" else "datos"]
-                codigo, respuesta = _pedir(f"http://127.0.0.1:{s.server_address[1]}", metodo, ruta, cuerpo)
+                url = f"http://127.0.0.1:{s.server_address[1]}"
+                if metodo == "POST":  # como la página: la ejecución que tiene cargada (contrato, 409 si ha cambiado)
+                    cuerpo = {**cuerpo, "ejecucion": _pedir(url, "GET", "/api/estado", None)[1]["ejecucion"]}
+                codigo, respuesta = _pedir(url, metodo, ruta, cuerpo)
                 peticion = {"metodo": metodo, "ruta": ruta} | ({"cuerpo": cuerpo} if cuerpo is not None else {})
                 ejemplos[nombre] = {"peticion": peticion, "codigo": codigo, "respuesta": _fijar_fecha(respuesta)}
         finally:

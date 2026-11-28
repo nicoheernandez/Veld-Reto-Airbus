@@ -264,10 +264,11 @@ def _acabar(v, informe: InformeAuditoria):
 def test_auditar_desde_la_pagina_de_principio_a_fin(veld_lotes, tmp_path):
     v, page = veld_lotes, veld_lotes.page
     lote = _hasta_la_criba(v, tmp_path)
-    # la criba: marcados los que se auditan, sin marcar el que no tiene código, sin casilla el que no se abre
+    # la criba: marcados los que se auditan; sin casilla el que no se abre y el que no tiene código (solo se fuerzan
+    # los dudosos)
     expect(_casilla(page, "Doc_001_SRS-SEC-ABC_espec.pdf")).to_be_checked()
     expect(_casilla(page, "Doc_002_SRS-SEC-XYZ_espec.pdf")).to_be_checked()
-    expect(_casilla(page, "guia.pdf")).not_to_be_checked()
+    expect(page.get_by_role("row").filter(has_text="guia.pdf").get_by_role("checkbox")).to_have_count(0)
     expect(page.get_by_role("row").filter(has_text="cifrado.pdf").get_by_role("checkbox")).to_have_count(0)
     expect(page.locator("#cuentas")).to_contain_text("2 documentos")
     _casilla(page, "Doc_002_SRS-SEC-XYZ_espec.pdf").uncheck()
@@ -300,7 +301,7 @@ def test_auditar_desde_la_pagina_de_principio_a_fin(veld_lotes, tmp_path):
         .to_have_text("Queda 1 aviso por revisar")
     expect(page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Resumen")).to_have_attribute(
         "aria-current", "page")
-    assert v.analisis.carpeta == v.ejecuciones / lote
+    assert v.analisis.carpeta == p.carpeta and p.carpeta.parent == v.ejecuciones / lote  # su propia carpeta
     assert v.errores == [], f"Errores de JavaScript al auditar: {v.errores}"
 
 
@@ -315,7 +316,9 @@ def test_cancelar_desde_la_pagina(veld_lotes, tmp_path):
     log = page.get_by_label("Últimas líneas del registro")
     expect(log).to_contain_text("2 PDF encontrados")
     assert str(Path.home()) not in log.inner_text(), "El registro enseña rutas de la máquina"
-    progreso = json.loads((v.ejecuciones / lote / "progreso.json").read_text(encoding="utf-8"))
+    carpeta = v.lanzador.procesos[-1].carpeta
+    assert carpeta.parent == v.ejecuciones / lote
+    progreso = json.loads((carpeta / "progreso.json").read_text(encoding="utf-8"))
     assert progreso["estado"] == "cancelado", f"progreso.json queda en {progreso['estado']!r}"
     assert v.analisis.carpeta == v.carpeta, "Tras cancelar, el servidor ya no sirve la carpeta de antes"
     page.get_by_role("button", name="Volver a la criba").click()
@@ -352,7 +355,9 @@ def test_las_decisiones_de_una_ejecucion_no_pasan_a_otra(veld_lotes, tmp_path):
     expect(dialogo.get_by_role("button", name="Generar entrega")).to_be_visible()
     expect(dialogo, "La entrega pide enviar decisiones de la otra ejecución").not_to_contain_text("solo en este navegador")
     page.keyboard.press("Escape")
-    assert not (v.ejecuciones / lote / ARCHIVO).exists(), "La ejecución nueva tiene un revision.json que no ha hecho nadie"
+    nueva = v.lanzador.procesos[-1].carpeta
+    assert nueva.parent == v.ejecuciones / lote
+    assert not (nueva / ARCHIVO).exists(), "La ejecución nueva tiene un revision.json que no ha hecho nadie"
     despues = _claves_locales(page)
     assert despues == antes, f"Las decisiones del navegador han cambiado: {despues}"
     assert v.errores == [], f"Errores de JavaScript: {v.errores}"
@@ -385,6 +390,56 @@ def test_las_decisiones_antiguas_quedan_en_su_ejecucion(veld):
     assert list(locales[nueva]) == [v.clave], f"La ejecución adopta {list(locales[nueva])}"
     assert list(locales[k]) == [clave(otro, indice)], f"Lo antiguo que no es de aquí ha cambiado: {locales[k]}"
     assert v.errores == [], f"Errores de JavaScript: {v.errores}"
+
+
+def test_una_pestana_con_la_ejecucion_vieja_avisa_y_no_escribe(veld_lotes, tmp_path):
+    """Otra pestaña ha auditado y el servidor sirve ya otra ejecución (con el mismo H-xxx y documento): aprobar en
+    esta da 409, la página lo avisa con un botón para recargar y la ejecución nueva no recibe la decisión."""
+    v, page = veld_lotes, veld_lotes.page
+    abrir(v)
+    page.locator("#revisor").fill(REVISOR)
+    nueva = v.ejecuciones / "20261128-120000-aaaaaa" / "20261128-120001-bbbbbb"
+    shutil.copytree(v.carpeta, nueva)
+    otra = v.informe.model_copy(update={"hallazgos": [h.model_copy(update={"justificacion": h.justificacion + " (otra)"})
+                                                      for h in v.informe.hallazgos]})
+    (nueva / "informe.json").write_text(otra.model_dump_json(), encoding="utf-8")
+    v.analisis.carpeta = nueva  # lo que hace _vigilar al acabar bien la de la otra pestaña
+    aviso(v).click()
+    with page.expect_response(lambda r: r.url.endswith("/api/revision") and r.request.method == "POST") as r:
+        page.get_by_role("button", name=re.compile(r"^Aprobar\b")).click()
+    assert r.value.status == 409, f"POST /api/revision respondió {r.value.status}: {r.value.text()}"
+    alerta = page.locator("#cambiada")
+    expect(alerta, "La página no avisa de que la ejecución ha cambiado").to_contain_text("La ejecución ha cambiado")
+    assert not (nueva / ARCHIVO).exists(), "La decisión de la pestaña vieja ha llegado a la ejecución nueva"
+    alerta.get_by_role("button", name="Recargar").click()
+    expect(page.get_by_role("main").get_by_role("heading", level=1)).to_be_visible()
+    expect(page.locator("#cambiada"), "Tras recargar sigue el aviso").to_have_count(0)
+    expect(page.locator("main")).not_to_contain_text("La ejecución ha cambiado")
+    errores = [e for e in v.errores if not ("status of 409" in e and e.endswith("/api/revision)"))]  # el 409 esperado
+    assert errores == [], f"Errores de JavaScript: {errores}"
+
+
+def test_la_pagina_rechaza_las_mismas_rutas_que_el_servidor(veld):
+    """`motivoRuta` (web/index.html) frente a `limpiar_ruta` (web/analisis.py), caso por caso."""
+    from tests.test_web_analisis import RUTAS_NUEVAS_MALAS
+    from web.analisis import ErrorAnalisis, limpiar_ruta
+
+    casos = [*RUTAS_NUEVAS_MALAS, "../x.pdf", "a/./x.pdf", "C:/x.pdf", "x.pdf:flujo", "nul.pdf", "a /x.pdf", "a./x.pdf",
+             ".oculto/x.pdf", "__MACOSX/x.pdf", "x.txt", "01_politicas\\sub/Doc 1.PDF", "consola.pdf", "com10.pdf",
+             "árbol/ñandú.pdf", "a//b.pdf", "Doc_001_SRS-SEC-ABC_espec.pdf"]
+    page = veld.page
+    page.goto(veld.url)
+    expect(page.get_by_role("main").get_by_role("heading", level=1)).to_be_visible()
+    js = page.evaluate("(casos) => casos.map((c) => motivoRuta(c))", casos)
+    aceptadas = [c for c, m in zip(casos, js) if c in RUTAS_NUEVAS_MALAS and m is None]
+    assert not aceptadas, f"La página acepta rutas que Windows no admite: {aceptadas}"
+    for caso, motivo in zip(casos, js):
+        try:
+            limpiar_ruta(caso)
+            servidor = None
+        except ErrorAnalisis as e:
+            servidor = str(e)
+        assert motivo == servidor, f"{caso!r}: la página dice {motivo!r} y el servidor {servidor!r}"
 
 
 def test_sin_servidor_la_vista_dice_como_arrancarlo(veld):

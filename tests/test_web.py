@@ -14,7 +14,7 @@ from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
 from src.informe import indexar
 from src.informe.revision import clave, leer
 from web import demo
-from web.servidor import PAGINA, crear_manejador
+from web.servidor import ESCRITURAS, PAGINA, crear_manejador
 
 REQ = [Requisito(id="R-1", texto="t", documento="DOC-A", ubicacion="R-1 (§6.4)"),
        Requisito(id="R-2", texto="t", documento="DOC-A", ubicacion="R-2 (§6.5)")]
@@ -45,8 +45,17 @@ def _get(url):
         return e.code, e.read()
 
 
+def con_ejecucion(url, ruta, cuerpo):
+    """Como la página: las peticiones que escriben llevan la ejecución que se sirve (si el test no pone otra)."""
+    if isinstance(cuerpo, dict) and ruta in ESCRITURAS and "ejecucion" not in cuerpo:
+        with urllib.request.urlopen(url + "/api/estado") as r:
+            cuerpo = {**cuerpo, "ejecucion": json.loads(r.read())["ejecucion"]}
+    return cuerpo
+
+
 def _api(url, ruta, cuerpo=None, cabeceras=None):
     """GET sin cuerpo; con cuerpo, POST en JSON (los bytes van tal cual). Devuelve (código, JSON de la respuesta)."""
+    cuerpo = con_ejecucion(url, ruta, cuerpo)
     datos = None if cuerpo is None else cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
     req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json", **(cabeceras or {})})
     try:
@@ -83,7 +92,8 @@ def test_estado_sin_asistente(web):
     estado, cuerpo = _get(url + "/api/estado")
     r = json.loads(cuerpo)
     servicios = r.pop("servicios")  # solo sí o no por servicio: depende de lo que tenga .env en esta máquina
-    assert estado == 200 and r == {"asistente": False, "hallazgos": 2}
+    ejecucion = r.pop("ejecucion")  # «salidas:» y la huella de informe.json (la de la cabecera X-Veld-Ejecucion)
+    assert estado == 200 and r == {"asistente": False, "hallazgos": 2} and re.fullmatch(r"salidas:[0-9a-f]{24}", ejecucion)
     assert set(servicios) == {"chat", "vision", "ocr"} and all(isinstance(v, bool) for v in servicios.values())
 
 
@@ -226,7 +236,7 @@ def test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo
     html = PAGINA.read_text(encoding="utf-8")
     bloque = re.search(r"const ALCANCES = \{(.*?)\n\};", html, re.S).group(1)
     assert tuple(re.findall(r"^  (\w+): \{", bloque, re.M)) == datos.ALCANCES
-    assert "JSON.stringify({ alcance: ENTREGA.alcance })" in _funcion(html, "generarEntrega")
+    assert "escritura({ alcance: ENTREGA.alcance })" in _funcion(html, "generarEntrega")
     # fuera de los comentarios, la página solo nombra los CSV revisados
     codigo = "\n".join(linea for linea in html.splitlines() if not linea.lstrip().startswith("//"))
     assert set(re.findall(r"respuestas[\w]*\.csv", codigo)) == {datos.REVISADO, datos.ENTREGA_REVISADO}
@@ -293,7 +303,7 @@ def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
     assert html.count('fetch("api/revision"') == 2  # sincronizar (aprobar, rechazar, deshacer) y guardarCorreccion
     assert "correccion" not in _funcion(html, "sincronizar")
     guardar = _funcion(html, "guardarCorreccion")
-    assert re.search(r'JSON\.stringify\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
+    assert re.search(r'escritura\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
     # en el navegador solo se guarda lo que el servidor ha aceptado (después de comprobar r.ok)
     assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
     assert "if (!conServidor()" in _funcion(html, "abrirCorreccion")
@@ -498,8 +508,15 @@ def test_la_vista_nueva_usa_los_limites_las_etapas_y_los_niveles_del_backend():
         analisis.MAX_ARCHIVO, analisis.MAX_LOTE, analisis.MAX_ARCHIVOS, analisis.MAX_RUTA, analisis.MAX_NIVELES)
     assert _js_claves(html, "ETAPA") == [grafo.CRIBA, *grafo.ETAPAS]
     assert _js_claves(html, "NIVEL") == list(get_args(Nivel))
-    reservados = re.search(r'const RESERVADOS = new Set\(\["con", "prn", "aux", "nul", \.\.\.\[\.\.\."0123456789"\]', html)
-    assert reservados and analisis.RESERVADOS == {"con", "prn", "aux", "nul", *(f"{x}{i}" for x in ("com", "lpt") for i in range(10))}
+    m = re.search(r'const RESERVADOS = new Set\(\[((?:"[^"]+",\s*)+)\.\.\.\[\.\.\."([^"]+)"\]\.flatMap\(\(i\) => \["com" \+ i, "lpt" \+ i\]\)\]\);', html)
+    assert m, "index.html ya no tiene const RESERVADOS con la forma de siempre"
+    js = {*re.findall(r'"([^"]+)"', m.group(1)), *(f"{x}{i}" for x in ("com", "lpt") for i in m.group(2).encode().decode("unicode_escape"))}
+    assert js == analisis.RESERVADOS
+    bidi = re.search(r"const BIDI = /\[([^\]]+)\]/;", html).group(1).encode().decode("unicode_escape")
+    hechos = set()
+    for a, b in re.findall(r"(.)(?:-(.))?", bidi):
+        hechos |= {chr(c) for c in range(ord(a), ord(b or a) + 1)}
+    assert hechos == analisis.BIDI
 
 
 def test_la_vista_nueva_solo_habla_con_su_servidor():

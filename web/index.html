@@ -219,6 +219,8 @@ details ol { margin: 10px 0 0; padding-left: 22px; color: var(--muted); font-siz
 .alerta.mal { background: var(--no-soft); }
 .alerta.bien { background: var(--ok-soft); }
 .alerta b { font-weight: 600; }
+.alerta.cambiada { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 60; display: flex; gap: 12px;
+  align-items: center; max-width: min(640px, calc(100vw - 32px)); box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
 .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* ---------- corregir un aviso (POST api/revision «corregido») ---------- */
@@ -689,12 +691,27 @@ async function sincronizar(it, estado, revisor = "", comentario = "") {
   try {
     // Solo el rechazo del propio fetch es «sin conexión»; cualquier otro fallo enseña su mensaje
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
+      body: escritura({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
       .catch(() => { throw new Error("Sin conexión con el servidor: la decisión queda solo en este navegador"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);
     return true;
   } catch (e) { toast(e.message); return false; }
+}
+// Lo que escribe en el servidor lleva la ejecución que tiene cargada la página (la cabecera X-Veld-Ejecucion de su
+// informe.json). Si el servidor sirve ya otra, responde 409 con «recargar» sin escribir nada: se avisa con un botón
+// para recargar (no se recarga sola, para no perder lo que se esté escribiendo).
+const escritura = (o) => JSON.stringify({ ...o, ejecucion: S.ejecucion });
+function cambiada(r, c) {
+  if (r.status !== 409 || !c || !c.recargar) return "";
+  if (!$("#cambiada")) {
+    const d = Object.assign(document.createElement("div"), { id: "cambiada", className: "alerta mal cambiada" });
+    d.setAttribute("role", "alert");
+    d.innerHTML = `<span>${esc(c.error)}. Lo que decidas ahora no se guarda en el servidor.</span> <button class="btn primary" type="button">Recargar</button>`;
+    d.querySelector("button").addEventListener("click", () => location.reload());
+    document.body.append(d);
+  }
+  return c.error;
 }
 function exportar() {
   const todas = { ...S.base };
@@ -758,9 +775,9 @@ async function generarEntrega() {
   ENTREGA.estado = "enviando"; ENTREGA.error = ""; pintarEntrega();
   try {
     const r = await fetch("api/entrega", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
+      body: escritura({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
     Object.assign(ENTREGA, { estado: "hecho", resultado: c });
   } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: e.message }); }
   pintarEntrega();
@@ -1113,10 +1130,10 @@ async function guardarCorreccion(it, lista) {
   boton.disabled = true; err.hidden = true;
   try {
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
+      body: escritura({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
       .catch(() => { throw new Error("Sin conexión con el servidor: la corrección no se ha guardado"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
     const { clave, ...d } = c;  // lo que ha guardado el servidor (si no cambia nada de verdad, queda «aprobado»)
     S.local[it.clave] = d; store.set(S.claveLocal, S.local);
     toast(d.estado === "corregido" ? "Aviso corregido: lo verás en Revisados" : "Sin cambios reales: aviso aprobado");
@@ -1215,10 +1232,10 @@ async function pedirAyuda(it, modo) {
   let r;
   try {
     r = await fetch("api/ayuda", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, modo, documento: it.documento }) });
+      body: escritura({ id: it.h.id, modo, documento: it.documento }) });
   } catch { throw new Error("No se ha podido contactar con el asistente. La revisión sigue funcionando sin él."); }
   const cuerpo = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(cuerpo.error || "El asistente no ha podido responder ahora. La revisión sigue funcionando.");
+  if (!r.ok) throw new Error(cambiada(r, cuerpo) || cuerpo.error || "El asistente no ha podido responder ahora. La revisión sigue funcionando.");
   return cuerpo;
 }
 // Lo que cambia entre «sustituye» y «por», sin repetir lo que se queda igual a los lados
@@ -1283,7 +1300,11 @@ const ETAPA = { criba: "Criba", extractor: "Lectura de los PDF", salud: "Salud d
   revision_humana: "Revisión humana", informe: "Informe y CSV" };  // src/grafo.ETAPAS, con la criba delante
 const NIVEL = { norma: "Norma", estandar: "Estándar", lista_maestra: "Lista maestra", politica: "Política", procedimiento: "Procedimiento",
   especificacion: "Especificación", registro: "Registro", otro: "Otro" };  // src/esquemas.Nivel
-const RESERVADOS = new Set(["con", "prn", "aux", "nul", ...[..."0123456789"].flatMap((i) => ["com" + i, "lpt" + i])]);
+const RESERVADOS = new Set(["con", "prn", "aux", "nul", "conin$", "conout$",
+  ...[..."0123456789\u00b9\u00b2\u00b3"].flatMap((i) => ["com" + i, "lpt" + i])]);  // web/analisis.RESERVADOS
+const BIDI = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/;  // web/analisis.BIDI: controles de dirección
+const reservado = (p) => RESERVADOS.has(p.split(".")[0].replace(/[ .]+$/, "").toLowerCase());  // también «con .pdf»
+const LARGA_WINDOWS = "La ruta del archivo es demasiado larga para Windows: acorta los nombres o quita subcarpetas";
 const OPC = { auditor: true, figuras: true };  // lo elegido en «Cómo se audita»; se conserva entre auditorías
 const nuevaAuditoria = () => ({ paso: "elegir", elegidos: new Map(), lote: null, subida: null, criba: null, marcados: new Set(),
   ejec: null, error: "", avisos: [], tiempos: {}, lanzando: false, cancelando: false, sinConexion: false, sondeo: null, reloj: null });
@@ -1308,6 +1329,7 @@ const pintarAuditar = () => { renderSide(); if (S.view === "auditar") vAuditar()
 function motivoRuta(ruta) {
   if (!ruta || ruta.length > LIMITES.ruta) return "Ruta del archivo vacía o demasiado larga";
   if (/[\x00-\x1f\x7f]/.test(ruta)) return "La ruta del archivo tiene caracteres de control";
+  if (BIDI.test(ruta)) return "La ruta del archivo tiene caracteres que cambian la dirección del texto";
   ruta = ruta.replace(/\\/g, "/");
   if (ruta.startsWith("/")) return "La ruta del archivo tiene que ser relativa al lote";
   const partes = ruta.split("/").filter(Boolean);
@@ -1316,7 +1338,7 @@ function motivoRuta(ruta) {
     if (p === "." || p === "..") return "La ruta del archivo no puede tener «.» ni «..»";
     if (/[<>:"|?*]/.test(p)) return 'La ruta del archivo tiene caracteres no válidos (< > : " | ? *)';
     if (p !== p.replace(/[ .]+$/, "") || p !== p.replace(/^ +/, "")) return "Un nombre de la ruta empieza por espacio o acaba en espacio o punto";
-    if (RESERVADOS.has(p.split(".")[0].toLowerCase())) return `«${p}» es un nombre reservado en Windows`;
+    if (reservado(p)) return `«${p}» es un nombre reservado en Windows`;
     if (p.startsWith(".") || p === "__MACOSX") return "La ruta del archivo tiene una carpeta o un archivo oculto";
     if (new TextEncoder().encode(p).length > 255) return "Un nombre de la ruta es demasiado largo";
   }
@@ -1384,7 +1406,7 @@ async function subir() {
     bytes: todos.reduce((s, x) => s + x.tamano, 0), cargado: new Map(hechos.map((x) => [x, x.tamano])) };
   A.error = "";
   pintarEleccion();
-  try { if (!A.lote) A.lote = (await pedir("api/lotes")).id; }
+  try { if (!A.lote) { const l = await pedir("api/lotes"); A.lote = l.id; A.maxRuta = l.max_ruta ?? LIMITES.ruta; } }
   catch (e) { A.subida = null; A.error = e.message; pintarEleccion(); return; }
   let i = 0;
   const trabajar = async () => { while (!U.parada && i < cola.length) await subirUno(cola[i++], U); };
@@ -1397,6 +1419,10 @@ async function subir() {
 }
 // Un PDF con XMLHttpRequest (da el progreso de la subida y se puede abortar). Si falla, la frase del servidor.
 function subirUno(x, U) {
+  // Lo que no cabe en MAX_PATH dentro de la carpeta del lote (max_ruta, en unidades UTF-16 como .length): no se manda
+  if (A.maxRuta != null && x.ruta.length > A.maxRuta) {
+    x.estado = "error"; x.error = LARGA_WINDOWS; U.hechos++; pintarEleccion(); return Promise.resolve();
+  }
   return new Promise((listo) => {
     const xhr = new XMLHttpRequest();
     U.xhrs.add(xhr); x.estado = "subiendo"; x.error = "";
@@ -1543,7 +1569,7 @@ function cribaHTML() {
   const c = A.criba, es = c.entradas;
   return `<h1>Qué se audita</h1>
     <p class="sub">Veld ha mirado la portada de ${plural(es.length, "PDF", "PDF")}${A.tiempos.criba != null ? ` en ${segundos(A.tiempos.criba)}` : ""}, sin Azure.
-      Lo que se audita va marcado y lo dudoso, sin marcar; lo que no se puede abrir no tiene casilla.</p>
+      Lo que se audita va marcado y lo dudoso, sin marcar. Lo demás no tiene casilla: no se abre, no es un PDF, es una copia de otro o no tiene código.</p>
     ${fallosHTML()}
     ${c.avisos.length ? `<div class="alerta" role="note"><b>Avisos del lote</b><ul>${c.avisos.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
     <div class="cuentas num" id="cuentas" aria-live="polite">${cuentasHTML()}</div>
@@ -1671,7 +1697,7 @@ async function cancelar() {
 // Una auditoría lanzada antes de recargar la página sigue en el servidor: se vuelve a su progreso
 function retomar(r) {
   if (!r || r.estado !== "en_curso" || A.paso !== "elegir" || A.elegidos.size) return;
-  Object.assign(A, { lote: r.id, ejec: r, paso: "ejecucion" });
+  Object.assign(A, { lote: r.lote, ejec: r, paso: "ejecucion" });
   pintarAuditar();
   sondear();
 }
@@ -1760,9 +1786,11 @@ async function cargarServidor() {
       const r = await fetch(base + "informe.json", { cache: "no-store" });
       if (!r.ok) { await r.text(); continue; }  // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
       const texto = await r.text(), informe = JSON.parse(texto);  // el texto da la huella de la ejecución
+      // web/servidor.py dice qué ejecución es con los mismos bytes (va en las peticiones que escriben); otro servidor, no
+      const ejecucion = r.headers.get("X-Veld-Ejecucion");
       // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
       const opc = async (n, d) => { try { const x = await fetch(base + n, { cache: "no-store" }); return x.ok ? await x.json() : (await x.text(), d); } catch { return d; } };
-      return { informe, texto, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
+      return { informe, texto, ejecucion, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
     } catch { /* abierto como archivo o sin servidor */ }
   }
   return null;
@@ -1825,8 +1853,11 @@ async function cargar() {
   if (real) {
     S.servidor = true;
     S.asistente = estado && estado.asistente ? "real" : null;
-    // la ejecución que se sirve: su carpeta (null = la de arranque) y la huella de su informe.json
-    preparar(real.informe, real.documentos, real.base, real.fuente, `${(ejecucion && ejecucion.sirviendo) || "salidas"}:${await huella(real.texto)}`);
+    // la ejecución que se sirve: la que dice el servidor con su informe.json o, si no lo dice, su carpeta (null = la
+    // de arranque) y la huella de ese informe.json (el mismo formato que web/analisis.identificador)
+    preparar(real.informe, real.documentos, real.base, real.fuente,
+      real.ejecucion || `${(ejecucion && ejecucion.sirviendo) || "salidas"}:${await huella(real.texto)}`);
+    $("#cambiada")?.remove();
   } else {
     S.asistente = "simulado";
     const d = JSON.parse($("#demo").textContent);

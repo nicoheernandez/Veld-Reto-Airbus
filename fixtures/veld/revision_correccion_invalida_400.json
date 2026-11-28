@@ -9,7 +9,8 @@
       "revisor": "Auditora ISMS",
       "correccion": {
         "clausula": "IS.I.OR.205"
-      }
+      },
+      "ejecucion": "salidas:ccfc5ac269648d80e2314d3c"
     }
   },
   "codigo": 400,
