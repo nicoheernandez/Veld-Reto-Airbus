@@ -79,3 +79,10 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
   - Ahora, en GET y POST, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el de `--host`) con su puerto; si no, 403. En POST, además, un `Origin` ajeno da 403, y un `Content-Type` que no es `application/json` da 415. Sin `Origin` se acepta.
   - Antes de responder, el servidor lee el cuerpo sin usarlo; si no, Windows corta la conexión.
   - La página no cambia. En `tests/test_web_datos.py`, el POST de `test_sin_informe_404` ahora manda `application/json`; antes no mandaba ninguno, y urllib ponía form-urlencoded.
+
+## Auditar desde la página: servidor (28/11, rama criba-y-selector, fase 3)
+- `web/analisis.py` (nuevo): lotes en `datos/entradas/<id>/`, subida de PDF con sus subcarpetas, criba del lote y una ejecución del grafo en un subproceso (`salidas/ejecuciones/<id>`, `PYTHONHASHSEED=0`, una a la vez). Rutas en el contrato v1.4, §10.
+- `web/servidor.py`: la carpeta servida vive en `Analisis.carpeta` y cambia al terminar bien una ejecución. `PUT` nuevo solo para la subida (Origin obligatorio, `application/pdf`). Al parar con Ctrl+C se cancela la ejecución en marcha.
+- Tests: `tests/test_web_analisis.py`, con un lanzador falso (ni Azure ni el grafo real).
+- Prueba real (28/11): 9 PDF del nivel 1 + la guía del reto + un .txt. El .txt da 400 (no es .pdf) y renombrado a .pdf, 400 (no empieza por %PDF-); la criba deja fuera la guía (sin código); auditar sin auditor ni figuras tarda 3,2 s con la caché y da 31 filas; el servidor pasa a servir la ejecución, y su informe lista la guía como descartada.
+- Falta la página (fase 4).

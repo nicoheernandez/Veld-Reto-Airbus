@@ -1,4 +1,4 @@
-# Veld: contrato entre el frontend y el backend · v1.3 (27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
+# Veld: contrato entre el frontend y el backend · v1.4 (28/11: añade la sección 10, auditar desde la página; v1.3, 27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
 
 Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
 
@@ -115,7 +115,7 @@ Antes que cualquier ruta, el servidor comprueba que la petición viene de su pro
 |---|---|
 | `GET /` | La página. |
 | `GET /salidas/informe.json`, `/salidas/documentos_info.json`, `/salidas/revision.json` | El archivo, o 404 si no existe. **Lista cerrada**: cualquier otra ruta da 404, también `respuestas.csv`, `.env`, `hallazgos.json` y cualquier `../`. |
-| `GET /api/estado` | `{"asistente": bool, "hallazgos": n \| null}`. Con `asistente: true` la página enseña los botones de ayuda IA; con `false` no aparecen. |
+| `GET /api/estado` | `{"asistente": bool, "hallazgos": n \| null, "servicios": {"chat": bool, "vision": bool, "ocr": bool}}`. Con `asistente: true` la página enseña los botones de ayuda IA; con `false` no aparecen. `servicios` (v1.4) dice solo si cada servicio de Azure tiene configuración, nunca valores. |
 
 ### 4.2 `POST /api/revision`: aprobar, rechazar o deshacer
 
@@ -201,6 +201,7 @@ Cada archivo trae `peticion` (método, ruta y cuerpo), `codigo` HTTP y `respuest
     - si llega `Origin`, tiene que ser `http://` más uno de esos hosts y el puerto; si no, **403** `{"error": "Petición rechazada: viene de otra web, no de la página de Veld"}`. Sin `Origin` se acepta: los tests y los clientes que no son navegador no lo mandan;
     - `Content-Type` tiene que empezar por `application/json`; si no, **415** `{"error": "La petición tiene que ir en JSON (Content-Type: application/json)"}`.
   - La página no cambia: todos sus POST ya mandan `application/json` desde su propio origen. Un 403 o un 415 no escribe nada.
+  - En el **PUT** de la subida de PDF (v1.4, §10), `Origin` es **obligatorio** y propio (sin él, 403) y `Content-Type` tiene que ser `application/pdf` (415).
 
 ## 7. API de datos (puesto 5) · v1.1
 
@@ -329,3 +330,28 @@ Prueba manual mínima:
 3. «Explícamelo» y «Redacta la corrección» en un aviso de texto y en uno de registro.
 4. Escribir el nombre de revisor, aprobar (A), deshacer (U) y comprobar que `revision.json` cambia.
 5. Cobertura con los puntos de color.
+
+## 10. Auditar desde la página · v1.4 (28/11)
+
+La lógica está en `web/analisis.py`; las rutas, en `web/servidor.py`. Mismas reglas que la sección 4 y §6 (errores `{"error"}` sin rutas ni trazas; Host propio; en POST, JSON y Origin propio o ninguno).
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /api/lotes` | Crea un lote vacío en `datos/entradas/<id>/` → `{"id"}`. El id lo pone el servidor (`AAAAMMDD-hhmmss-xxxxxx`). |
+| `PUT /api/lotes/<id>/archivos?ruta=<ruta relativa>` | El PDF en el cuerpo, con `Content-Type: application/pdf`, `Content-Length` y `Origin` propio obligatorios. Conserva las subcarpetas (la familia sale del nombre de la carpeta). → `{"ruta", "tamano", "archivos", "bytes"}`. La misma ruta otra vez sustituye el archivo. |
+| `POST /api/lotes/<id>/criba` | La criba (`src.criba`, sin Azure) del lote → la `Criba` de `src/esquemas.py`, con cada `ruta` relativa al lote. |
+| `POST /api/lotes/<id>/auditar` | `{"archivos": [rutas del lote], "auditor": bool, "figuras": bool}` (por defecto, true) → lanza el grafo y devuelve lo mismo que `GET /api/ejecucion` más `avisos`. |
+| `GET /api/ejecucion` | `{"id", "estado", "etapa", "orden", "total", "segundos", "inicio", "documentos", "descartados", "error", "codigo", "auditor", "figuras", "sirviendo", "log"}`. `estado`: `ninguna` (solo con `id` y `sirviendo`), `en_curso`, `terminado`, `error`, `cancelado`. `log`: las últimas 40 líneas de `ejecucion.log`, sin rutas de la máquina. `sirviendo`: el id de la ejecución que se sirve, o null si es la carpeta de arranque. |
+| `POST /api/ejecucion/cancelar` | Termina el subproceso; `progreso.json` queda `cancelado`. |
+
+Subida:
+- **Ruta:** relativa y limpia: sin `..` ni `.`, sin rutas absolutas ni unidades (`C:`), sin caracteres de control ni `< > : " | ? *`, sin nombres reservados de Windows, sin ocultos ni `__MACOSX`, como mucho 7 subcarpetas y acabada en `.pdf`. Si no, 400.
+- **Contenido:** tiene que empezar por `%PDF-` (400).
+- **Límites** (constantes de `web/analisis.py`): 50 MB por archivo, 500 MB y 500 archivos por lote (413).
+- Un lote que se está auditando no admite subidas (409).
+
+Auditar:
+- Solo admite archivos que están en la criba del lote y son `auditable` (los descartados por duplicado o sin código se pueden forzar; los que no son PDF o no se abren, no). Si no, 400.
+- Una sola ejecución a la vez en el servidor: 409 si ya hay una.
+- Lanza `python -m src.grafo --lista <lista> --sin-criba --criba-previa <criba.json> --salida salidas/ejecuciones/<id>` con `PYTHONHASHSEED=0`, y `--sin-auditor` / `--sin-figuras` si la opción es false o falta el servicio (chat o visión). El `criba.json` del lote se copia a la salida; con `--criba-previa`, el informe lista como descartados los PDF del lote que no se auditan.
+- Al terminar bien (código 0, `progreso.json` `terminado` e `informe.json`), el servidor pasa a servir esa carpeta en todas las rutas de lectura y escritura. Si falla o se cancela, sigue con la de antes. Al parar el servidor, la ejecución en marcha se cancela.
