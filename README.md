@@ -125,6 +125,9 @@ python -m web.servidor --salidas salidas/prueba --puerto 8002 --sin-ia
 - `--puerto`: por defecto 8000.
 - `--sin-ia`: apaga la ayuda de Azure OpenAI aunque `.env` la tenga. Sin ella Veld funciona igual.
 - `--host`: por defecto `127.0.0.1`, solo este equipo.
+- `--conservar N`: cuántas ejecuciones lanzadas desde la página se guardan (por defecto 20; una del corpus ocupa unos 12 MB). Al arrancar y al terminar cada ejecución se borran las más antiguas que pasen de N, y los lotes de `datos/entradas/` sin ninguna ejecución y sin tocar en más de 7 días. Al arrancar se borran también las subidas que quedaron a medias (`.subiendo-*`). Nunca se borra la ejecución que se sirve ni la que está en curso. La consola dice lo que borra («Limpieza: 2 ejecuciones antiguas borradas…»).
+
+Un solo Veld a la vez. Si el puerto ya lo tiene otro (en Windows también: el puerto se pide en exclusiva), o si otro Veld está usando `salidas/ejecuciones` (aunque sea en otro puerto), el segundo sale con un mensaje y no toca nada.
 
 Qué hace:
 
@@ -142,12 +145,16 @@ Qué hace:
 - **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva.
 - **Nueva auditoría** (solo con el servidor), en tres pasos:
   1. Elegir PDF sueltos o carpetas enteras, o arrastrarlos. Se suben a `datos/entradas/<lote>/` con sus subcarpetas. Lo que no es `.pdf`, lo oculto y `__MACOSX` no se sube; los límites (50 MB por archivo, 500 MB y 500 archivos por lote) se comprueban antes de subir.
+
+     La página y la línea de comandos no dejan fuera lo mismo, y ninguna de las dos cambia por eso lo que audita:
+     - **Página:** no sube nada cuya ruta tenga un nombre que empiece por punto ni una carpeta `__MACOSX`, ni archivos ni carpetas. En «Qué se ignora» avisa de que la CLI sí auditaría los PDF de esas carpetas.
+     - **CLI** (`python -m src.grafo <carpeta>`, con criba y con `--sin-criba`): solo deja fuera los archivos que empiezan por punto (`._x.pdf` de macOS, `.x.pdf`), que salen en el informe como «oculto». Los PDF dentro de carpetas ocultas o de `__MACOSX` y los que tienen el atributo oculto de Windows se auditan. De los de carpetas ocultas avisa en el log y en `informe.json` (`avisos_criba`).
   2. La criba (`src/criba.py`) mira solo la portada, sin Azure, y propone qué auditar. Ve los mismos PDF que el grafo sin criba (una sola lista, `src/rutas.py`), y todo lo que no se audita sale en el informe con su motivo. Se marca o desmarca cada PDF (solo los dudosos se pueden forzar; los duplicados y los PDF sin código no tienen casilla) y se elige si se usan el auditor IA y la lectura de figuras.
   3. El grafo corre en el servidor, cada ejecución en su carpeta (`salidas/ejecuciones/<lote>/<ejecución>`, sin las decisiones de otra), con su progreso por etapas y un botón para cancelarlo. Al terminar bien, Veld enseña esa ejecución; mientras tanto, y si falla, sigue la de antes sin tocarla.
 
   Con los 10 PDF del paquete de inicio: subir 0,3 s, criba 0,7 s y grafo sin auditor ni figuras 3,3 s (11 s hasta ver el Resumen, con el arranque de Python). Las decisiones que guarda el navegador van por ejecución: lo aprobado en una no aparece en otra, y una pestaña que se quedó con una ejecución vieja no puede escribir en la nueva (el servidor responde 409 «La ejecución ha cambiado: recarga la página» y la página ofrece recargar).
 
-  Si el servidor muere con una auditoría en marcha (sin Ctrl+C, que la cancela), en Windows el grafo muere con él; en cualquier sistema, al arrancar otra vez, el servidor termina el que siga vivo y la deja como «interrumpida».
+  Ctrl+C en la consola del servidor no le llega al grafo, que corre en otro grupo de procesos: lo para el servidor, y la ejecución queda «cancelado» con la frase «Cancelada al parar el servidor (Ctrl+C)». Si el servidor muere con una auditoría en marcha (cerrado a la fuerza, apagón…), en Windows el grafo muere con él. En cualquier sistema, al arrancar otra vez, el servidor termina el que siga vivo y la deja como «interrumpida». Solo lo hace si el servidor que la lanzó ya no existe: `proceso.json` guarda el pid y la hora de creación del grafo y de su servidor.
 
 | 1. Elegir | 2. Criba | 3. Auditoría |
 |---|---|---|
