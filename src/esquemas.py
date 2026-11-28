@@ -249,8 +249,9 @@ DecisionCriba = Literal["auditar", "dudoso", "descartar"]
 class EntradaCriba(BaseModel):
     """Un archivo .pdf elegido y qué se hace con él, decidido solo con la portada (`src/criba.py`, sin Azure ni LLM).
 
-    `auditable` es False cuando no hay nada que auditar aunque se quisiera (no es un PDF o no se puede abrir): la página
-    no le pone casilla. Los descartados por duplicado o por no tener código sí se pueden forzar.
+    `auditable` es False cuando auditarlo no daría nada aunque se quisiera: no es un PDF, no se puede abrir, está oculto,
+    es un duplicado (solo añadiría filas repetidas) o es un PDF de texto sin código (el extractor lo descarta). La
+    página no le pone casilla: solo los dudosos se pueden forzar.
     """
 
     archivo: str = Field(default="", description="Nombre del archivo")

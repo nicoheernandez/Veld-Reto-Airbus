@@ -1178,8 +1178,114 @@ def test_un_archivo_suelto_que_no_es_pdf_no_llega_al_extractor(pdf, salida, norm
     notas.write_text("# notas", encoding="utf-8")
     assert grafo.main([str(a), str(notas)]) == 0
     assert set(extraidos) == {"a.pdf"}
-    assert "criba: 1 archivos sin extensión .pdf, ocultos o dentro de __MACOSX, no se auditan (notas.md)" in \
-        capsys.readouterr().out
+    # la criba lo ve (es la misma lista que sin criba) y lo descarta con su motivo, también en el informe
+    assert "criba: notas.md no se audita (no es un PDF)" in capsys.readouterr().out
+    informe = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert [(e["archivo"], e["motivo"]) for e in informe["descartados"]] == [("notas.md", "no es un PDF")]
+
+
+@pytest.fixture
+def con_ocultos(pdf):
+    """a.pdf normal; b.pdf dentro de una carpeta que empieza por punto; c.pdf con el atributo oculto de Windows;
+    .d.pdf, que empieza por punto. Sin criba se auditan a, b y c."""
+    import os
+    import shutil
+
+    a = pdf("a.pdf", "SRS-SEC-AAA")
+    corpus = a.parents[1]
+    (corpus / ".git").mkdir()
+    shutil.move(pdf("b.pdf", "SRS-SEC-BBB"), corpus / ".git" / "b.pdf")
+    c = pdf("c.pdf", "SRS-SEC-CCC")
+    if os.name == "nt":
+        import ctypes
+
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(c), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+    shutil.move(pdf("d.pdf", "SRS-SEC-DDD"), a.parent / ".d.pdf")
+    return corpus
+
+
+@pytest.mark.parametrize("opciones", [[], ["--sin-criba"]])
+def test_con_criba_y_sin_ella_se_auditan_los_mismos_pdf(con_ocultos, salida, normativa, extraidos, opciones):
+    """La criba no cambia qué se audita (una sola lista, `src.rutas.listar_pdf`): el oculto de Windows y el de la
+    carpeta «.git» se auditan con criba y sin ella; «.d.pdf» no se audita en ninguno, y el informe lo dice."""
+    from src.rutas import OCULTO
+
+    assert grafo.main([str(con_ocultos), *opciones]) == 0
+    assert set(extraidos) == {"a.pdf", "b.pdf", "c.pdf"}
+    with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
+        assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-BBB", "SRS-SEC-CCC"}
+    descartados = json.loads((salida / "informe.json").read_text(encoding="utf-8"))["descartados"]
+    assert [(e["archivo"], e["motivo"]) for e in descartados] == [(".d.pdf", OCULTO)]
+
+
+def test_criba_previa_empareja_por_sha256_aunque_las_rutas_se_escriban_distinto(tmp_path, monkeypatch):
+    """Lo que escribe Veld para un lote fuera de la carpeta del proyecto: criba.json con 'carpeta/archivo' y la lista
+    con rutas absolutas. El auditado no puede salir también como «no elegido para auditar»."""
+    import os
+
+    from src import criba
+    from tests.test_criba import pdf_sin_codigo
+    from tests.test_extractor import pdf_con_texto
+
+    lote = tmp_path / "lote"
+    a = pdf_con_texto(lote / "01_x" / "Doc_001_SRS-SEC-ABC_e.pdf", codigo="SRS-SEC-ABC")
+    pdf_con_texto(lote / "01_x" / "Doc_002_SRS-SEC-XYZ_e.pdf", codigo="SRS-SEC-XYZ")
+    pdf_sin_codigo(lote / "guia.pdf")
+    c = criba.cribar(lote)
+    escrita = c.model_copy(update={"entradas": [e.model_copy(update={"ruta": criba.nombre(e)}) for e in c.entradas]})
+    (tmp_path / "criba.json").write_text(escrita.model_dump_json(), encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "lote" / "01_x")  # otra carpeta de trabajo: 'carpeta/archivo' no lleva a ningún sitio
+    res = grafo.usar_criba_previa(tmp_path / "criba.json", [str(a.resolve())])
+    motivos = {e.archivo: (e.decision, e.motivo) for e in res["descartados"]}
+    assert motivos == {"Doc_002_SRS-SEC-XYZ_e.pdf": ("descartar", grafo.NO_ELEGIDO),
+                       "guia.pdf": ("descartar", criba.SIN_CODIGO)}
+    assert not any(os.path.isabs(e.ruta) for e in res["descartados"])
+
+
+def test_criba_previa_con_duplicados_empareja_cada_ruta_con_su_entrada(tmp_path):
+    import shutil
+
+    from src import criba
+    from tests.test_extractor import pdf_con_texto
+
+    lote = tmp_path / "lote"
+    a = pdf_con_texto(lote / "a.pdf", codigo="SRS-SEC-ABC")
+    shutil.copy(a, lote / "copia.pdf")
+    criba.guardar(criba.cribar(lote), tmp_path)
+    res = grafo.usar_criba_previa(tmp_path / "criba.json", [str(lote / "copia.pdf")])  # el mismo contenido
+    # mismo SHA-256 en las dos entradas: la de la lista es la que acaba igual ('copia.pdf'); sale la otra
+    assert [(e.archivo, e.motivo) for e in res["descartados"]] == [("a.pdf", grafo.NO_ELEGIDO)]
+
+
+def test_lote_fuera_del_proyecto_sin_rutas_absolutas_en_el_informe(pdf, salida, normativa, tmp_path, monkeypatch):
+    """`--lista` con rutas absolutas (lo que escribe Veld para un lote fuera de la carpeta del proyecto) y
+    `--criba-previa`: ni informe.json ni documentos_info.json llevan rutas de la máquina, y lo auditado no sale
+    como descartado."""
+    from src import criba
+
+    a, c = pdf("a.pdf", "SRS-SEC-AAA"), pdf("c.pdf", "SRS-SEC-CCC")
+    corpus = a.parents[1]
+    escrita = criba.cribar(corpus)
+    escrita = escrita.model_copy(update={"entradas": [e.model_copy(update={"ruta": criba.nombre(e)})
+                                                      for e in escrita.entradas]})
+    (tmp_path / "criba.json").write_text(escrita.model_dump_json(), encoding="utf-8")
+    lista = tmp_path / "lista.txt"
+    lista.write_text(f"{a.resolve()}\n", encoding="utf-8")
+    assert not str(tmp_path.resolve()).startswith(str(Path.cwd().resolve()))  # el lote, fuera de la carpeta de trabajo
+    assert grafo.main(["--lista", str(lista), "--sin-criba", "--criba-previa", str(tmp_path / "criba.json")]) == 0
+    texto = (salida / "informe.json").read_text(encoding="utf-8")
+    inf = json.loads(texto)
+    assert [(e["archivo"], e["motivo"]) for e in inf["descartados"]] == [("c.pdf", grafo.NO_ELEGIDO)]
+    for nombre in ("informe.json", "documentos_info.json"):
+        contenido = (salida / nombre).read_text(encoding="utf-8")
+        assert str(tmp_path) not in contenido and str(tmp_path).replace("\\", "\\\\") not in contenido, nombre
+    assert "a.pdf" in inf["documento"]
+
+
+def test_criba_previa_sin_sin_criba_es_un_error_de_argumentos(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        grafo.main([str(tmp_path), "--criba-previa", str(tmp_path / "criba.json")])
+    assert e.value.code == 2 and "--criba-previa solo vale con --sin-criba" in capsys.readouterr().err
 
 
 def test_en_demo_no_hay_criba(salida):

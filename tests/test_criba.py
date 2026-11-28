@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -75,13 +76,13 @@ def test_los_siete_casos(lote):
     assert (ok.version, ok.nivel, ok.paginas, ok.escaneado, ok.auditable) == ("2.0", "especificacion", 1, False, True)
     assert ok.carpeta == "01_especificaciones" and ok.familia == "01_especificaciones" and len(ok.sha256) == 64
 
-    sin = e["guia_plataforma.pdf"]
-    assert (sin.decision, sin.motivo, sin.codigo, sin.auditable) == ("descartar", criba.SIN_CODIGO, "", True)
+    sin = e["guia_plataforma.pdf"]  # no se puede forzar: el extractor lo descartaría igualmente
+    assert (sin.decision, sin.motivo, sin.codigo, sin.auditable) == ("descartar", criba.SIN_CODIGO, "", False)
     assert sin.nivel == "otro"  # el «nivel» de un PDF ajeno no se rellena
 
-    dup = e["copia.pdf"]
+    dup = e["copia.pdf"]  # no se puede forzar: solo añadiría filas repetidas
     assert dup.decision == "descartar" and dup.motivo == "duplicado de 01_especificaciones/Doc_001_SRS-SEC-ABC_espec.pdf"
-    assert dup.duplicado_de == "01_especificaciones/Doc_001_SRS-SEC-ABC_espec.pdf" and dup.auditable
+    assert dup.duplicado_de == "01_especificaciones/Doc_001_SRS-SEC-ABC_espec.pdf" and not dup.auditable
 
     txt = e["notas.pdf"]
     assert (txt.decision, txt.motivo, txt.auditable, txt.sha256) == ("descartar", criba.NO_ES_PDF, False, "")
@@ -114,20 +115,44 @@ def test_rutas_a_auditar_en_orden(lote):
     assert [Path(r).name for r in criba.rutas_a_auditar(c, con_dudosos=False)] == nombres[:2]
 
 
-def test_el_primero_se_queda_y_el_orden_es_el_del_extractor(lote):
-    """Mismo orden que `extractor.rutas_pdf` (el grafo audita en ese orden): el duplicado es el que va detrás."""
-    assert [p for p, _ in criba.archivos(lote)] == ex.rutas_pdf(lote)
+def test_el_primero_se_queda_y_el_orden_es_el_del_grafo(lote):
+    """Mismo orden que `grafo.buscar_pdf` (el grafo audita en ese orden): el duplicado es el que va detrás."""
+    from src import grafo
+
+    assert [str(p) for p, _ in criba.archivos(lote)] == grafo.buscar_pdf(lote)
+    assert [e.ruta for e in criba.cribar(lote).entradas] == grafo.buscar_pdf(lote)
 
 
-def test_solo_pdf_sin_ocultos_ni_macosx(tmp_path):
+def _con_ocultos(tmp_path) -> Path:
     base = tmp_path / "x"
     pdf_con_texto(base / "MAYUS.PDF", codigo="ABC-SEC-001")
     pdf_con_texto(base / ".oculto.pdf", codigo="ABC-SEC-002")
     pdf_con_texto(base / "__MACOSX" / "ABC.pdf", codigo="ABC-SEC-003")
     pdf_con_texto(base / ".git" / "dentro.pdf", codigo="ABC-SEC-004")
+    pdf_con_texto(base / "atributo_oculto.pdf", codigo="ABC-SEC-005")
     (base / "leeme.txt").write_text("hola", encoding="utf-8")
     (base / "foto.png").write_bytes(b"\x89PNG")
-    assert [p.name for p, _ in criba.archivos(base)] == ["MAYUS.PDF"]
+    if os.name == "nt":  # atributo «oculto» de Windows
+        import ctypes
+
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(base / "atributo_oculto.pdf"), 0x2)
+    return base
+
+
+def test_la_criba_ve_los_mismos_pdf_que_el_grafo_sin_criba(tmp_path):
+    """Una sola lista (`src.rutas.listar_pdf`): lo que sin criba se audita (atributo oculto de Windows, carpetas que
+    empiezan por punto, __MACOSX) también lo ve la criba; lo que empieza por punto no se audita en ninguno de los dos y
+    la criba lo da como descartado, con su motivo y sin casilla."""
+    from src import grafo
+    from src.rutas import OCULTO
+
+    base = _con_ocultos(tmp_path)
+    sin_criba = grafo.buscar_pdf(base)
+    assert sorted(Path(r).name for r in sin_criba) == ["ABC.pdf", "MAYUS.PDF", "atributo_oculto.pdf", "dentro.pdf"]
+    c = criba.cribar(base)
+    assert criba.rutas_a_auditar(c) == sin_criba
+    oculto = _por_archivo(c)[".oculto.pdf"]
+    assert (oculto.decision, oculto.motivo, oculto.auditable) == ("descartar", OCULTO, False)
     assert [p.name for p, _ in criba.archivos([base / "MAYUS.PDF", base / "MAYUS.PDF"])] == ["MAYUS.PDF"]  # sin repetir
 
 
@@ -181,11 +206,33 @@ def test_misma_decision_que_la_extraccion_completa(lote):
     assert docs == {Path(e.ruta).name: e.codigo for e in c.entradas if e.decision == "auditar"}
 
 
+def test_lo_que_la_criba_descarta_tampoco_lo_audita_la_extraccion_completa(lote):
+    """La otra dirección: cada PDF que la criba deja fuera, la extracción completa (sin criba, con todos) tampoco lo
+    audita (no lo abre o lo descarta por no tener código) o, si es un duplicado, no añade ningún documento que no
+    estuviera ya: los mismos códigos que con lo que la criba manda auditar."""
+    from src import grafo
+
+    c = criba.cribar(lote)
+    fuera = [e for e in c.entradas if e.decision == "descartar"]
+    assert {e.archivo for e in fuera} == {"guia_plataforma.pdf", "copia.pdf", "notas.pdf", "cifrado.pdf"}
+    todos = ex.documentos(grafo.buscar_pdf(lote))  # lo que haría --sin-criba
+    por_ruta = {Path(d.ruta).name: d for d in todos}
+    for e in fuera:
+        d = por_ruta.get(e.archivo)
+        if e.duplicado_de:
+            assert d is not None and d.codigo == _por_archivo(c)[Path(e.duplicado_de).name].codigo
+        else:
+            assert d is None or not d.codigo, f"{e.archivo}: la extracción completa lo auditaría ({d.codigo})"
+    auditados = {d.codigo for d in todos if d.codigo}
+    assert auditados == {e.codigo for e in c.entradas if e.decision == "auditar"}
+
+
 def test_cli_imprime_y_escribe_criba_json(lote, tmp_path, capsys):
     salida = tmp_path / "salida"
     assert criba.main([str(lote), "--salida", str(salida)]) == 0
     out = capsys.readouterr().out
     assert "SRS-SEC-ABC" in out and "7 PDF · 2 se auditan" in out and "AVISO:" in out
+    assert "→ salida/criba.json" in out and str(tmp_path) not in out  # la ruta, sin nada de la máquina
     texto = (salida / "criba.json").read_text(encoding="utf-8")
     assert Criba.model_validate(json.loads(texto)).resumen.auditar == 2
     assert not list(salida.glob("*.tmp"))

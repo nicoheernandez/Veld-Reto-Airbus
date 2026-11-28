@@ -14,7 +14,8 @@ reglas). Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
 Antes del extractor, la CLI pasa los PDF por la criba (`src/criba.py`, solo la portada y sin Azure): se quedan fuera
 los duplicados, los ilegibles y los PDF de texto sin código, sin leerlos enteros ni pasarlos por el OCR; los dudosos
 (escaneados sin código) entran. Deja `criba.json` en la salida. `--sin-criba` la salta (todo va al extractor, como
-antes). `--lista FICHERO` lee las rutas de un fichero, una por línea.
+antes). Con criba y sin ella, los PDF son los mismos (`src.rutas.listar_pdf`) y todo PDF que no se audita sale en
+`informe.descartados` con su motivo. `--lista FICHERO` lee las rutas de un fichero, una por línea.
 
 `respuestas.csv` se reescribe entero y válido tras cada etapa (CSV progresivo): si la ejecución muere, queda el de la
 última etapa terminada. `progreso.json` dice en qué etapa va (se sustituye entero en cada una) y cómo ha acabado. Con `--tiempo-max`, al llegar al límite se corta la etapa en curso y se cierra sin LLM con lo
@@ -54,6 +55,7 @@ from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import (Clausula, Documento, EntradaCriba, Hallazgo, Parametro, Requisito, SaludDocumento,
                           Veredicto)
 from src.informe import carpeta_salida, entrega_limpia, entregar, generar, rescatar, validar_csv
+from src.rutas import listar_pdf
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
@@ -640,17 +642,13 @@ def pasar_criba(documentos: list[str] | str, rutas: list[str], carpeta: Path) ->
         cr.guardar(resultado, carpeta)
     except OSError as e:
         log.warning("criba.json: no se ha podido escribir (%s: %s)", type(e).__name__, e)
+    # La criba lista lo mismo que `buscar_pdf` (`listar_pdf`): todo lo de `rutas` tiene su entrada
     entran = {_clave_ruta(e.ruta) for e in resultado.entradas if e.decision in ("auditar", "dudoso")}
-    vistas = {_clave_ruta(e.ruta) for e in resultado.entradas}
     quedan = [r for r in rutas if _clave_ruta(r) in entran]
-    ignorados = [r for r in rutas if _clave_ruta(r) not in vistas]  # sin extensión .pdf, ocultos o de __MACOSX
     descartados = [cr.sin_rutas(e) for e in resultado.entradas if e.decision == "descartar"]
     avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
     avisos += [f"criba: {cr.nombre(e)} entra aunque es dudoso ({e.motivo})"
                for e in resultado.entradas if e.decision == "dudoso"]
-    if ignorados:
-        avisos.append(f"criba: {len(ignorados)} archivos sin extensión .pdf, ocultos o dentro de __MACOSX, no se "
-                      f"auditan ({', '.join(Path(r).name for r in ignorados[:5])}{'…' if len(ignorados) > 5 else ''})")
     avisos += [f"criba: {a}" for a in resultado.avisos]
     r = resultado.resumen
     log.info("criba: %d de %d PDF se auditan (%d dudosos) · %d descartados (%d páginas que no se leen) · %d páginas "
@@ -668,21 +666,46 @@ NO_ELEGIDO = "no elegido para auditar"
 def usar_criba_previa(fichero: str | Path, rutas: list[str]) -> dict:
     """Una criba ya hecha (`--criba-previa`, la que escribe Veld antes de que la persona elija): con `--sin-criba`, sus
     PDF que no están entre `rutas` salen como descartados en el informe (sin rutas de la máquina). Los que la criba
-    mandaba auditar y no se han elegido llevan el motivo «no elegido para auditar». Las rutas de la criba se comparan
-    con las de `rutas` desde la carpeta de trabajo. No cambia qué se audita: eso lo dice la lista."""
+    mandaba auditar y no se han elegido llevan el motivo «no elegido para auditar». No cambia qué se audita: eso lo
+    dice la lista.
+
+    Cada ruta auditada se empareja con su entrada por el SHA-256 del archivo (las rutas de la criba y de la lista pueden
+    estar escritas de otra forma: relativas a otra carpeta, absolutas…). Con varias del mismo SHA-256 (duplicados),
+    la de la misma ruta, si no la que acaba igual ('carpeta/archivo') y si no la primera; sin SHA-256 (no se pudo
+    leer al cribar), solo por la ruta."""
     from src import criba as cr
 
     resultado = esquemas.Criba.model_validate_json(Path(fichero).read_bytes())
-    auditados = {_clave_ruta(r) for r in rutas}
+    quedan = list(resultado.entradas)
+    for r in rutas:
+        try:
+            sha = extractor._sha(Path(r))
+        except OSError:
+            sha = ""
+        posix = Path(os.path.abspath(r)).as_posix().lower()
+        misma_ruta = [e for e in quedan if _clave_ruta(e.ruta) == _clave_ruta(r)]
+        mismo_sha = [e for e in quedan if sha and e.sha256 == sha]
+        elegida = (next((e for e in mismo_sha if any(e is x for x in misma_ruta)), None)
+                   or next((e for e in mismo_sha if posix.endswith("/" + cr.nombre(e).lower())), None)
+                   or next(iter(mismo_sha), None)
+                   or next((e for e in misma_ruta if not e.sha256), None))
+        if elegida is not None:
+            quedan = [e for e in quedan if e is not elegida]
     descartados = []
-    for e in resultado.entradas:
-        if _clave_ruta(e.ruta) in auditados:
-            continue
+    for e in quedan:
         if e.decision != "descartar":
             e = e.model_copy(update={"decision": "descartar", "motivo": NO_ELEGIDO})
         descartados.append(cr.sin_rutas(e))
     avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
     return {"descartados": descartados, "avisos": avisos}
+
+
+def fuera_de_la_lista(documentos: list[str] | str | None) -> list[EntradaCriba]:
+    """Los PDF de lo elegido que `listar_pdf` deja fuera sin abrirlos (ocultos), como descartados sin rutas de la
+    máquina: sin criba tampoco se auditan, y el informe tiene que decirlo."""
+    from src import criba as cr
+
+    return [cr.sin_rutas(cr.entrada_fuera(p)) for p in listar_pdf(documentos) if p.motivo]
 
 
 def leer_lista(fichero: str | Path) -> list[str]:
@@ -760,21 +783,9 @@ def cargar_normativa() -> list[Clausula]:
 
 
 def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
-    """Rutas a auditar. Una carpeta = todos sus PDF, con la extensión en mayúsculas o en minúsculas."""
-    rutas = []
-    for d in [documentos] if isinstance(documentos, str) else documentos or []:
-        ruta = Path(d)
-        if ruta.is_dir():
-            pdf = sorted(str(x) for x in ruta.rglob("*")
-                         if x.suffix.lower() == ".pdf" and x.is_file() and not x.name.startswith("."))
-            if not pdf:
-                raise FileNotFoundError(f"No hay ningún PDF en {d}")
-            rutas += pdf
-        elif ruta.is_file():
-            rutas.append(str(ruta))
-        else:
-            raise FileNotFoundError(f"No existe {d}")
-    return list(dict.fromkeys(rutas))
+    """Rutas a auditar (`src.rutas.listar_pdf`, la misma lista que usa la criba). Una carpeta = todos sus PDF, con la
+    extensión en mayúsculas o en minúsculas, salvo los que empiezan por punto (salen en `fuera_de_la_lista`)."""
+    return [str(p.ruta) for p in listar_pdf(documentos, exigir=True) if not p.motivo]
 
 
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
@@ -814,13 +825,21 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
                 log.warning(aviso)
             if entrada.get("error_grave"):
                 log.error(entrada["error_grave"])
-        elif criba_previa:
-            try:  # solo cambia lo que dice el informe de los que no se auditan: nunca para la auditoría
-                entrada.update(usar_criba_previa(criba_previa, rutas))
-                for aviso in entrada["avisos"]:
-                    log.warning(aviso)
-            except (OSError, ValueError) as e:
-                log.warning("--criba-previa: no se ha podido leer (%s)", type(e).__name__)
+        elif not demo:  # solo cambia lo que dice el informe de los que no se auditan: nunca para la auditoría
+            fuera = {"descartados": [], "avisos": []}
+            if criba_previa:
+                try:
+                    fuera = usar_criba_previa(criba_previa, rutas)
+                except (OSError, ValueError) as e:
+                    log.warning("--criba-previa: no se ha podido leer (%s)", type(e).__name__)
+            ya = {e.ruta for e in fuera["descartados"]}
+            ocultos = [e for e in fuera_de_la_lista(documentos) if e.ruta not in ya]
+            fuera["descartados"] += ocultos
+            fuera["avisos"] += [f"criba: {e.ruta} no se audita ({e.motivo})" for e in ocultos]
+            if fuera["descartados"]:
+                entrada.update(fuera)
+            for aviso in fuera["avisos"]:
+                log.warning(aviso)
         if tiempo_max is not None:
             segundos = tiempo_max * 60 - (time.monotonic() - inicio)
             estado = _con_limite(grafo, entrada, config, segundos, partial(_cerrar, grafo, tiempo_max))
@@ -1028,6 +1047,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="Minutos como máximo desde que arranca: al llegar, se corta la etapa en curso, se cierra sin "
                         "más llamadas al LLM con lo que había y se valida el CSV")
     args = p.parse_args(argv)
+    if args.criba_previa and not args.sin_criba:  # con criba, la previa no se usaría: mejor decirlo que ignorarla
+        p.error("--criba-previa solo vale con --sin-criba (con criba, la criba se hace en esta ejecución)")
     if args.lista:
         try:  # antes de empezar: una ruta que no existe es un error claro, no una auditoría a medias
             args.documentos = [*args.documentos, *leer_lista(args.lista)]

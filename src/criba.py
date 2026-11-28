@@ -4,7 +4,8 @@ Sin Azure ni LLM: se lee la capa de texto de la página 1 con las mismas funcion
 `codigo_portada`, `_nivel`, `es_escaneado`, `_codigo_fichero`), así que la criba decide lo mismo que decidiría la
 extracción completa, pero sin leer el documento entero ni pasar los escaneados por el OCR.
 
-Por cada archivo .pdf (sin ocultos ni __MACOSX):
+Los archivos son los mismos que auditaría el grafo sin criba (`src.rutas.listar_pdf`, la misma lista). Por cada uno:
+0. Nombre que empieza por punto, dentro de una carpeta → «oculto» (tampoco sin criba se audita).
 1. No empieza por «%PDF-» → «no es un PDF».
 2. Mismo SHA-256 que otro anterior → «duplicado de <archivo>» (se queda el primero).
 3. No se abre (contraseña, dañado, sin páginas) → «ilegible».
@@ -13,15 +14,16 @@ Por cada archivo .pdf (sin ocultos ni __MACOSX):
 5. Información del lote (nunca descarta): falta la lista maestra o el estándar, código en la lista maestra, mismo
    código en varios PDF, páginas totales y páginas que irán al OCR.
 
+Solo los dudosos se pueden forzar (`auditable`): un duplicado solo añadiría filas repetidas y un PDF de texto sin
+código lo descarta el extractor igualmente.
+
 Uso: `python -m src.criba <carpetas o PDF> [--salida DIR]` imprime la tabla y el resumen y escribe `criba.json`.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import stat
 import sys
 import time
 from collections import defaultdict
@@ -29,9 +31,9 @@ from pathlib import Path
 
 from src.agentes import extractor
 from src.esquemas import Criba, Documento, EntradaCriba, ResumenCriba
+from src.rutas import OCULTO, Pdf, listar_pdf, ruta_publica
 
 CABECERA_PDF = b"%PDF-"
-CARPETAS_IGNORADAS = {"__MACOSX"}
 
 SE_AUDITA = "se audita"
 SE_AUDITA_NOMBRE = "se audita (código del nombre del archivo)"
@@ -46,48 +48,19 @@ SIN_ESTANDAR = ("Falta el estándar corporativo entre los elegidos: no se compar
 
 # ---------------------------------------------------------------- Archivos
 
-def _oculto(p: Path) -> bool:
-    if p.name.startswith("."):
-        return True
-    atributos = getattr(p.stat(), "st_file_attributes", 0)  # Windows
-    return bool(atributos & getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0))
-
-
-def _ignorado(p: Path, raiz: Path) -> bool:
-    """Oculto o dentro de __MACOSX / de una carpeta oculta (mirando solo por debajo de la raíz elegida)."""
-    try:
-        partes = p.relative_to(raiz).parts
-    except ValueError:
-        partes = (p.name,)
-    if any(x in CARPETAS_IGNORADAS or x.startswith(".") for x in partes):
-        return True
-    try:
-        return _oculto(p)
-    except OSError:
-        return True
-
-
 def archivos(rutas: list[str | Path] | str | Path) -> list[tuple[Path, str]]:
-    """(ruta, carpeta relativa) de cada .pdf (sin mirar mayúsculas), en el mismo orden que `extractor.rutas_pdf`:
-    por argumento y, dentro de una carpeta, ordenados. Sin ocultos, sin __MACOSX y sin repetir la misma ruta."""
-    if isinstance(rutas, (str, Path)):
-        rutas = [rutas]
-    out, vistos = [], set()
-    for r in rutas:
-        p = Path(r)
-        if p.is_dir():
-            encontrados = [(f, f.parent.relative_to(p).as_posix()) for f in sorted(p.rglob("*"))
-                           if f.suffix.lower() == ".pdf" and f.is_file() and not _ignorado(f, p)]
-        elif p.is_file() and p.suffix.lower() == ".pdf" and not _ignorado(p, p.parent):
-            encontrados = [(p, "")]
-        else:
-            encontrados = []
-        for f, carpeta in encontrados:
-            k = os.path.normcase(str(f.resolve()))
-            if k not in vistos:
-                vistos.add(k)
-                out.append((f, "" if carpeta == "." else carpeta))
-    return out
+    """(ruta, carpeta relativa) de cada PDF que entra, en el orden en que los audita el grafo (`listar_pdf`)."""
+    return [(p.ruta, p.carpeta) for p in listar_pdf(rutas) if not p.motivo]
+
+
+def entrada_fuera(p: Pdf) -> EntradaCriba:
+    """La entrada de un PDF que `listar_pdf` deja fuera sin abrirlo (oculto): descartado y sin casilla."""
+    try:
+        tamano = p.ruta.stat().st_size
+    except OSError:
+        tamano = 0
+    return EntradaCriba(archivo=p.ruta.name, carpeta=p.carpeta, ruta=str(p.ruta), familia=extractor._familia(p.ruta),
+                        decision="descartar", motivo=p.motivo or OCULTO, auditable=False, tamano=tamano)
 
 
 def nombre(e: EntradaCriba) -> str:
@@ -122,7 +95,8 @@ def cribar_archivo(ruta: Path, carpeta: str = "", vistos: dict[str, EntradaCriba
     if vistos is not None:
         if (original := vistos.get(e.sha256)) is not None:
             return e.model_copy(update={"motivo": f"duplicado de {nombre(original)}", "duplicado_de": nombre(original),
-                                        "paginas": original.paginas, "escaneado": original.escaneado})
+                                        "paginas": original.paginas, "escaneado": original.escaneado,
+                                        "auditable": False})  # solo añadiría filas repetidas
         vistos[e.sha256] = e  # se rellena abajo (páginas, escaneado): el duplicado las copia
     try:
         e.paginas, texto = _portada(ruta)
@@ -145,7 +119,7 @@ def cribar_archivo(ruta: Path, carpeta: str = "", vistos: dict[str, EntradaCriba
     elif e.escaneado:
         e.decision, e.motivo = "dudoso", DUDOSO
     else:
-        e.motivo = SIN_CODIGO
+        e.motivo, e.auditable = SIN_CODIGO, False  # el extractor lo descartaría igualmente después de leerlo
     if e.decision != "descartar":  # en un PDF ajeno, el «nivel» que saldría del título no significa nada
         e.nivel = nivel
     return e
@@ -169,7 +143,7 @@ def cribar(rutas: list[str | Path] | str | Path) -> Criba:
     """Criba de un lote (carpetas y PDF sueltos)."""
     inicio = time.perf_counter()
     vistos: dict[str, EntradaCriba] = {}
-    entradas = [cribar_archivo(f, carpeta, vistos) for f, carpeta in archivos(rutas)]
+    entradas = [entrada_fuera(p) if p.motivo else cribar_archivo(p.ruta, p.carpeta, vistos) for p in listar_pdf(rutas)]
     entran = [e for e in entradas if e.decision == "auditar"]
     avisos: list[str] = []
 
@@ -205,7 +179,7 @@ def cribar(rutas: list[str | Path] | str | Path) -> Criba:
             avisos.append(f"{codigo}: mismo código en {len(mismas)} PDF distintos ({', '.join(nombre(e) for e in mismas)}); "
                           f"pueden ser versiones.")
 
-    legibles = [e for e in entradas if e.auditable and e.paginas]
+    legibles = [e for e in entradas if e.paginas]  # los ilegibles y los que no son PDF no tienen páginas
     dudosos = [e for e in entradas if e.decision == "dudoso"]
     descartados = [e for e in entradas if e.decision == "descartar"]
     resumen = ResumenCriba(
@@ -233,12 +207,7 @@ def sin_rutas(e: EntradaCriba) -> EntradaCriba:
     '../…'), solo 'carpeta/archivo': lo que se escribe en la salida no dice nada de la máquina."""
     if not e.ruta:
         return e
-    try:
-        relativa = Path(os.path.relpath(e.ruta)).as_posix()
-    except ValueError:
-        relativa = ".."
-    publica = nombre(e) if relativa.startswith("..") else relativa
-    return e.model_copy(update={"ruta": publica})
+    return e.model_copy(update={"ruta": ruta_publica(e.ruta, nombre(e))})
 
 
 def guardar(criba: Criba, carpeta: str | Path) -> Path:
@@ -285,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     criba = cribar(a.rutas)
     imprimir(criba)
-    print(f"→ {guardar(criba, a.salida)}")
+    print(f"→ {ruta_publica(guardar(criba, a.salida))}")  # relativa: nada de la máquina en la consola
     return 0
 
 

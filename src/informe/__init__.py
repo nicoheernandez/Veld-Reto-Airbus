@@ -21,6 +21,7 @@ from pydantic import TypeAdapter
 from src.agentes.comun import punto_norma
 from src.config import FIXTURES, SALIDAS
 from src.esquemas import Documento, FilaSalida, Hallazgo, InformeAuditoria, Requisito, TipoClausula, Veredicto
+from src.rutas import ruta_publica
 from src.seguridad.csv_seguro import COLUMNAS_TEXTO, sanear_celda, sanear_fila
 
 
@@ -306,6 +307,12 @@ def rescatar(estado: dict) -> dict:
         return {**vacia, "errores": [f"el CSV sale vacío: {type(e).__name__}: {e}", *vacia["errores"]]}
 
 
+def _publica(ruta: str) -> str:
+    """Una ruta para informe.json y documentos_info.json (los sirve Veld): la relativa de la carpeta de trabajo se queda
+    como viene; una absoluta o que sale de ella ('../…'), sin nada de la máquina (`ruta_publica`)."""
+    return ruta if not os.path.isabs(ruta) and not Path(ruta).as_posix().startswith("..") else ruta_publica(ruta)
+
+
 def generar(estado: dict) -> dict:
     salida = entregar(estado)  # primero el CSV: si el resto falla, la entrega ya está
     carpeta = carpeta_salida(estado)
@@ -315,7 +322,7 @@ def generar(estado: dict) -> dict:
     documentos = sorted({r.documento for r in estado["requisitos"] if r.documento})
     huellas = [sha256(r) for r in rutas]
     inf = InformeAuditoria(
-        documento=" · ".join(rutas),
+        documento=" · ".join(_publica(r) for r in rutas),
         sha256_documento="".join(huellas) if len(huellas) < 2 else hashlib.sha256("".join(huellas).encode()).hexdigest(),
         documentos=documentos,
         normativa=(estado.get("clausulas") or [None])[0].fuente if estado.get("clausulas") else "desconocida",
@@ -333,6 +340,7 @@ def generar(estado: dict) -> dict:
     # De un PDF dañado solo se sabe el nombre del archivo: con él sale «sin auditar»
     fichas = [*(estado.get("documentos_info") or []),
               *(Documento(codigo=Path(r).stem, ruta=r) for r in estado.get("ilegibles", []))]
+    fichas = [d.model_copy(update={"ruta": _publica(d.ruta)}) if d.ruta else d for d in fichas]
     (carpeta / DOCUMENTOS).write_bytes(_LISTA_DOCUMENTOS.dump_json(fichas, indent=2))
     ruta_html.write_text(a_html(inf, fichas), encoding="utf-8", errors="replace")
     return {**salida, "json": str(ruta_json), "html": str(ruta_html)}
