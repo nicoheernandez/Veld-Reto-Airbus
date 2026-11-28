@@ -219,11 +219,15 @@ class Analisis:
         if largo > MAX_ARCHIVO:
             raise ErrorAnalisis(413, f"El archivo pasa de {MAX_ARCHIVO // (1024 * 1024)} MB")
         destino = lote / rel
-        try:
-            destino.resolve().relative_to(lote.resolve())
-        except ValueError:
-            raise ErrorAnalisis(400, "La ruta del archivo sale del lote") from None
         with self._cerrojo_lote(id_):
+            # Contra enlaces o uniones dentro del lote: se resuelve la carpeta existente más cercana, dentro del cerrojo.
+            # Fuera, otra subida podía estar creando esa misma carpeta y, en Windows, resolver una ruta a medio crear
+            # daba a veces otra forma de la ruta (un «sale del lote» falso, 1 de cada 6 subidas del corpus).
+            existente = next(p for p in (destino.parent, *destino.parent.parents) if p.is_dir())
+            try:
+                existente.resolve().relative_to(lote.resolve())
+            except ValueError:
+                raise ErrorAnalisis(400, "La ruta del archivo sale del lote") from None
             if self._en_marcha(id_):
                 raise ErrorAnalisis(409, "Ese lote se está auditando: espera a que acabe o cancela")
             actuales = {p: p.stat().st_size for p in lote.rglob("*") if p.is_file() and p.suffix.lower() == ".pdf"}
@@ -361,7 +365,12 @@ class Analisis:
         datos = {"estado": estado, "etapa": None, "orden": 0, "total": 0, "etapas": [],
                  "inicio": datetime.fromtimestamp(e.inicio).isoformat(timespec="seconds"),
                  "segundos": round(time.time() - e.inicio, 1), "documentos": e.archivos, "descartados": 0, **progreso}
-        datos.update(estado=estado, error=error, actualizado=datetime.now().isoformat(timespec="seconds"))
+        try:  # hasta ahora, desde el arranque del grafo (el «segundos» de progreso es el de su última etapa)
+            desde = datetime.fromisoformat(progreso["inicio"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            desde = e.inicio
+        segundos = max(round(time.time() - desde, 1), progreso.get("segundos") or 0)
+        datos.update(estado=estado, error=error, segundos=segundos, actualizado=datetime.now().isoformat(timespec="seconds"))
         try:
             _escribir(e.carpeta / "progreso.json", json.dumps(datos, ensure_ascii=False, indent=2))
         except OSError:

@@ -1,4 +1,4 @@
-# Veld: contrato entre el frontend y el backend · v1.4 (28/11: añade la sección 10, auditar desde la página; v1.3, 27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
+# Veld: contrato entre el frontend y el backend · v1.5 (28/11: §10 añade `etapas` a `GET /api/ejecucion` y lo que hace la página; las decisiones del navegador van por ejecución, §2.1; v1.4, 28/11: añade la sección 10, auditar desde la página; v1.3, 27/11; v1 congelada a las 20:15 del 26/11, v1.1 añade la sección 7, v1.2 cambia las reglas de §4.3 sin cambiar la forma de las respuestas, v1.3 añade los errores 403 y 415 de §6: el servidor solo atiende a su propia página)
 
 Reparto: frontend, puesto 3; API de datos, puesto 5; asistente (`POST /api/ayuda`), puesto 2. Cualquier cambio después de las 20:15 se acuerda entre los tres y sube la versión de este documento.
 
@@ -17,7 +17,7 @@ python -m web.servidor [--salidas DIR] [--puerto 8000] [--sin-ia]   →  http://
 - **El servidor** usa solo la biblioteca estándar y escucha en 127.0.0.1. Sirve la página y tres JSON, guarda las decisiones del revisor y responde a la ayuda con IA.
 - **Modos de la página:**
   - *Servidor*: arrancada con `web.servidor`. Usa datos reales, guarda las decisiones en `revision.json` y tiene ayuda IA si está configurada.
-  - *Carpeta*: botón «Abrir carpeta…» o arrastrar la carpeta `salidas`. Lee los archivos en el navegador, sin guardar en el servidor y sin IA.
+  - *Carpeta*: botón «Abrir resultados…» o arrastrar la carpeta `salidas` (en cualquier vista menos «Nueva auditoría», donde lo arrastrado son los PDF que se auditan). Lee los archivos en el navegador, sin guardar en el servidor y sin IA.
   - *Demo*: doble clic en `index.html` o la URL con `?demo`. Usa los datos incrustados (solo de `fixtures/`) y una IA simulada que lo indica en pantalla.
 
 ---
@@ -30,7 +30,7 @@ La página prueba, por orden, `../salidas/`, `salidas/` y `./`, y usa la primera
 
 | Campo | Uso en la página |
 |---|---|
-| `sha256_documento` | Identifica la ejecución. Las decisiones guardadas en el navegador van bajo `veld:decisiones:<sha>`. Si cambia, la página empieza de cero en el navegador, no en el servidor. |
+| `sha256_documento` | Huella de los PDF auditados: es la misma en dos ejecuciones de los mismos PDF, así que **no** identifica la ejecución. Desde la v1.5, las decisiones guardadas en el navegador van bajo `veld:decisiones:<ejecución>`, con `<ejecución>` = `<sirviendo de GET /api/ejecucion, o «salidas» si es la carpeta de arranque>:<huella SHA-256 de informe.json>` («carpeta:…» si se abre a mano y «demo:…» en la demo). Al cambiar de ejecución, la página no enseña ni envía a `revision.json` las de otra. Las guardadas antes bajo `veld:decisiones:<sha256_documento>` pasan a la ejecución servida solo si su `revision.json` tiene esa decisión (mismo estado y revisor, fecha a menos de 2 minutos); las demás se quedan donde estaban y no se usan. |
 | `requisitos[]` | Índice para mostrar «Lo que dice el documento» y para la matriz de Cobertura. Los campos que usa son `id`, `documento`, `texto`, `ubicacion`, `pagina` y `clausula_declarada`. |
 | `hallazgos[]` | Cada hallazgo es un aviso de la lista (ver 2.2). |
 | `clausulas_sin_cubrir[]` | Columnas en naranja de Cobertura («ningún documento cubre ese punto»). |
@@ -341,7 +341,7 @@ La lógica está en `web/analisis.py`; las rutas, en `web/servidor.py`. Mismas r
 | `PUT /api/lotes/<id>/archivos?ruta=<ruta relativa>` | El PDF en el cuerpo, con `Content-Type: application/pdf`, `Content-Length` y `Origin` propio obligatorios. Conserva las subcarpetas (la familia sale del nombre de la carpeta). → `{"ruta", "tamano", "archivos", "bytes"}`. La misma ruta otra vez sustituye el archivo. |
 | `POST /api/lotes/<id>/criba` | La criba (`src.criba`, sin Azure) del lote → la `Criba` de `src/esquemas.py`, con cada `ruta` relativa al lote. |
 | `POST /api/lotes/<id>/auditar` | `{"archivos": [rutas del lote], "auditor": bool, "figuras": bool}` (por defecto, true) → lanza el grafo y devuelve lo mismo que `GET /api/ejecucion` más `avisos`. |
-| `GET /api/ejecucion` | `{"id", "estado", "etapa", "orden", "total", "segundos", "inicio", "documentos", "descartados", "error", "codigo", "auditor", "figuras", "sirviendo", "log"}`. `estado`: `ninguna` (solo con `id` y `sirviendo`), `en_curso`, `terminado`, `error`, `cancelado`. `log`: las últimas 40 líneas de `ejecucion.log`, sin rutas de la máquina. `sirviendo`: el id de la ejecución que se sirve, o null si es la carpeta de arranque. |
+| `GET /api/ejecucion` | `{"id", "estado", "etapa", "etapas", "orden", "total", "segundos", "inicio", "documentos", "descartados", "error", "codigo", "auditor", "figuras", "sirviendo", "log"}`. `etapas` (v1.5): la lista de `progreso.json` (vacía hasta que el grafo la escribe). `estado`: `ninguna` (solo con `id` y `sirviendo`), `en_curso`, `terminado`, `error`, `cancelado`. `log`: las últimas 40 líneas de `ejecucion.log`, sin rutas de la máquina. `sirviendo`: el id de la ejecución que se sirve, o null si es la carpeta de arranque. |
 | `POST /api/ejecucion/cancelar` | Termina el subproceso; `progreso.json` queda `cancelado`. |
 
 Subida:
@@ -355,3 +355,20 @@ Auditar:
 - Una sola ejecución a la vez en el servidor: 409 si ya hay una.
 - Lanza `python -m src.grafo --lista <lista> --sin-criba --criba-previa <criba.json> --salida salidas/ejecuciones/<id>` con `PYTHONHASHSEED=0`, y `--sin-auditor` / `--sin-figuras` si la opción es false o falta el servicio (chat o visión). El `criba.json` del lote se copia a la salida; con `--criba-previa`, el informe lista como descartados los PDF del lote que no se auditan.
 - Al terminar bien (código 0, `progreso.json` `terminado` e `informe.json`), el servidor pasa a servir esa carpeta en todas las rutas de lectura y escritura. Si falla o se cancela, sigue con la de antes. Al parar el servidor, la ejecución en marcha se cancela.
+
+Subidas a la vez (v1.5): la comprobación de que la ruta no sale del lote se hace dentro del cerrojo del lote, sobre la carpeta existente más cercana. Antes se hacía fuera, y en Windows resolver una carpeta que otra subida estaba creando daba a veces otra forma de la ruta: un 400 «La ruta del archivo sale del lote» falso, en 1 de cada 6 subidas del corpus desde Edge. Lo cubre `test_subidas_a_la_vez_a_subcarpetas_nuevas`.
+
+Al cancelar o fallar, `progreso.json` guarda en `segundos` el tiempo desde el arranque del grafo (`inicio`), no el de la última etapa que escribió.
+
+### 10.1 La página («Nueva auditoría», v1.5)
+
+Solo con el servidor: la vista sale si `GET /api/estado` trae `servicios`, aunque aún no haya `informe.json` y la página enseñe la demo. Sin servidor (`?demo`, doble clic o una web estática), la vista dice que hace falta `python -m web.servidor`.
+
+1. **Elegir:** «Elegir PDF…» (`accept=".pdf,application/pdf"`), «Elegir carpeta…» (`webkitdirectory`) o arrastrar archivos y carpetas (`webkitGetAsEntry`, recursivo). La ruta de cada PDF es su `webkitRelativePath` (o la de la entrada soltada), con las subcarpetas.
+   - En el navegador se aplican las reglas de nombre de `limpiar_ruta` y los límites de `subir` (constantes `LIMITES`, que un test compara con `web/analisis.py`). Lo oculto, `__MACOSX` y lo que no es `.pdf` se ignoran y se cuentan («13 archivos, 10 PDF; el resto se ignora»). Un PDF vacío o de más de 50 MB sale con la frase del servidor y no se sube. Si el lote no cabe (500 archivos, 500 MB), no se sube nada.
+   - `POST /api/lotes` y después un `PUT` por PDF, 3 a la vez, con `XMLHttpRequest` (barra por bytes y «Parar la subida», que aborta lo que está en vuelo). Si un PDF falla, se dice cuál y la frase del servidor, y el resto sigue. Al acabar, la criba se pide sola.
+2. **Criba:** `POST /api/lotes/<id>/criba`. Tabla con archivo, carpeta, código, nivel, páginas, escaneado, si está en la lista maestra y motivo. Casilla «Auditar» marcada si `decision` es `auditar`, sin marcar si es `dudoso` o `descartar`, y sin casilla si `auditable` es false. Encima, los avisos del lote; debajo, lo que se audita (documentos y páginas), las páginas escaneadas que irán al OCR y lo que se ahorra, que cambian al marcar. «Auditor IA» y «Lectura de figuras» salen desactivadas, con el motivo, si falta `chat` o `vision`.
+3. **Ejecución:** `POST /api/lotes/<id>/auditar` con los marcados, en el orden de la criba, y `GET /api/ejecucion` cada 1,5 s hasta que deja de estar `en_curso`. Lista de etapas (`etapas`, con «Criba» delante como hecha; sin `etapas`, las de `src/grafo.ETAPAS`), la actual resaltada, barra `orden/total`, tiempo desde `inicio` y «Cancelar» (`POST /api/ejecucion/cancelar`).
+   - `terminado`: la página vuelve a cargar los JSON (ahora los de la ejecución) y lleva al Resumen.
+   - `error`, `cancelado` o `ninguna`: el motivo (`error`), dónde se ha parado y las últimas líneas de `log`. «Volver a la criba» conserva lo marcado.
+   - Si se recarga la página con una ejecución en marcha, vuelve a su progreso.

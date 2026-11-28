@@ -86,3 +86,18 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
 - Tests: `tests/test_web_analisis.py`, con un lanzador falso (ni Azure ni el grafo real).
 - Prueba real (28/11): 9 PDF del nivel 1 + la guía del reto + un .txt. El .txt da 400 (no es .pdf) y renombrado a .pdf, 400 (no empieza por %PDF-); la criba deja fuera la guía (sin código); auditar sin auditor ni figuras tarda 3,2 s con la caché y da 31 filas; el servidor pasa a servir la ejecución, y su informe lista la guía como descartada.
 - Falta la página (fase 4).
+## Auditar desde la página: «Nueva auditoría» (28/11, rama criba-y-selector, fase 4)
+- `web/index.html`: vista nueva en tres pasos (elegir y subir, criba, ejecución). Qué hace cada paso: contrato v1.5, §10.1. Sin librerías y con el mismo estilo; pasos, tabla, opciones y etapas con nombres accesibles (`aria-current="step"`, casillas «Auditar <archivo>», barra con `aria-valuetext`).
+- Decisiones del navegador por ejecución (contrato §2.1): clave `veld:decisiones:<sirviendo o salidas>:<huella de informe.json>`. La de antes (`sha256_documento`) era igual en dos ejecuciones de los mismos PDF. Las antiguas solo pasan a una ejecución si su `revision.json` tiene la misma decisión.
+- «Abrir carpeta…» pasa a «Abrir resultados…». En «Nueva auditoría», lo que se arrastra son PDF; en las demás vistas, la carpeta de resultados.
+- Servidor: `GET /api/ejecucion` da también `etapas`. Dos arreglos de la fase 3 que salieron en la prueba real:
+  - Subidas a la vez: un 400 «sale del lote» falso, en 1 de cada 6 subidas del corpus. Se debía a resolver la ruta fuera del cerrojo mientras otra subida creaba la carpeta.
+  - Al cancelar, `segundos` era el de la última etapa (4,4 s) y no el real.
+- Tests:
+  - `tests/test_web.py`: límites, etapas y niveles iguales a los del backend; rutas de §10; clave por ejecución.
+  - `tests/test_web_navegador.py`: flujo completo, cancelar, decisiones de dos ejecuciones, decisiones antiguas y vista sin servidor. Usan Playwright y el lanzador falso. Para correrlos: `pip install playwright` y `VELD_NAVEGADOR=msedge`.
+  - `tests/test_web_analisis.py`: subidas a la vez y segundos al cancelar.
+- Prueba real (28/11, Edge contra `python -m web.servidor`):
+  1. `../02_paquete_inicio_NIMBUS` con «Elegir carpeta…» da 13 archivos y 10 PDF. Se ignoran el .csv y los dos .md. La criba descarta `ENUNCIADO_por_niveles.pdf` (sin código en la portada; 3 páginas) y deja 9 documentos y 65 páginas, ninguna escaneada. Tiempos: elegir 0,1 s, subir 0,3 s, criba 0,7 s, grafo sin auditor ni figuras 3,3 s y 11 s desde «Auditar» hasta el Resumen (el arranque de Python y la carga de la normativa van antes de la primera etapa). El Resumen enseña esa ejecución: 9 de 9 documentos y 32 avisos, todos de reglas.
+  2. `datos/corpus` da 75 PDF, subidos en 2,4 s y cribados en 6,1 s: 75 a auditar, 571 páginas, 50 de ellas al OCR. Con auditor y figuras, el extractor empieza a los 6,7 s y la salud a los 11,2 s. «Cancelar» en la salud responde en 0,2 s. No queda ningún proceso `src.grafo`, `progreso.json` queda `cancelado` (etapa salud, 8,1 s) y el servidor sigue con la ejecución del paquete.
+  3. Capturas en `docs/img/veld/auditar-{1-elegir,2-criba,3-ejecucion}.png`, solo con el paquete de inicio.

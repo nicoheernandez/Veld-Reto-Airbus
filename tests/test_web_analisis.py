@@ -352,6 +352,7 @@ def test_cancelar(veld, pdfs, tmp_path):
     assert codigo == 200 and r["estado"] == "cancelado" and lanzador.procesos[0].returncode is not None
     progreso = json.loads((tmp_path / "ejecuciones" / lote / "progreso.json").read_text(encoding="utf-8"))
     assert progreso["estado"] == "cancelado" and progreso["etapa"] == "extractor"
+    assert progreso["segundos"] >= 1.5  # nunca menos de lo que ya llevaba la última etapa
     assert a.carpeta == tmp_path / "salidas"  # sigue la de antes
     assert _post(url, "/api/ejecucion/cancelar")[0] == 409
     assert _post(url, f"/api/lotes/{lote}/auditar", {"archivos": ["guia.pdf"]})[0] == 200  # ya se puede otra
@@ -394,3 +395,33 @@ def test_criba_previa_da_los_descartados_del_informe(tmp_path, monkeypatch):
     assert motivos == {"Doc_002_SRS-SEC-XYZ_e.pdf": ("descartar", grafo.NO_ELEGIDO),
                        "guia.pdf": ("descartar", criba.SIN_CODIGO)}
     assert all(a.startswith("criba: ") for a in res["avisos"]) and len(res["avisos"]) == 2
+
+
+def test_al_cancelar_los_segundos_son_desde_el_arranque_del_grafo(veld, pdfs, tmp_path):
+    """No los de la última etapa que escribió el grafo (en la prueba real, 4,4 s de una ejecución de 14 s)."""
+    from datetime import datetime, timedelta
+
+    url, _, lanzador = veld
+    lote = _lote_con(url, pdfs)
+    _post(url, f"/api/lotes/{lote}/auditar", {"archivos": ["guia.pdf"]})
+    hace = (datetime.now() - timedelta(seconds=30)).isoformat(timespec="seconds")
+    (lanzador.procesos[0].carpeta / "progreso.json").write_text(json.dumps(
+        {"estado": "en_curso", "etapa": "salud", "orden": 2, "total": 9, "segundos": 4.4, "inicio": hace}), encoding="utf-8")
+    assert _post(url, "/api/ejecucion/cancelar")[0] == 200
+    progreso = json.loads((tmp_path / "ejecuciones" / lote / "progreso.json").read_text(encoding="utf-8"))
+    assert progreso["estado"] == "cancelado" and progreso["inicio"] == hace and 29 <= progreso["segundos"] < 90
+
+def test_subidas_a_la_vez_a_subcarpetas_nuevas(veld, pdfs):
+    """Varias subidas a la vez que crean la misma subcarpeta: ninguna da «sale del lote». En Windows, resolver una
+    ruta que otra subida está creando daba a veces otra forma de la ruta (1 de cada 6 subidas del corpus en Edge)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    url, _, _ = veld
+    datos = pdfs["guia.pdf"]
+    for vuelta in range(4):
+        lote = _lote(url)
+        rutas = [f"{c:02d}_familia/sub/doc_{i}.pdf" for c in range(6) for i in range(4)]
+        with ThreadPoolExecutor(8) as hilos:
+            res = list(hilos.map(lambda r: (r, *_subir(url, lote, r, datos)), rutas))
+        mal = [(r, c, x) for r, c, x in res if c != 200]
+        assert not mal, f"Vuelta {vuelta}: {mal[:3]}"

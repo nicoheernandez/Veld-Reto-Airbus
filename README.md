@@ -114,7 +114,7 @@ Qué sale en el CSV: solo los «No cumple» que no estén rechazados. Un «Requi
 
 ## Veld (revisión en el navegador)
 
-Una página web (`web/index.html`) con un servidor que solo usa la biblioteca estándar de Python (`web/servidor.py`). Es para revisar rápido los avisos de una ejecución. No llama a los agentes y funciona sin internet.
+Una página web (`web/index.html`) con un servidor que solo usa la biblioteca estándar de Python (`web/servidor.py`). Es para revisar rápido los avisos de una ejecución y, con «Nueva auditoría», lanzar una desde el navegador. La página no usa librerías externas y la revisión funciona sin internet.
 
 ```bash
 python -m web.servidor                                   # salidas/ en http://127.0.0.1:8000
@@ -140,6 +140,16 @@ Qué hace:
   - Lo dudoso y lo que cumple nunca salen, y dos avisos que señalan lo mismo dan una sola fila.
   - La salida del grafo (`respuestas.csv`, `respuestas_entrega.csv`) no se toca.
 - **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva.
+- **Nueva auditoría** (solo con el servidor), en tres pasos:
+  1. Elegir PDF sueltos o carpetas enteras, o arrastrarlos. Se suben a `datos/entradas/<lote>/` con sus subcarpetas. Lo que no es `.pdf`, lo oculto y `__MACOSX` no se sube; los límites (50 MB por archivo, 500 MB y 500 archivos por lote) se comprueban antes de subir.
+  2. La criba (`src/criba.py`) mira solo la portada, sin Azure, y propone qué auditar. Se marca o desmarca cada PDF y se elige si se usan el auditor IA y la lectura de figuras.
+  3. El grafo corre en el servidor (`salidas/ejecuciones/<lote>`) con su progreso por etapas y un botón para cancelarlo. Al terminar, Veld enseña esa ejecución.
+
+  Con los 10 PDF del paquete de inicio: subir 0,3 s, criba 0,7 s y grafo sin auditor ni figuras 3,3 s (11 s hasta ver el Resumen, con el arranque de Python). Las decisiones que guarda el navegador van por ejecución: lo aprobado en una no aparece en otra.
+
+| 1. Elegir | 2. Criba | 3. Auditoría |
+|---|---|---|
+| ![Elegir los PDF](docs/img/veld/auditar-1-elegir.png) | ![Criba del lote](docs/img/veld/auditar-2-criba.png) | ![Auditoría en marcha](docs/img/veld/auditar-3-ejecucion.png) |
 
 Lee la misma salida que el CSV: `informe.json`, que escribe el grafo, y `revision.json`, donde quedan las decisiones. `revision.json` es el mismo archivo que usa el panel de Streamlit, con la misma clave estable (documento | ubicación | tipo), así que lo que se decide en uno se ve en el otro.
 
@@ -148,6 +158,7 @@ Seguridad:
 - **Solo atiende a su propia página.**
   - `Host` tiene que ser este equipo; si no, 403.
   - En un POST, un `Origin` de otra web da 403, y lo que no es `application/json` da 415.
+  - La subida de PDF (`PUT`) exige además `Origin` propio y `application/pdf`.
   - Así, otra web abierta en el navegador no puede cambiar decisiones ni escribir la entrega.
 
 Las rutas, las respuestas y los errores están en [`docs/veld-contrato.md`](docs/veld-contrato.md).

@@ -343,7 +343,8 @@ ins .hueco { color: var(--warn); font-weight: 600; }
 .resp .fallo { margin: 0; color: var(--muted); font-size: 14px; }
 
 /* ---------- nueva auditoría (contrato v1.4, §10) ---------- */
-.aud { max-width: 1040px; }
+.aud { max-width: 1240px; }
+.aud > .sub, .aud .zona, .aud .eleccion { max-width: 1040px; }
 .aud .sub { margin-bottom: 28px; }
 .aud h2 { margin-top: 28px; }
 .pasos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; list-style: none; margin: 0 0 26px; padding: 0; font-size: 13.5px; color: var(--muted); }
@@ -371,7 +372,10 @@ table.criba th, table.criba td { border-bottom: 1px solid var(--line); padding: 
 table.criba thead th { position: sticky; top: 0; z-index: 1; background: var(--bg); font-weight: 500; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 table.criba td:first-child, table.criba th:first-child { width: 1%; padding-right: 14px; text-align: center; }
 table.criba td.n, table.criba th.n { text-align: right; }
-table.criba td.arch { overflow-wrap: anywhere; min-width: 180px; }
+table.criba td.arch { overflow-wrap: anywhere; min-width: 170px; }
+table.criba td.carp { overflow-wrap: break-word; color: var(--muted); }
+table.criba td.cod { white-space: nowrap; }
+table.criba td.mot { min-width: 160px; }
 table.criba tr.fuera td { color: var(--muted); }
 table.criba tr.fuera td.arch { color: var(--faint); }
 table.criba tr td.dud, table.criba tr.fuera td.dud { color: var(--warn); }
@@ -1506,9 +1510,9 @@ function filaCriba(e) {
     : `<span class="sr">No se puede auditar</span>`;
   const lista = e.en_lista == null ? `<span title="No hay lista maestra en el lote">—</span>` : e.en_lista ? "Sí" : "No";
   return `<tr class="${m ? "" : "fuera"}"><td>${casilla}</td><td class="arch" translate="no">${esc(e.archivo)}</td>
-    <td translate="no">${esc(e.carpeta || "—")}</td><td translate="no">${esc(e.codigo || "—")}</td><td>${esc(NIVEL[e.nivel] || e.nivel || "—")}</td>
+    <td class="carp" translate="no">${e.carpeta ? esc(e.carpeta).replace(/\//g, "/<wbr>") : "—"}</td><td class="cod" translate="no">${esc(e.codigo || "—")}</td><td>${esc(NIVEL[e.nivel] || e.nivel || "—")}</td>
     <td class="n num">${e.paginas ? fmt(e.paginas) : "—"}</td><td>${e.escaneado ? "Sí" : "No"}</td><td>${lista}</td>
-    <td class="${e.decision === "dudoso" ? "dud" : ""}">${esc(e.motivo)}</td></tr>`;
+    <td class="mot${e.decision === "dudoso" ? " dud" : ""}">${esc(e.motivo)}</td></tr>`;
 }
 function opcionesHTML() {
   const sv = S.servicios || {};
@@ -1685,7 +1689,7 @@ function vAuditar() {
   const paso = { elegir: 1, cribando: 2, criba: 2, ejecucion: 3, final: 3 }[A.paso] || 1;
   let cuerpo;
   if (A.paso === "cribando") {
-    cuerpo = `<h1>Qué se audita</h1><p class="sub" role="status" style="display:flex;align-items:center;gap:10px"><i class="gira" aria-hidden="true"></i>
+    cuerpo = `<h1>Cribando los PDF…</h1><p class="sub" role="status" style="display:flex;align-items:center;gap:10px"><i class="gira" aria-hidden="true"></i>
       Mirando la portada de ${plural(subibles().filter((x) => x.estado === "subido").length, "PDF", "PDF")}${A.tiempos.subida ? ` (subidos en ${segundos(A.tiempos.subida)})` : ""}…</p>`;
   } else if (A.paso === "criba") cuerpo = cribaHTML();
   else if (A.paso === "ejecucion") cuerpo = ejecucionHTML();
