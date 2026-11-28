@@ -90,7 +90,8 @@ def archivos(rutas: list[str | Path] | str | Path) -> list[tuple[Path, str]]:
     return out
 
 
-def _nombre(e: EntradaCriba) -> str:
+def nombre(e: EntradaCriba) -> str:
+    """'carpeta/archivo' relativo a lo elegido: lo que se enseña (nunca la ruta de la máquina)."""
     return f"{e.carpeta}/{e.archivo}" if e.carpeta else e.archivo
 
 
@@ -117,10 +118,10 @@ def cribar_archivo(ruta: Path, carpeta: str = "", vistos: dict[str, EntradaCriba
         return e.model_copy(update={"motivo": f"ilegible ({extractor.motivo_error(err, ruta)})", "auditable": False})
     if cabecera_pdf != CABECERA_PDF:
         return e.model_copy(update={"motivo": NO_ES_PDF, "auditable": False})
-    e.sha256 = extractor.sha256_archivo(ruta)
+    e.sha256 = extractor._sha(ruta)  # cacheado por ruta y fecha: el extractor no lo vuelve a calcular
     if vistos is not None:
         if (original := vistos.get(e.sha256)) is not None:
-            return e.model_copy(update={"motivo": f"duplicado de {_nombre(original)}", "duplicado_de": _nombre(original),
+            return e.model_copy(update={"motivo": f"duplicado de {nombre(original)}", "duplicado_de": nombre(original),
                                         "paginas": original.paginas, "escaneado": original.escaneado})
         vistos[e.sha256] = e  # se rellena abajo (páginas, escaneado): el duplicado las copia
     try:
@@ -200,8 +201,8 @@ def cribar(rutas: list[str | Path] | str | Path) -> Criba:
     for codigo, mismas in por_codigo.items():
         if len(mismas) > 1:
             for e in mismas:
-                e.mismo_codigo = [_nombre(o) for o in mismas if o is not e]
-            avisos.append(f"{codigo}: mismo código en {len(mismas)} PDF distintos ({', '.join(_nombre(e) for e in mismas)}); "
+                e.mismo_codigo = [nombre(o) for o in mismas if o is not e]
+            avisos.append(f"{codigo}: mismo código en {len(mismas)} PDF distintos ({', '.join(nombre(e) for e in mismas)}); "
                           f"pueden ser versiones.")
 
     legibles = [e for e in entradas if e.auditable and e.paginas]
@@ -227,13 +228,27 @@ def rutas_a_auditar(criba: Criba, con_dudosos: bool = True) -> list[str]:
     return [e.ruta for e in criba.entradas if e.decision in entran]
 
 
+def sin_rutas(e: EntradaCriba) -> EntradaCriba:
+    """La entrada con `ruta` relativa a la carpeta de trabajo ('datos/corpus/…') o, si queda fuera (otra unidad,
+    '../…'), solo 'carpeta/archivo': lo que se escribe en la salida no dice nada de la máquina."""
+    if not e.ruta:
+        return e
+    try:
+        relativa = Path(os.path.relpath(e.ruta)).as_posix()
+    except ValueError:
+        relativa = ".."
+    publica = nombre(e) if relativa.startswith("..") else relativa
+    return e.model_copy(update={"ruta": publica})
+
+
 def guardar(criba: Criba, carpeta: str | Path) -> Path:
-    """Escribe `criba.json` en `carpeta` (de forma atómica)."""
+    """Escribe `criba.json` en `carpeta` (de forma atómica), sin rutas de la máquina (`sin_rutas`)."""
     carpeta = Path(carpeta)
     carpeta.mkdir(parents=True, exist_ok=True)
     destino = carpeta / "criba.json"
     tmp = destino.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(criba.model_dump_json(indent=2), encoding="utf-8")
+    publica = criba.model_copy(update={"entradas": [sin_rutas(e) for e in criba.entradas]})
+    tmp.write_text(publica.model_dump_json(indent=2), encoding="utf-8")
     os.replace(tmp, destino)
     return destino
 
@@ -250,7 +265,7 @@ def imprimir(criba: Criba, salida=None) -> None:
     print(f"{'':2}{'archivo':44} {'código':20} {'nivel':14} {'pág':>4} {'esc':3} {'lista':5}  motivo", file=out)
     for e in criba.entradas:
         lista = {True: "sí", False: "no", None: "—"}[e.en_lista]
-        print(f"{marca[e.decision]:2}{_corta(_nombre(e), 44):44} {_corta(e.codigo or '—', 20):20} {e.nivel:14} "
+        print(f"{marca[e.decision]:2}{_corta(nombre(e), 44):44} {_corta(e.codigo or '—', 20):20} {e.nivel:14} "
               f"{e.paginas:>4} {'sí' if e.escaneado else '':3} {lista:5}  {e.motivo}", file=out)
     r = criba.resumen
     print(file=out)

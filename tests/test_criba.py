@@ -185,6 +185,10 @@ def test_cli_imprime_y_escribe_criba_json(lote, tmp_path, capsys):
     assert criba.main([str(lote), "--salida", str(salida)]) == 0
     out = capsys.readouterr().out
     assert "SRS-SEC-ABC" in out and "7 PDF · 2 se auditan" in out and "AVISO:" in out
-    datos = json.loads((salida / "criba.json").read_text(encoding="utf-8"))
-    assert Criba.model_validate(datos).resumen.auditar == 2
+    texto = (salida / "criba.json").read_text(encoding="utf-8")
+    assert Criba.model_validate(json.loads(texto)).resumen.auditar == 2
     assert not list(salida.glob("*.tmp"))
+    # fuera de la carpeta de trabajo: solo carpeta/archivo, sin nada de la máquina (ni '../../AppData/…')
+    rutas = {e["ruta"] for e in json.loads(texto)["entradas"]}
+    assert "01_especificaciones/Doc_001_SRS-SEC-ABC_espec.pdf" in rutas and not any(".." in r for r in rutas)
+    assert tmp_path.name not in texto
