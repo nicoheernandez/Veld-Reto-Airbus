@@ -331,6 +331,7 @@ def generar(estado: dict) -> dict:
         clausulas_sin_cubrir=estado.get("clausulas_sin_cubrir", []),
         salud=estado.get("salud") or [],
         descartados=estado.get("descartados") or [],
+        avisos_criba=list(dict.fromkeys(a for a in estado.get("avisos") or [] if a.startswith("criba: "))),
     )
     ruta_json, ruta_html = carpeta / "informe.json", carpeta / "informe.html"
     ruta_json.write_text(inf.model_dump_json(indent=2), encoding="utf-8")

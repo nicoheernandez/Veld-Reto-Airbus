@@ -366,6 +366,7 @@ ins .hueco { color: var(--warn); font-weight: 600; }
 .eleccion { display: grid; gap: 14px; margin-top: 22px; }
 .eleccion .cuenta { margin: 0; font-size: 16px; }
 .eleccion details ul { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); max-height: 220px; overflow: auto; }
+.eleccion details .cli { margin: 8px 0 0; font-size: 13px; color: var(--muted); max-width: 70ch; }
 .alerta ul { margin: 6px 0 0; padding-left: 18px; }
 .alerta code, .aud code { font: 13px/1.4 var(--mono); }
 .tabla-wrap { overflow: auto; max-height: calc(100vh - 330px); min-height: 160px; margin-top: 6px; }
@@ -1357,6 +1358,13 @@ function motivoArchivo(ruta, bytes) {
   if (bytes > LIMITES.archivo) return `El archivo pasa de ${LIMITES.archivo / MB} MB`;
   return null;
 }
+// Un PDF dentro de una carpeta oculta (que empieza por punto) o de __MACOSX, sin empezar él por punto: la página no lo
+// sube, pero `python -m src.grafo` sobre esa carpeta sí lo auditaría (src/rutas.listar_pdf), y avisa en el log
+const enCarpetaOculta = (ruta) => {
+  const partes = ruta.split("/").filter(Boolean), nombre = partes.pop() || "";
+  return /\.pdf$/i.test(nombre) && !nombre.startsWith(".") && partes.some((p) => p.startsWith(".") || p === "__MACOSX");
+};
+const CLI_OCULTAS = "Los PDF de carpetas ocultas o de __MACOSX no se suben, pero la línea de comandos (python -m src.grafo) sí los auditaría; solo deja fuera los archivos que empiezan por punto.";
 const subibles = () => [...A.elegidos.values()].filter((x) => !x.motivo);
 function limiteLote() {  // la frase si el lote no cabe en el servidor, o ""
   const xs = subibles(), bytes = xs.reduce((s, x) => s + x.tamano, 0);
@@ -1487,7 +1495,8 @@ function eleccionHTML() {
   }
   return `<p class="cuenta num" role="status">${plural(todos.length, "archivo", "archivos")}, ${plural(ok.length, "PDF", "PDF")}${fuera.length ? "; el resto se ignora" : ""}.</p>
     ${fuera.length ? `<details><summary>${ICO.more}Qué se ignora: ${Object.entries(porMotivo).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([m, n]) => `${fmt(n)} ${esc(m)}`).join(" · ")}</summary>
-      <ul>${fuera.slice(0, 300).map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.motivo)}</li>`).join("")}${fuera.length > 300 ? `<li>y ${fmt(fuera.length - 300)} más</li>` : ""}</ul></details>` : ""}
+      <ul>${fuera.slice(0, 300).map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.motivo)}</li>`).join("")}${fuera.length > 300 ? `<li>y ${fmt(fuera.length - 300)} más</li>` : ""}</ul>
+      ${fuera.some((x) => enCarpetaOculta(x.ruta)) ? `<p class="cli">${CLI_OCULTAS}</p>` : ""}</details>` : ""}
     ${grandes.length ? `<div class="alerta" role="alert"><b>${grandes.length === 1 ? "1 PDF no se puede subir" : fmt(grandes.length) + " PDF no se pueden subir"}:</b>
       <ul>${grandes.map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.motivo)}</li>`).join("")}</ul></div>` : ""}
     ${limite ? `<div class="alerta mal" role="alert">${esc(limite)}</div>` : ""}

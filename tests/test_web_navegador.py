@@ -249,6 +249,27 @@ def _hasta_la_criba(v, tmp_path):
     return lotes[0].name
 
 
+def test_que_se_ignora_dice_que_la_linea_de_comandos_auditaria_las_carpetas_ocultas(veld_lotes, tmp_path):
+    """Un PDF dentro de «.copia/» no se sube, pero `python -m src.grafo` sí lo auditaría: la página lo dice. Con solo
+    archivos que empiezan por punto (que la CLI tampoco audita), no."""
+    page = veld_lotes.page
+    page.goto(veld_lotes.url)
+    expect(page.get_by_role("main").get_by_role("heading", level=1)).to_be_visible()
+    _nav(page, "Nueva auditoría")
+    raiz = _carpeta_pdf(tmp_path)
+    page.locator("#in-carpeta").set_input_files(raiz)
+    resumen = page.locator(".eleccion details")
+    expect(resumen.locator("summary")).to_contain_text("2 oculto o de sistema")
+    expect(resumen.locator(".cli")).to_have_count(0)  # .oculto.pdf y __MACOSX/._guia.pdf: la CLI tampoco los audita
+    pdf_con_texto(raiz / ".copia" / "Doc_003_SRS-SEC-QQQ_espec.pdf", codigo="SRS-SEC-QQQ")
+    page.get_by_role("button", name="Quitar todo").click()
+    page.locator("#in-carpeta").set_input_files(raiz)
+    expect(resumen.locator("summary")).to_contain_text("3 oculto o de sistema")
+    expect(resumen.locator(".cli")).to_have_text(re.compile(r"la línea de comandos \(python -m src\.grafo\) sí los "
+                                                            r"auditaría"))
+    assert veld_lotes.errores == []
+
+
 def _casilla(page, archivo):
     return page.get_by_role("checkbox", name=f"Auditar {archivo}", exact=True)
 

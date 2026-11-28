@@ -1205,17 +1205,23 @@ def con_ocultos(pdf):
 
 
 @pytest.mark.parametrize("opciones", [[], ["--sin-criba"]])
-def test_con_criba_y_sin_ella_se_auditan_los_mismos_pdf(con_ocultos, salida, normativa, extraidos, opciones):
+def test_con_criba_y_sin_ella_se_auditan_los_mismos_pdf(con_ocultos, salida, normativa, extraidos, opciones, capsys):
     """La criba no cambia qué se audita (una sola lista, `src.rutas.listar_pdf`): el oculto de Windows y el de la
-    carpeta «.git» se auditan con criba y sin ella; «.d.pdf» no se audita en ninguno, y el informe lo dice."""
+    carpeta «.git» se auditan con criba y sin ella; «.d.pdf» no se audita en ninguno, y el informe lo dice. El de
+    «.git» se audita, pero la página de Veld no lo subiría: lo dicen el log y el informe."""
     from src.rutas import OCULTO
 
     assert grafo.main([str(con_ocultos), *opciones]) == 0
     assert set(extraidos) == {"a.pdf", "b.pdf", "c.pdf"}
     with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
         assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-BBB", "SRS-SEC-CCC"}
-    descartados = json.loads((salida / "informe.json").read_text(encoding="utf-8"))["descartados"]
-    assert [(e["archivo"], e["motivo"]) for e in descartados] == [(".d.pdf", OCULTO)]
+    informe = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert [(e["archivo"], e["motivo"]) for e in informe["descartados"]] == [(".d.pdf", OCULTO)]
+    aviso = "criba: .git/b.pdf se audita aunque está en una carpeta oculta (.git); la página de Veld no lo subiría"
+    assert [a for a in informe["avisos_criba"] if "carpeta oculta" in a] == [aviso]  # ni a.pdf ni el oculto de Windows
+    capturado = capsys.readouterr()
+    assert aviso in capturado.out + capturado.err
+    assert aviso in (salida / "ejecucion.log").read_text(encoding="utf-8")
 
 
 def test_criba_previa_empareja_por_sha256_aunque_las_rutas_se_escriban_distinto(tmp_path, monkeypatch):

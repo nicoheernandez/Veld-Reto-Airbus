@@ -55,7 +55,7 @@ from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import (Clausula, Documento, EntradaCriba, Hallazgo, Parametro, Requisito, SaludDocumento,
                           Veredicto)
 from src.informe import carpeta_salida, entrega_limpia, entregar, generar, rescatar, validar_csv
-from src.rutas import listar_pdf
+from src.rutas import en_carpeta_oculta, listar_pdf, ruta_publica
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
@@ -708,6 +708,15 @@ def fuera_de_la_lista(documentos: list[str] | str | None) -> list[EntradaCriba]:
     return [cr.sin_rutas(cr.entrada_fuera(p)) for p in listar_pdf(documentos) if p.motivo]
 
 
+def avisos_ocultas(documentos: list[str] | str | None, auditados: list[str]) -> list[str]:
+    """«criba: …» por cada PDF de `auditados` que está dentro de una carpeta oculta de lo elegido ('.git/…',
+    '__MACOSX/…'): la CLI lo audita, pero la página de Veld no lo subiría. No cambia qué se audita."""
+    claves = {_clave_ruta(r) for r in auditados}
+    return [f"criba: {ruta_publica(p.ruta, f'{p.carpeta}/{p.ruta.name}')} se audita aunque está en una carpeta oculta "
+            f"({p.carpeta}); la página de Veld no lo subiría"
+            for p in listar_pdf(documentos) if not p.motivo and en_carpeta_oculta(p) and _clave_ruta(p.ruta) in claves]
+
+
 def leer_lista(fichero: str | Path) -> list[str]:
     """Rutas a auditar de un fichero (`--lista`): una por línea, sin líneas vacías ni comentarios (#). Lanza
     FileNotFoundError, con la línea, si el fichero o alguna ruta no existe."""
@@ -821,6 +830,7 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
         if entrada["criba"]:
             escribir_progreso(entrada, CRIBA)
             entrada.update(pasar_criba(documentos, rutas, carpeta_salida(entrada)))
+            entrada["avisos"] += avisos_ocultas(documentos, entrada["documentos"])
             for aviso in entrada["avisos"]:
                 log.warning(aviso)
             if entrada.get("error_grave"):
@@ -836,8 +846,11 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
             ocultos = [e for e in fuera_de_la_lista(documentos) if e.ruta not in ya]
             fuera["descartados"] += ocultos
             fuera["avisos"] += [f"criba: {e.ruta} no se audita ({e.motivo})" for e in ocultos]
+            fuera["avisos"] += avisos_ocultas(documentos, rutas)
             if fuera["descartados"]:
-                entrada.update(fuera)
+                entrada["descartados"] = fuera["descartados"]
+            if fuera["avisos"]:
+                entrada["avisos"] = fuera["avisos"]
             for aviso in fuera["avisos"]:
                 log.warning(aviso)
         if tiempo_max is not None:

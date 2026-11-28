@@ -310,3 +310,6 @@ class InformeAuditoria(BaseModel):
     salud: list[SaludDocumento] = Field(default_factory=list, description="Semáforo por documento; vacío si no se ha calculado")
     descartados: list[EntradaCriba] = Field(default_factory=list,
                                             description="PDF que la criba deja fuera, con su motivo (sin rutas de la máquina)")
+    avisos_criba: list[str] = Field(default_factory=list,
+                                    description="Avisos de la criba («criba: …»): lo que no se audita, lo dudoso que "
+                                                "entra y los PDF que se auditan dentro de carpetas ocultas")
