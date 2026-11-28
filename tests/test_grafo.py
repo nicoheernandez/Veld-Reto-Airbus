@@ -1172,6 +1172,16 @@ def test_si_ningun_pdf_pasa_la_criba_es_error_grave(tmp_path, salida, normativa,
     assert json.loads((salida / "progreso.json").read_text(encoding="utf-8"))["estado"] == "error"
 
 
+def test_un_archivo_suelto_que_no_es_pdf_no_llega_al_extractor(pdf, salida, normativa, tmp_path, extraidos, capsys):
+    a = pdf("a.pdf", "SRS-SEC-AAA")
+    notas = tmp_path / "notas.md"
+    notas.write_text("# notas", encoding="utf-8")
+    assert grafo.main([str(a), str(notas)]) == 0
+    assert set(extraidos) == {"a.pdf"}
+    assert "criba: 1 archivos sin extensión .pdf, ocultos o dentro de __MACOSX, no se auditan (notas.md)" in \
+        capsys.readouterr().out
+
+
 def test_en_demo_no_hay_criba(salida):
     final, _ = ejecutar(demo=True, modo_lote=True)
     assert not final.get("criba") and not (salida / "criba.json").exists()

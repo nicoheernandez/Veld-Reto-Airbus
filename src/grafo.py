@@ -643,13 +643,14 @@ def pasar_criba(documentos: list[str] | str, rutas: list[str], carpeta: Path) ->
     entran = {_clave_ruta(e.ruta) for e in resultado.entradas if e.decision in ("auditar", "dudoso")}
     vistas = {_clave_ruta(e.ruta) for e in resultado.entradas}
     quedan = [r for r in rutas if _clave_ruta(r) in entran]
-    ignorados = [r for r in rutas if _clave_ruta(r) not in vistas]  # ocultos o de __MACOSX
+    ignorados = [r for r in rutas if _clave_ruta(r) not in vistas]  # sin extensión .pdf, ocultos o de __MACOSX
     descartados = [cr.sin_rutas(e) for e in resultado.entradas if e.decision == "descartar"]
     avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
     avisos += [f"criba: {cr.nombre(e)} entra aunque es dudoso ({e.motivo})"
                for e in resultado.entradas if e.decision == "dudoso"]
     if ignorados:
-        avisos.append(f"criba: {len(ignorados)} PDF ocultos o dentro de __MACOSX, no se auditan")
+        avisos.append(f"criba: {len(ignorados)} archivos sin extensión .pdf, ocultos o dentro de __MACOSX, no se "
+                      f"auditan ({', '.join(Path(r).name for r in ignorados[:5])}{'…' if len(ignorados) > 5 else ''})")
     avisos += [f"criba: {a}" for a in resultado.avisos]
     r = resultado.resumen
     log.info("criba: %d de %d PDF se auditan (%d dudosos) · %d descartados (%d páginas que no se leen) · %d páginas "
