@@ -619,9 +619,24 @@ def test_una_subida_a_medias_no_bloquea_el_lote_y_se_corta_por_timeout(tmp_path,
 
 # ---------------------------------------------------------------- 5. El servidor muere con el grafo en marcha
 
-def _huerfano(carpeta: Path, segundos=120):
+_MUERTO: list[int] = []
+
+
+def _pid_muerto() -> int:
+    """El pid de un proceso que ya ha terminado (el servidor que lanzó la ejecución y murió)."""
+    if not _MUERTO:
+        import subprocess
+
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait(30)
+        _MUERTO.append(p.pid)
+    return _MUERTO[0]
+
+
+def _huerfano(carpeta: Path, segundos=120, servidor_vivo=False):
     """Un subproceso que se hace pasar por `src.grafo` (lleva «src.grafo» en la línea de órdenes) y escribe en
-    consola.log, como el de verdad, anotado en proceso.json como lo anota `auditar`."""
+    consola.log, como el de verdad, anotado en proceso.json como lo anota `auditar`. El servidor que lo lanzó: uno que
+    ya ha muerto o, con `servidor_vivo`, este mismo proceso (otro Veld que sigue abierto)."""
     carpeta.mkdir(parents=True)
     (carpeta / "progreso.json").write_text(json.dumps({"estado": "en_curso", "etapa": "extractor", "orden": 1,
                                                        "total": 9, "segundos": 2.0}), encoding="utf-8")
@@ -631,8 +646,18 @@ def _huerfano(carpeta: Path, segundos=120):
                                      "src.grafo"], cwd=carpeta, env=dict(os.environ), salida=consola)
     finally:
         consola.close()
-    analisis.anotar_proceso(carpeta, p)
+    analisis.anotar_proceso(carpeta, p, servidor=None if servidor_vivo else _pid_muerto())
+    datos = json.loads((carpeta / analisis.PROCESO).read_text(encoding="utf-8"))
+    if not servidor_vivo:  # la hora de creación que tenía el servidor muerto (ya no se puede leer: vale cualquiera)
+        datos["servidor"]["creado"] = 1
+        (carpeta / analisis.PROCESO).write_text(json.dumps(datos), encoding="utf-8")
+    else:
+        assert datos["servidor"] == {"pid": os.getpid(), "creado": analisis.creado(os.getpid())}
     return p
+
+
+def _en_curso(carpeta: Path) -> bool:
+    return json.loads((carpeta / "progreso.json").read_text(encoding="utf-8"))["estado"] == "en_curso"
 
 
 def test_al_arrancar_termina_el_grafo_huerfano_y_lo_marca_interrumpida(tmp_path):
@@ -736,12 +761,351 @@ def test_en_windows_el_subproceso_muere_con_el_servidor(tmp_path):
             analisis.terminar(hijo)
 
 
-def test_el_servidor_recupera_al_arrancar():
-    import inspect
+def test_no_termina_la_ejecucion_de_un_servidor_que_sigue_vivo(tmp_path):
+    """La ejecución la lanzó otro Veld que sigue abierto (aquí, este mismo proceso): ni se termina ni se marca."""
+    carpeta = tmp_path / "ejecuciones" / "20261128-100000-aaaaaa" / "20261128-100001-bbbbbb"
+    p = _huerfano(carpeta, servidor_vivo=True)
+    try:
+        a = Analisis(tmp_path / "salidas", entradas=tmp_path / "entradas", ejecuciones=tmp_path / "ejecuciones",
+                     lanzar=Lanzador(), faltan=lambda s: [])
+        assert a.recuperar() == []
+        assert p.poll() is None and _en_curso(carpeta) and a.ejecucion is None
+    finally:
+        p.kill()
+        p.wait(10)
 
-    from web import servidor
 
-    assert "analisis.recuperar()" in inspect.getsource(servidor.main)
+# ---------------------------------------------------------------- 5b. Un solo Veld: puerto y cerrojo, luego recuperar
+
+def _analisis(base: Path, lanzador=None, **kw) -> Analisis:
+    return Analisis(base / "salidas", entradas=base / "entradas", ejecuciones=base / "ejecuciones",
+                    lanzar=lanzador or Lanzador(), faltan=lambda s: [], **kw)
+
+
+@pytest.fixture
+def primer_veld(tmp_path):
+    """Un Veld ya arrancado (`servidor.arrancar`: puerto y cerrojo de tmp_path/a/ejecuciones), sin servir."""
+    from web import servidor as srv
+
+    a = _analisis(tmp_path / "a")
+    s, cerrojo = srv.arrancar(a, "127.0.0.1", 0)
+    yield s.server_address[1], a
+    s.server_close()
+    cerrojo.close()
+
+
+def test_un_segundo_veld_en_el_mismo_puerto_sale_sin_tocar_nada(primer_veld, tmp_path, capsys):
+    """Otra carpeta de ejecuciones (el cerrojo no lo para): lo para el puerto, exclusivo también en Windows, antes de
+    `recuperar`. La ejecución huérfana de su carpeta (su servidor ha muerto) sigue como estaba."""
+    from web import servidor as srv
+
+    puerto, _ = primer_veld
+    b = _analisis(tmp_path / "b")
+    carpeta = b.ejecuciones / "20261128-100000-aaaaaa" / "20261128-100001-bbbbbb"
+    p = _huerfano(carpeta)
+    try:
+        with pytest.raises(SystemExit) as fin:
+            srv.arrancar(b, "127.0.0.1", puerto)
+        assert f"el puerto {puerto} ya está en uso" in str(fin.value.code)
+        assert p.poll() is None and _en_curso(carpeta)  # ni terminada ni «interrumpida»
+        assert not (b.ejecuciones / analisis.CERROJO).exists()  # ni siquiera ha cogido el cerrojo
+        assert "Auditoria interrumpida" not in capsys.readouterr().out
+    finally:
+        p.kill()
+        p.wait(10)
+
+
+def test_un_segundo_veld_con_la_misma_carpeta_sale_sin_tocar_nada(primer_veld, tmp_path):
+    """En otro puerto: lo para el cerrojo de la carpeta de ejecuciones, antes de `recuperar`, y suelta su puerto."""
+    import socket
+
+    from web import servidor as srv
+
+    _, a = primer_veld
+    carpeta = a.ejecuciones / "20261128-100000-aaaaaa" / "20261128-100001-bbbbbb"
+    p = _huerfano(carpeta)  # aparece después de que el primero arranque (p. ej. la de un tercero que murió)
+    try:
+        segundo = _analisis(tmp_path / "a")
+        libre = socket.socket()
+        libre.bind(("127.0.0.1", 0))
+        puerto = libre.getsockname()[1]
+        libre.close()
+        with pytest.raises(SystemExit) as fin:
+            srv.arrancar(segundo, "127.0.0.1", puerto)
+        assert "Ya hay otro Veld abierto con la misma carpeta de ejecuciones" in str(fin.value.code)
+        assert p.poll() is None and _en_curso(carpeta)
+        s = srv.Servidor(("127.0.0.1", puerto), srv.crear_manejador(segundo.carpeta, analisis=segundo))
+        s.server_close()  # el segundo ha soltado su puerto al salir
+    finally:
+        p.kill()
+        p.wait(10)
+
+
+def test_arrancar_recupera_las_huerfanas_y_suelta_el_cerrojo_al_cerrarlo(tmp_path):
+    from web import servidor as srv
+
+    a = _analisis(tmp_path)
+    carpeta = a.ejecuciones / "20261128-100000-aaaaaa" / "20261128-100001-bbbbbb"
+    p = _huerfano(carpeta)
+    try:
+        s, cerrojo = srv.arrancar(a, "127.0.0.1", 0)
+        assert p.wait(10) is not None and not _en_curso(carpeta)  # terminado e «interrumpida»
+        with pytest.raises(analisis.CarpetaOcupada):
+            analisis.tomar_cerrojo(a.ejecuciones)
+        s.server_close()
+        cerrojo.close()
+        analisis.tomar_cerrojo(a.ejecuciones).close()  # suelto: otro Veld ya puede arrancar
+    finally:
+        p.kill()
+        p.wait(10)
+
+
+def _con_veld_falso(monkeypatch, base: Path, lanzador: Lanzador, al_servir=None):
+    """`servidor.main` con lotes y ejecuciones en `base` y el lanzador falso; serve_forever llama a `al_servir(analisis)`
+    y después hace como si llegara Ctrl+C."""
+    from web import servidor as srv
+
+    creados = []
+
+    def fabrica(carpeta, **kw):
+        creados.append(Analisis(carpeta, entradas=base / "entradas", ejecuciones=base / "ejecuciones", lanzar=lanzador,
+                                faltan=lambda s: [], **kw))
+        return creados[-1]
+
+    def servir(self, *args, **kw):
+        if al_servir:
+            al_servir(creados[-1])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(srv, "Analisis", fabrica)
+    monkeypatch.setattr(srv.Servidor, "serve_forever", servir)
+    return creados
+
+
+def test_main_coge_puerto_y_cerrojo_y_despues_recupera_y_limpia(tmp_path, monkeypatch, capsys):
+    from web import servidor as srv
+
+    _con_veld_falso(monkeypatch, tmp_path, Lanzador())
+    carpeta = tmp_path / "ejecuciones" / "20261128-100000-aaaaaa" / "20261128-100009-bbbbbb"
+    p = _huerfano(carpeta)
+    viejas = [tmp_path / "ejecuciones" / "20261127-090000-aaaaaa" / f"20261127-09000{i}-cccccc" for i in range(3)]
+    for v in viejas:
+        v.mkdir(parents=True)
+    try:
+        srv.main(["--salidas", str(tmp_path / "salidas"), "--puerto", "0", "--sin-ia", "--conservar", "2"])
+        out = capsys.readouterr().out
+        assert p.wait(10) is not None and not _en_curso(carpeta)
+        assert "Auditoria interrumpida al pararse el servidor: 20261128-100000-aaaaaa/20261128-100009-bbbbbb" in out
+        # se conservan 2: la recuperada (la más nueva) y la más nueva de las viejas
+        assert [v.exists() for v in viejas] == [False, False, True]
+        assert "Limpieza: 2 ejecuciones antiguas borradas (se conservan las 2 últimas)" in out
+        assert re.search(r"Veld en http://localhost:[1-9]\d*", out)
+        analisis.tomar_cerrojo(tmp_path / "ejecuciones").close()  # main lo ha soltado al acabar
+    finally:
+        p.kill()
+        p.wait(10)
+
+
+def test_main_con_el_puerto_ocupado_sale_antes_de_recuperar(tmp_path, monkeypatch, capsys):
+    from web import servidor as srv
+
+    _con_veld_falso(monkeypatch, tmp_path, Lanzador())
+    ocupado = srv.Servidor(("127.0.0.1", 0), srv.crear_manejador(tmp_path))
+    carpeta = tmp_path / "ejecuciones" / "20261128-100000-aaaaaa" / "20261128-100001-bbbbbb"
+    p = _huerfano(carpeta)
+    try:
+        with pytest.raises(SystemExit) as fin:
+            srv.main(["--salidas", str(tmp_path / "salidas"), "--puerto", str(ocupado.server_address[1]), "--sin-ia"])
+        assert "ya está en uso" in str(fin.value.code)
+        assert p.poll() is None and _en_curso(carpeta)
+        assert "Auditoria interrumpida" not in capsys.readouterr().out
+    finally:
+        ocupado.server_close()
+        p.kill()
+        p.wait(10)
+
+
+def test_ctrl_c_en_el_servidor_deja_la_auditoria_cancelada_con_su_frase(tmp_path, monkeypatch, pdfs, capsys):
+    """main: Ctrl+C con una auditoría en marcha → el servidor la para y queda «cancelado» con PARADA_FRASE."""
+    from web import servidor as srv
+
+    lanzador = Lanzador()
+
+    def auditar(a):
+        lote = a.crear_lote()["id"]
+        datos = pdfs[ABC]
+        a.subir(lote, ABC, len(datos), _lector(datos))
+        a.auditar(lote, {"archivos": [ABC]})
+
+    _con_veld_falso(monkeypatch, tmp_path, lanzador, al_servir=auditar)
+    srv.main(["--salidas", str(tmp_path / "salidas"), "--puerto", "0", "--sin-ia"])
+    assert "Auditoria en marcha cancelada al parar el servidor" in capsys.readouterr().out
+    progreso = json.loads((lanzador.procesos[0].carpeta / "progreso.json").read_text(encoding="utf-8"))
+    assert (progreso["estado"], progreso["error"]) == ("cancelado", analisis.PARADA_FRASE)
+
+
+def _lector(datos: bytes):
+    vista = memoryview(datos)
+    pos = [0]
+
+    def leer(n):
+        trozo = bytes(vista[pos[0]:pos[0] + n])
+        pos[0] += len(trozo)
+        return trozo
+    return leer
+
+
+class ProcesoQueMuere(Proceso):
+    """Muere solo (código 1 y progreso «error», como el grafo que recibe un Ctrl+C) y `wait` no vuelve hasta que el
+    test lo suelta: así se ve qué pasa si el servidor para justo entre medias."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.soltar = threading.Event()
+
+    def morir(self):
+        (self.carpeta / "progreso.json").write_text(json.dumps({"estado": "error", "error": "KeyboardInterrupt"}),
+                                                    encoding="utf-8")
+        self.returncode = 1
+
+    def wait(self, timeout=None):
+        self.soltar.wait(timeout)
+        return self.returncode
+
+
+def test_parar_cancela_aunque_el_grafo_acabe_de_morir_con_error(tmp_path, pdfs):
+    """El grafo ha muerto con «error» pero `_vigilar` aún no la ha cerrado: al parar el servidor queda «cancelado»."""
+    import time
+
+    procesos = []
+    a = _analisis(tmp_path, lambda *x, **k: procesos.append(ProcesoQueMuere(*x, *k.values())) or procesos[-1])
+    lote = a.crear_lote()["id"]
+    a.subir(lote, ABC, len(pdfs[ABC]), _lector(pdfs[ABC]))
+    a.auditar(lote, {"archivos": [ABC]})
+    p = procesos[0]
+    p.morir()
+    hilo = threading.Thread(target=lambda: procesos.append(a.parar()))
+    hilo.start()
+    limite = time.monotonic() + 10
+    while a.ejecucion.cancelada is None and time.monotonic() < limite:
+        time.sleep(0.01)
+    p.soltar.set()  # ahora sí: _vigilar ve que ha muerto
+    hilo.join(20)
+    assert procesos[-1] is True
+    progreso = json.loads((p.carpeta / "progreso.json").read_text(encoding="utf-8"))
+    assert (progreso["estado"], progreso["error"]) == ("cancelado", analisis.PARADA_FRASE)
+
+
+class AtaduraFalsa:
+    def __init__(self):
+        self.atados = []
+
+    def atar(self, proceso):
+        self.atados.append(proceso)
+        return True
+
+
+def test_el_proceso_de_una_ejecucion_lanzada_se_ata(tmp_path, pdfs):
+    """En Windows, Atadura mete el subproceso en el Job Object que lo mata con el servidor: cada ejecución se ata."""
+    lanzador, atadura = Lanzador(), AtaduraFalsa()
+    a = _analisis(tmp_path, lanzador, atadura=atadura)
+    lote = a.crear_lote()["id"]
+    a.subir(lote, ABC, len(pdfs[ABC]), _lector(pdfs[ABC]))
+    a.auditar(lote, {"archivos": [ABC]})
+    try:
+        assert atadura.atados == [lanzador.procesos[0]]
+    finally:
+        lanzador.procesos[0].terminate()
+
+
+def test_lanzar_proceso_va_en_otro_grupo_de_procesos(monkeypatch, tmp_path):
+    import subprocess
+
+    visto = {}
+    monkeypatch.setattr(subprocess, "Popen", lambda orden, **kw: visto.update(kw) or "proceso")
+    analisis.lanzar_proceso(["x"], cwd=tmp_path, env={}, salida=None)
+    if os.name == "nt":
+        assert visto["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert visto["start_new_session"] is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Ctrl+C de una consola de Windows")
+def test_en_windows_el_ctrl_c_de_la_consola_no_le_llega_al_grafo(tmp_path):
+    """Un «servidor» en su propia consola (oculta) lanza un grafo de mentira con `lanzar_proceso` y manda Ctrl+C a su
+    consola: el servidor lo recibe, el grafo no (sigue vivo)."""
+    import subprocess
+
+    codigo = ("import ctypes, sys, time\nfrom pathlib import Path\nfrom web.analisis import lanzar_proceso\n"
+              f"salida = open(r'{tmp_path / 'hijo.log'}', 'wb')\n"
+              "p = lanzar_proceso([sys.executable, '-c', 'import time; time.sleep(60)'], cwd=Path('.'), env=None, "
+              "salida=salida)\ntime.sleep(1)\nrecibido = False\n"
+              "try:\n    ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)\n    time.sleep(3)\n"
+              "except KeyboardInterrupt:\n    recibido = True\n    time.sleep(2)\n"
+              "print(recibido, p.poll(), flush=True)\np.kill()\n")
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = 0  # SW_HIDE
+    r = subprocess.run([sys.executable, "-c", codigo], cwd=analisis.RAIZ, capture_output=True, text=True, timeout=60,
+                       creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=info)
+    assert r.stdout.split() == ["True", "None"], (r.stdout, r.stderr)
+
+
+# ---------------------------------------------------------------- 5c. Limpieza (--conservar)
+
+def _ejecucion(base: Path, lote: str, id_: str) -> Path:
+    d = base / "ejecuciones" / lote / id_
+    d.mkdir(parents=True)
+    (d / "informe.json").write_text("{}", encoding="utf-8")
+    return d
+
+
+def _viejo(carpeta: Path, dias: float) -> None:
+    import time
+
+    t = time.time() - dias * 86400
+    for p in [*carpeta.rglob("*"), carpeta]:
+        os.utime(p, (t, t))
+
+
+def test_limpiar_conserva_n_y_nunca_la_que_se_sirve_ni_la_en_curso(tmp_path):
+    a = _analisis(tmp_path, conservar=2)
+    L1, L2 = "20261101-100000-aaaaaa", "20261102-100000-bbbbbb"
+    ids = [_ejecucion(tmp_path, L1 if i < 3 else L2, f"2026110{i + 1}-120000-cccccc") for i in range(6)]
+    a.carpeta = ids[0]  # la que se sirve: la más antigua
+    a.ejecucion = analisis.Ejecucion(ids[1].name, L1, ids[1], None, 1, False, False)  # la que enseña /api/ejecucion
+    viejo_sin = tmp_path / "entradas" / "20261001-100000-dddddd"  # sin ejecuciones y de hace 8 días: se borra
+    (viejo_sin / "x.pdf").parent.mkdir(parents=True)
+    (viejo_sin / "x.pdf").write_bytes(b"%PDF-1.7")
+    _viejo(viejo_sin, 8)
+    nuevo_sin = tmp_path / "entradas" / "20261128-100000-eeeeee"  # sin ejecuciones, pero reciente
+    nuevo_sin.mkdir()
+    (nuevo_sin / f"{analisis.SUBIENDO}abc").write_bytes(b"a medias")
+    viejo_con = tmp_path / "entradas" / L2  # de hace 8 días, pero con ejecuciones
+    viejo_con.mkdir()
+    _viejo(viejo_con, 8)
+    frase = a.limpiar()
+    assert [d.exists() for d in ids] == [True, True, False, False, True, True]
+    assert not viejo_sin.exists() and nuevo_sin.exists() and viejo_con.exists()
+    assert (nuevo_sin / f"{analisis.SUBIENDO}abc").exists()  # los temporales, solo al arrancar
+    assert frase == ("Limpieza: 2 ejecuciones antiguas borradas (se conservan las 2 últimas) · 1 lote sin "
+                     "ejecuciones de hace más de 7 días")
+    assert a.limpiar(al_arrancar=True) == "Limpieza: 1 subida a medias"
+    assert not (nuevo_sin / f"{analisis.SUBIENDO}abc").exists()
+
+
+def test_al_terminar_una_ejecucion_se_borran_las_que_sobran(tmp_path, pdfs):
+    lanzador = Lanzador()
+    a = _analisis(tmp_path, lanzador, conservar=1)
+    (tmp_path / "salidas").mkdir()
+    vieja = _ejecucion(tmp_path, "20261101-100000-aaaaaa", "20261101-120000-cccccc")
+    lote = a.crear_lote()["id"]
+    a.subir(lote, ABC, len(pdfs[ABC]), _lector(pdfs[ABC]))
+    a.auditar(lote, {"archivos": [ABC]})
+    assert vieja.exists()  # mientras está en marcha no se limpia nada
+    lanzador.procesos[0].acabar(0)
+    a.ejecucion.vigilante.join(10)
+    assert a.estado()["estado"] == "terminado" and not vieja.exists() and a.carpeta.exists()
 
 
 # ---------------------------------------------------------------- 7. Rutas largas y Content-Type exacto

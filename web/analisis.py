@@ -8,9 +8,13 @@
   subproceso, con PYTHONHASHSEED=0 (CSV reproducible) y una sola a la vez. Al terminar bien (código 0, informe.json y
   progreso «terminado»), `carpeta` pasa a ser la de esa ejecución y el servidor la sirve; si falla o se cancela, sigue
   la de antes. Nunca se escribe en la carpeta que se está sirviendo.
-- `proceso.json` (pid y hora de creación del subproceso) deja saber, al arrancar otra vez el servidor, qué ejecuciones
-  se quedaron a medias (`recuperar`): si su proceso sigue vivo y es el mismo, se termina; se marcan «interrumpida».
-  En Windows, además, el subproceso va en un Job Object que lo mata cuando muere el servidor, aunque sea a la fuerza.
+- `proceso.json` (pid y hora de creación del subproceso y del servidor que lo lanzó) deja saber, al arrancar otra vez
+  el servidor, qué ejecuciones se quedaron a medias (`recuperar`): solo las de un servidor que ya no existe; si su
+  proceso sigue vivo y es el mismo, se termina; se marcan «interrumpida». En Windows, además, el subproceso va en un
+  Job Object que lo mata cuando muere el servidor, aunque sea a la fuerza, y en otro grupo de procesos: el Ctrl+C del
+  servidor no le llega, lo cancela el servidor (`parar`).
+- Un solo Veld por carpeta de ejecuciones (`tomar_cerrojo`, msvcrt o fcntl) y `limpiar`: las ejecuciones que pasan de
+  `conservar` (20), los lotes sin ejecuciones de más de 7 días y las subidas a medias.
 - El lanzador (`subprocess.Popen` por defecto) se sustituye en los tests: no hace falta Azure ni el grafo real.
 
 Los errores son `ErrorAnalisis(codigo HTTP, frase)`: la frase va a la página tal cual, sin rutas ni trazas.
@@ -24,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -64,6 +69,12 @@ RESERVADOS = {"con", "prn", "aux", "nul", "conin$", "conout$",
 LARGA_WINDOWS = "La ruta del archivo es demasiado larga para Windows: acorta los nombres o quita subcarpetas"
 EN_CURSO, TERMINADO, ERROR, CANCELADO, INTERRUMPIDA = "en_curso", "terminado", "error", "cancelado", "interrumpida"
 INTERRUMPIDA_FRASE = "El servidor se paró con la auditoría en marcha"
+CANCELADA_FRASE = "Cancelada desde Veld"
+PARADA_FRASE = "Cancelada al parar el servidor (Ctrl+C)"
+CERROJO = ".veld.lock"  # en la carpeta de ejecuciones: un solo Veld a la vez (`tomar_cerrojo`)
+CONSERVAR = 20  # ejecuciones que se guardan (--conservar); las más antiguas se borran (`Analisis.limpiar`)
+DIAS_LOTE = 7  # un lote sin ninguna ejecución y sin tocar en estos días se borra
+SUBIENDO = ".subiendo-"  # temporal de una subida (`subir`); los que quedan se borran al arrancar
 
 
 class ErrorAnalisis(Exception):
@@ -216,7 +227,11 @@ def identificador(etiqueta: str, informe: bytes) -> str:
 # ---------------------------------------------------------------- Procesos
 
 def lanzar_proceso(orden: list[str], cwd: Path, env: dict, salida) -> subprocess.Popen:
-    return subprocess.Popen(orden, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT)
+    """El subproceso del grafo, en su propio grupo de procesos: el Ctrl+C de la consola del servidor no le llega (en
+    Windows, CREATE_NEW_PROCESS_GROUP lo ignora; fuera, otra sesión). Lo para el servidor (`Analisis.parar`)."""
+    aparte = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+    return subprocess.Popen(orden, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT,
+                            **aparte)
 
 
 if WINDOWS:
@@ -334,6 +349,33 @@ class Atadura:
         return bool(self._job and handle and _k32.AssignProcessToJobObject(self._job, int(handle)))
 
 
+class CarpetaOcupada(Exception):
+    """Otro Veld tiene ya el cerrojo de la carpeta de ejecuciones."""
+
+
+def tomar_cerrojo(carpeta: Path):
+    """Un solo Veld por carpeta de ejecuciones: bloquea `carpeta/.veld.lock` (msvcrt en Windows, fcntl fuera; el
+    sistema lo suelta solo cuando el proceso muere, aunque sea a la fuerza). Devuelve el archivo abierto, que hay que
+    mantener abierto mientras viva el servidor (cerrarlo suelta el cerrojo). CarpetaOcupada si lo tiene otro."""
+    Path(carpeta).mkdir(parents=True, exist_ok=True)
+    f = open(Path(carpeta) / CERROJO, "a+b")
+    try:
+        f.seek(0)
+        if WINDOWS:
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)  # el primer byte, aunque el archivo esté vacío
+        else:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise CarpetaOcupada("Ya hay otro Veld abierto con la misma carpeta de ejecuciones "
+                             f"({_desde_raiz(Path(carpeta))}): ciérralo o sigue en ese") from None
+    return f
+
+
 # ---------------------------------------------------------------- Ejecución
 
 @dataclass
@@ -348,7 +390,7 @@ class Ejecucion:
     inicio: float = field(default_factory=time.time)
     estado: str = EN_CURSO  # el final lo pone `_vigilar`
     codigo: int | None = None
-    cancelada: bool = False
+    cancelada: str | None = None  # la frase con la que queda «cancelado» (desde la página o al parar el servidor)
     vigilante: threading.Thread | None = None
 
 
@@ -361,7 +403,8 @@ class Analisis:
 
     def __init__(self, carpeta: Path, entradas: Path = ENTRADAS, ejecuciones: Path = EJECUCIONES,
                  lanzar: Callable[..., subprocess.Popen] = lanzar_proceso,
-                 faltan: Callable[[str], list[str]] | None = None):
+                 faltan: Callable[[str], list[str]] | None = None, conservar: int = CONSERVAR,
+                 atadura: Atadura | None = None):
         self.carpeta = Path(carpeta)
         self.entradas, self.ejecuciones = Path(entradas), Path(ejecuciones)
         self._lanzar = lanzar
@@ -370,8 +413,10 @@ class Analisis:
         self._faltan = faltan
         self._cerrojo = threading.Lock()  # la ejecución y el cambio de carpeta
         self._lotes: dict[str, threading.Lock] = {}  # subir, cribar y auditar un mismo lote no se pisan
-        self._atadura: Atadura | None = None  # se crea con la primera ejecución
+        self._atadura: Atadura | None = atadura  # si no se da, se crea con la primera ejecución
         self.ejecucion: Ejecucion | None = None
+        self.conservar = conservar
+        self._parando = False
 
     # ------------------------------------------------ Servicios
 
@@ -459,7 +504,7 @@ class Analisis:
         if self._en_marcha(id_):
             raise ErrorAnalisis(409, "Ese lote se está auditando: espera a que acabe o cancela")
         self._cupo(lote, destino, largo)  # antes de leer nada: lo que no cabe no se recibe
-        tmp = lote / f".subiendo-{secrets.token_hex(6)}"  # sin .pdf: la criba no lo ve si se queda a medias
+        tmp = lote / f"{SUBIENDO}{secrets.token_hex(6)}"  # sin .pdf: la criba no lo ve si se queda a medias
         try:
             try:
                 with open(tmp, "wb") as f:  # se lee entero (≤ MAX_ARCHIVO) para que la respuesta llegue siempre
@@ -621,26 +666,28 @@ class Analisis:
         with self._cerrojo:
             e.codigo = codigo
             progreso = leer_progreso(e.carpeta)
-            if e.cancelada:
+            if e.cancelada:  # aunque el grafo haya escrito otra cosa al morir: lo ha parado Veld
                 e.estado = CANCELADO
-                _cerrar_progreso(e.carpeta, e.inicio, e.archivos, progreso, CANCELADO, "Cancelada desde Veld")
+                _cerrar_progreso(e.carpeta, e.inicio, e.archivos, progreso, CANCELADO, e.cancelada)
             elif codigo == 0 and progreso.get("estado") == TERMINADO and (e.carpeta / "informe.json").is_file():
                 e.estado = TERMINADO
                 self.carpeta = e.carpeta
             else:
                 e.estado = ERROR
-                if progreso.get("estado") == ERROR and progreso.get("error"):
-                    return  # el grafo ya ha dicho por qué
-                motivo = ("La auditoría ha terminado, pero el CSV no ha pasado la validación"
-                          if progreso.get("estado") == TERMINADO else "La auditoría se ha parado antes de acabar")
-                _cerrar_progreso(e.carpeta, e.inicio, e.archivos, progreso, ERROR, f"{motivo} (código {codigo})")
+                if not (progreso.get("estado") == ERROR and progreso.get("error")):  # si no, el grafo ya dijo por qué
+                    motivo = ("La auditoría ha terminado, pero el CSV no ha pasado la validación"
+                              if progreso.get("estado") == TERMINADO else "La auditoría se ha parado antes de acabar")
+                    _cerrar_progreso(e.carpeta, e.inicio, e.archivos, progreso, ERROR, f"{motivo} (código {codigo})")
+        if not self._parando:
+            self.limpiar()
 
-    def cancelar(self) -> dict:
+    def cancelar(self, frase: str = CANCELADA_FRASE) -> dict:
+        """Termina el subproceso en marcha: queda «cancelado» con `frase`. ErrorAnalisis(409) si no hay ninguno."""
         with self._cerrojo:
             e = self.ejecucion
             if not self._en_marcha() or e.proceso.poll() is not None:  # la segunda: acaba de terminar sola
                 raise ErrorAnalisis(409, "No hay ninguna auditoría en marcha")
-            e.cancelada = True
+            e.cancelada = frase
             e.proceso.terminate()
         e.vigilante.join(15)
         if e.vigilante.is_alive():  # no ha muerto con terminate
@@ -648,13 +695,32 @@ class Analisis:
             e.vigilante.join(15)
         return self.estado()
 
+    def parar(self) -> bool:
+        """Al parar el servidor (Ctrl+C): la ejecución en marcha queda «cancelado» con PARADA_FRASE. True si había una.
+        También si su proceso acaba de morir y `_vigilar` aún no la ha cerrado."""
+        with self._cerrojo:
+            self._parando = True  # sin limpieza al cerrar: el servidor se va
+            e = self.ejecucion
+            if not self._en_marcha() or e.proceso is None:
+                return False
+            e.cancelada = PARADA_FRASE
+            if e.proceso.poll() is None:
+                e.proceso.terminate()
+        e.vigilante.join(15)
+        if e.vigilante.is_alive():
+            e.proceso.kill()
+            e.vigilante.join(15)
+        return True
+
     # ------------------------------------------------ Al arrancar
 
     def recuperar(self) -> list[str]:
-        """Las ejecuciones que quedaron en marcha cuando se paró el servidor (sin Ctrl+C: matado, apagón…). Si su
-        proceso sigue vivo y es el mismo `src.grafo` que se lanzó (pid y hora de creación de `proceso.json`), se
-        termina. Todas quedan «interrumpida» en su progreso.json. La última pasa a ser la que enseña
-        /api/ejecucion. Devuelve '<lote>/<ejecucion>' de cada una. Nunca falla por un archivo abierto."""
+        """Las ejecuciones que quedaron en marcha cuando se paró el servidor que las lanzó (sin Ctrl+C: matado,
+        apagón…). Solo si ese servidor ya no existe (pid y hora de creación del servidor en `proceso.json`): la de un
+        servidor que sigue vivo no se toca. Si el proceso del grafo sigue vivo y es el mismo `src.grafo` que se lanzó
+        (su pid y su hora de creación), se termina. Quedan «interrumpida» en su progreso.json. La última pasa a ser la
+        que enseña /api/ejecucion. Devuelve '<lote>/<ejecucion>' de cada una. Nunca falla por un archivo abierto.
+        El servidor la llama después de tener su puerto y el cerrojo de la carpeta (`tomar_cerrojo`)."""
         hechas = []
         for anotado in sorted(self.ejecuciones.glob(f"*/*/{PROCESO}")):
             carpeta = anotado.parent
@@ -664,8 +730,12 @@ class Analisis:
             try:
                 datos = json.loads(anotado.read_text(encoding="utf-8"))
                 pid, hora = int(datos.get("pid") or 0), datos.get("creado")
+                servidor = datos.get("servidor") or {}
+                spid, shora = int(servidor.get("pid") or 0), servidor.get("creado")
             except (OSError, ValueError, TypeError, AttributeError):
-                pid, hora = 0, None
+                pid, hora, spid, shora = 0, None, 0, None
+            if spid and shora is not None and creado(spid) == shora:
+                continue  # su servidor sigue vivo (otro Veld): es suya
             terminado = False
             if pid and hora is not None and creado(pid) == hora and _es_grafo(pid):
                 terminado = terminar(pid)
@@ -682,6 +752,77 @@ class Analisis:
                 if self.ejecucion is None:
                     self.ejecucion = Ejecucion(c.name, c.parent.name, c, None, 0, True, True, estado=INTERRUMPIDA)
         return [f"{c.parent.name}/{c.name}" for c in hechas]
+
+    # ------------------------------------------------ Limpieza
+
+    def limpiar(self, al_arrancar: bool = False) -> str | None:
+        """Lo que se acumula en disco (una ejecución del corpus ocupa unos 12 MB). Al arrancar y al terminar cada
+        ejecución: se borran las ejecuciones más antiguas que pasen de `conservar` y los lotes sin ninguna ejecución que
+        lleven más de DIAS_LOTE días sin tocarse. `al_arrancar`, además, los temporales de subidas a medias
+        (`.subiendo-*`). Nunca se borran la ejecución que se sirve ni la que enseña /api/ejecucion (la que está en
+        curso o la última). Escribe en la consola lo que borra y devuelve esa frase (None si no borra nada). Nunca
+        falla: lo que no se puede borrar (un archivo abierto) se queda."""
+        try:
+            frase = self._limpiar(al_arrancar)
+        except Exception as e:  # noqa: BLE001 - limpiar nunca para el servidor ni una ejecución
+            frase = f"Limpieza: no se ha podido terminar ({type(e).__name__})"
+        if frase:
+            print(frase, flush=True)
+        return frase
+
+    def _limpiar(self, al_arrancar: bool) -> str | None:
+        clave = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
+        with self._cerrojo:
+            protegidas = {clave(self.carpeta)} | ({clave(self.ejecucion.carpeta)} if self.ejecucion else set())
+        temporales = 0
+        if al_arrancar and self.entradas.is_dir():
+            for t in self.entradas.glob(f"*/{SUBIENDO}*"):
+                try:
+                    t.unlink()
+                    temporales += 1
+                except OSError:
+                    pass
+        lotes_ej = sorted(d for d in self.ejecuciones.iterdir() if d.is_dir() and RE_ID.match(d.name)) \
+            if self.ejecuciones.is_dir() else []
+        todas = sorted((d for lote in lotes_ej for d in lote.iterdir() if d.is_dir() and RE_ID.match(d.name)),
+                       key=lambda d: (d.name, d.parent.name), reverse=True)  # el id empieza por la fecha y la hora
+        borradas = 0
+        for d in todas[max(self.conservar, 0):]:
+            if clave(d) in protegidas:
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+            borradas += not d.exists()
+        for lote in lotes_ej:
+            try:
+                if not any(lote.iterdir()):
+                    lote.rmdir()
+            except OSError:
+                pass
+        con_ejecuciones = {d.name for d in lotes_ej if d.is_dir()}
+        limite = time.time() - DIAS_LOTE * 86400
+        lotes = 0
+        for lote in (sorted(self.entradas.iterdir()) if self.entradas.is_dir() else []):
+            if not lote.is_dir() or not RE_ID.match(lote.name) or lote.name in con_ejecuciones:
+                continue
+            if self._en_marcha(lote.name) or _tocado(lote) > limite:
+                continue
+            cerrojo = self._cerrojo_lote(lote.name)
+            if not cerrojo.acquire(blocking=False):  # alguien lo está usando ahora mismo
+                continue
+            try:
+                shutil.rmtree(lote, ignore_errors=True)
+                lotes += not lote.exists()
+            finally:
+                cerrojo.release()
+        partes = []
+        if borradas:
+            partes.append(f"{borradas} {'ejecución antigua borrada' if borradas == 1 else 'ejecuciones antiguas borradas'}"
+                          f" (se conservan las {self.conservar} últimas)")
+        if lotes:
+            partes.append(f"{lotes} {'lote' if lotes == 1 else 'lotes'} sin ejecuciones de hace más de {DIAS_LOTE} días")
+        if temporales:
+            partes.append(f"{temporales} {'subida a medias' if temporales == 1 else 'subidas a medias'}")
+        return f"Limpieza: {' · '.join(partes)}" if partes else None
 
     # ------------------------------------------------ Estado
 
@@ -716,11 +857,14 @@ class Analisis:
         }
 
 
-def anotar_proceso(carpeta: Path, proceso) -> None:
-    """`proceso.json`: pid y hora de creación del subproceso, para reconocerlo si el servidor muere sin cancelarlo."""
+def anotar_proceso(carpeta: Path, proceso, servidor: int | None = None) -> None:
+    """`proceso.json`: pid y hora de creación del subproceso, para reconocerlo si el servidor muere sin cancelarlo, y
+    los del servidor que lo lanza (`servidor`, por defecto este proceso), para saber si ese servidor sigue vivo."""
     pid = getattr(proceso, "pid", None)
+    spid = os.getpid() if servidor is None else servidor
     try:
-        _escribir(carpeta / PROCESO, json.dumps({"pid": pid, "creado": creado(pid)}))
+        _escribir(carpeta / PROCESO, json.dumps({"pid": pid, "creado": creado(pid),
+                                                 "servidor": {"pid": spid, "creado": creado(spid)}}))
     except OSError:
         pass
 
@@ -739,6 +883,14 @@ def _cerrar_progreso(carpeta: Path, inicio: float, archivos: int, progreso: dict
         _escribir(carpeta / "progreso.json", json.dumps(datos, ensure_ascii=False, indent=2))
     except OSError:
         pass
+
+
+def _tocado(carpeta: Path) -> float:
+    """La última vez que se escribió algo en `carpeta` o dentro (mtime más reciente)."""
+    try:
+        return max([carpeta.stat().st_mtime, *(p.stat().st_mtime for p in carpeta.rglob("*"))])
+    except OSError:
+        return time.time()  # si no se puede saber, como si fuera de ahora: no se borra
 
 
 def _dentro(ruta: Path) -> bool:

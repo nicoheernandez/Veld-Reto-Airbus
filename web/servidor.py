@@ -6,7 +6,7 @@ dos interfaces comparten archivo y clave. Nunca regenera `respuestas.csv` ni `re
 El grafo solo lo ejecuta en un subproceso cuando la página lanza una auditoría («Nueva auditoría», web/analisis.py), y
 Azure solo se llama desde ese subproceso y desde la ayuda (POST /api/ayuda, si el chat está configurado y sin --sin-ia).
 
-Ejecutar: python -m web.servidor [--salidas DIR] [--puerto 8000]   → http://localhost:8000
+Ejecutar: python -m web.servidor [--salidas DIR] [--puerto 8000] [--conservar 20]   → http://localhost:8000
 Rutas:
   GET  /                          la página
   GET  /salidas/<archivo>.json    informe.json, documentos_info.json, revision.json (nada más); informe.json lleva la
@@ -42,9 +42,12 @@ Auditar desde la página (la lógica está en web/analisis.py):
                                   409 si ya hay una en marcha
   GET  /api/ejecucion             id (de la ejecución), lote, estado, etapa, orden, total, segundos y el final del log
   POST /api/ejecucion/cancelar    termina el subproceso (progreso.json queda «cancelado»)
-  Al terminar bien, el servidor pasa a servir esa carpeta; si falla o se cancela, sigue con la de antes. Al arrancar,
-  las ejecuciones que quedaron en marcha (el servidor murió sin Ctrl+C) quedan «interrumpida» y, si su proceso sigue
-  vivo, se termina; en Windows el subproceso muere con el servidor (Job Object).
+  Al terminar bien, el servidor pasa a servir esa carpeta; si falla o se cancela, sigue con la de antes. Ctrl+C en la
+  consola del servidor no le llega al grafo (otro grupo de procesos): lo para el servidor y queda «cancelado».
+Un solo Veld a la vez (`arrancar`): el puerto, exclusivo también en Windows, y el cerrojo de salidas/ejecuciones. Si
+otro tiene cualquiera de los dos, sale con una frase sin tocar nada. Solo entonces, las ejecuciones que quedaron en
+marcha porque su servidor murió (sin Ctrl+C) quedan «interrumpida» y, si su proceso sigue vivo, se termina (en Windows
+el subproceso muere con el servidor: Job Object); y se borran las ejecuciones que pasan de --conservar (20).
 Solo su propia página (contrato v1.3, §6): Host 127.0.0.1, localhost o [::1] (o el de --host) con su puerto, si no 403;
 en POST, además, Origin de esos mismos (o ninguno; si no, 403) y Content-Type application/json (si no, 415). En PUT, el
 Origin es obligatorio (403) y el Content-Type, application/pdf (415). El tipo se compara entero (con parámetros
@@ -54,10 +57,12 @@ opcionales tras «;»), no por el principio. Una conexión que no manda nada en 
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
 import re
+import socket
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -69,7 +74,8 @@ from src.esquemas import InformeAuditoria
 from src.informe import indexar
 from src.informe.revision import ARCHIVO, clave, decidir, guardar, leer
 from web import datos
-from web.analisis import Analisis, ErrorAnalisis, identificador
+from web.analisis import (CONSERVAR, DIAS_LOTE, WINDOWS, Analisis, CarpetaOcupada, ErrorAnalisis, identificador,
+                          tomar_cerrojo)
 from web.ayuda import Asistente, AyudaNoDisponible
 
 PAGINA = Path(__file__).resolve().parent / "index.html"
@@ -406,36 +412,79 @@ def crear_manejador(carpeta: Path, asistente: Asistente | None = None,
     return Manejador
 
 
-def main() -> None:
+class Servidor(ThreadingHTTPServer):
+    """Un solo Veld por puerto. En Windows, SO_REUSEADDR deja que un segundo servidor enlace el mismo puerto (y se
+    reparten las conexiones): aquí no se pone y se pide SO_EXCLUSIVEADDRUSE. Fuera de Windows, SO_REUSEADDR solo
+    permite reutilizar un puerto en TIME_WAIT, no dos servidores a la vez."""
+
+    allow_reuse_address = not WINDOWS
+
+    def server_bind(self):
+        if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+PUERTO_OCUPADO = (errno.EADDRINUSE, errno.EACCES, 10048, 10013)  # 10048/10013: WSAEADDRINUSE y WSAEACCES (exclusivo)
+
+
+def arrancar(analisis: Analisis, host: str, puerto: int, asistente: Asistente | None = None):
+    """El puerto, luego el cerrojo de la carpeta de ejecuciones y solo entonces `recuperar` y `limpiar`: un segundo
+    Veld (mismo puerto u otro) sale con SystemExit y una frase antes de tocar ninguna ejecución.
+    Devuelve (servidor, cerrojo); el cerrojo se suelta al cerrarlo (o al morir el proceso)."""
+    try:
+        servidor = Servidor((host, puerto), crear_manejador(analisis.carpeta, asistente, host=host, analisis=analisis))
+    except OSError as e:
+        if e.errno in PUERTO_OCUPADO or getattr(e, "winerror", None) in PUERTO_OCUPADO:
+            raise SystemExit(f"Error: el puerto {puerto} ya está en uso (¿hay otro Veld abierto?). Ciérralo o usa "
+                             "--puerto con otro número. No se ha tocado nada.") from None
+        raise
+    try:
+        cerrojo = tomar_cerrojo(analisis.ejecuciones)
+    except CarpetaOcupada as e:
+        servidor.server_close()
+        raise SystemExit(f"Error: {e}. No se ha tocado nada.") from None
+    except BaseException:
+        servidor.server_close()
+        raise
+    for e in analisis.recuperar():  # el servidor que la lanzó murió (sin Ctrl+C) con la auditoría en marcha
+        print(f"Auditoria interrumpida al pararse el servidor: {e}", flush=True)
+    analisis.limpiar(al_arrancar=True)
+    return servidor, cerrojo
+
+
+def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Interfaz web de la auditoría (Veld)")
     p.add_argument("--salidas", default=str(SALIDAS), help="carpeta con informe.json (por defecto salidas/)")
     p.add_argument("--puerto", type=int, default=8000)
     p.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = solo este equipo")
     p.add_argument("--sin-ia", action="store_true", help="sin la ayuda de Azure OpenAI aunque .env la tenga")
-    args = p.parse_args()
+    p.add_argument("--conservar", type=int, default=CONSERVAR, metavar="N",
+                   help=f"ejecuciones de la página que se guardan (por defecto {CONSERVAR}); al arrancar y al terminar "
+                        "cada una se borran las más antiguas y los lotes sin ejecuciones de más de "
+                        f"{DIAS_LOTE} días (nunca la que se sirve ni la que está en curso)")
+    args = p.parse_args(argv)
+    if args.conservar < 0:
+        p.error("--conservar tiene que ser 0 o más")
     carpeta = Path(args.salidas).resolve()
     if not (carpeta / "informe.json").is_file():
         print(f"Aviso: {carpeta} no tiene informe.json; la página abrirá en modo demo. "
               "Antes: python -m src.grafo datos/corpus (o --demo)", flush=True)
     asistente = None if args.sin_ia or not asistente_configurado() else Asistente()
-    analisis = Analisis(carpeta)
-    for e in analisis.recuperar():  # el servidor murió (sin Ctrl+C) con una auditoría en marcha
-        print(f"Auditoria interrumpida al pararse el servidor: {e}", flush=True)
-    servidor = ThreadingHTTPServer((args.host, args.puerto),
-                                   crear_manejador(carpeta, asistente, host=args.host, analisis=analisis))
-    print(f"Veld en http://localhost:{args.puerto} | datos: {carpeta} | ayuda IA: {'si' if asistente else 'no'}"
-          " | Ctrl+C para parar", flush=True)
+    analisis = Analisis(carpeta, conservar=args.conservar)
+    servidor, cerrojo = arrancar(analisis, args.host, args.puerto, asistente)
+    print(f"Veld en http://localhost:{servidor.server_address[1]} | datos: {carpeta} | ayuda IA: "
+          f"{'si' if asistente else 'no'} | Ctrl+C para parar", flush=True)
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         servidor.server_close()
-        try:  # una auditoría lanzada desde la página no se queda huérfana
-            analisis.cancelar()
+        # una auditoría lanzada desde la página no se queda huérfana: «cancelado», con la frase de la parada
+        if analisis.parar():
             print("Auditoria en marcha cancelada al parar el servidor", flush=True)
-        except ErrorAnalisis:
-            pass
+        cerrojo.close()
 
 
 if __name__ == "__main__":
