@@ -535,3 +535,18 @@ def test_las_decisiones_del_navegador_van_por_ejecucion():
     assert "S.base[c]" in adoptar and "120000" in adoptar
     cargar = html.split("\nasync function cargar()", 1)[1]  # la última función: _funcion no ve dónde acaba
     assert re.search(r"\(ejecucion && ejecucion\.sirviendo\) \|\| \"salidas\"\}:\$\{await huella\(real\.texto\)\}", cargar)
+
+
+def test_la_casilla_de_la_lista_maestra_dice_por_que_no_hay_si_ni_no():
+    """src/criba.py deja en_lista = None en la propia lista maestra: la tabla pone «—» con «Es la lista maestra»."""
+    html = PAGINA.read_text(encoding="utf-8")
+    por_que = _funcion(html, "porQueSinLista")
+    assert '"Es la lista maestra"' in por_que and 'e.nivel === "lista_maestra"' in por_que and "A.criba.lista_maestra" in por_que
+    assert '<span title="${esc(porQueSinLista(e))}">—</span>' in _funcion(html, "filaCriba")
+
+
+def test_la_barra_cuenta_la_criba_como_la_lista_de_etapas():
+    """Si progreso.json no trae la criba, la barra es (orden + 1) / (total + 1): en la captura salía 2/9 con 10 etapas."""
+    cuenta = _funcion(PAGINA.read_text(encoding="utf-8"), "cuentaEtapas")
+    assert '(r.etapas || []).includes("criba")' in cuenta
+    assert "{ orden: (r.orden || 0) + 1, total: r.total + 1 }" in cuenta

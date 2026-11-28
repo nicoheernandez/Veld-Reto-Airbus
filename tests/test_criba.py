@@ -150,6 +150,7 @@ def test_lista_maestra_y_estandar(tmp_path):
     e = {x.codigo: x for x in c.entradas}
     assert (c.lista_maestra, c.estandar) == ("LST-001", "NRM-900")
     assert e["NRM-900"].en_lista is True and e["POL-888"].en_lista is False
+    assert e["LST-001"].en_lista is None  # la propia lista maestra no se cruza consigo misma (la página pone «—»)
     assert criba.SIN_LISTA not in c.avisos and criba.SIN_ESTANDAR not in c.avisos
     assert any("no aparecen en la lista maestra: POL-888" in a for a in c.avisos)
     assert not any("LST-001" in a for a in c.avisos)  # la lista no se lista a sí misma: no es un aviso

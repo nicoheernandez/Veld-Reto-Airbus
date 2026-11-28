@@ -1504,11 +1504,17 @@ function cuentasHTML() {
     <div><span class="k">Irán al OCR</span><span class="v">${plural(c.ocr, "página escaneada", "páginas escaneadas")}</span></div>
     <div><span class="k">Se ahorran (no se auditan)</span><span class="v">${plural(c.fuera, "PDF", "PDF")} · ${plural(c.ahorro, "página", "páginas")}</span></div>`;
 }
+// Por qué «En LISTA-DOC» no dice sí ni no (en_lista null en src/criba.py)
+function porQueSinLista(e) {
+  const lm = A.criba && A.criba.lista_maestra;
+  if (lm && e.codigo === lm && e.nivel === "lista_maestra") return "Es la lista maestra";
+  return lm ? "No se ha cruzado con la lista maestra (sin código, descartado o lista ilegible)" : "No hay lista maestra en el lote";
+}
 function filaCriba(e) {
   const m = A.marcados.has(e.ruta);
   const casilla = e.auditable ? `<input type="checkbox" data-ruta="${esc(e.ruta)}" ${m ? "checked" : ""} aria-label="Auditar ${esc(e.archivo)}">`
     : `<span class="sr">No se puede auditar</span>`;
-  const lista = e.en_lista == null ? `<span title="No hay lista maestra en el lote">—</span>` : e.en_lista ? "Sí" : "No";
+  const lista = e.en_lista == null ? `<span title="${esc(porQueSinLista(e))}">—</span>` : e.en_lista ? "Sí" : "No";
   return `<tr class="${m ? "" : "fuera"}"><td>${casilla}</td><td class="arch" translate="no">${esc(e.archivo)}</td>
     <td class="carp" translate="no">${e.carpeta ? esc(e.carpeta).replace(/\//g, "/<wbr>") : "—"}</td><td class="cod" translate="no">${esc(e.codigo || "—")}</td><td>${esc(NIVEL[e.nivel] || e.nivel || "—")}</td>
     <td class="n num">${e.paginas ? fmt(e.paginas) : "—"}</td><td>${e.escaneado ? "Sí" : "No"}</td><td>${lista}</td>
@@ -1590,12 +1596,17 @@ function etapasHTML(r, parada) {
       <span class="sr">: ${estado}</span>${nota(k) ? `<span class="nota">${esc(nota(k))}</span>` : ""}</li>`;
   }).join("")}</ol>`;
 }
+// orden/total de la barra, como la lista de etapas: si progreso.json no trae la criba, cuenta como hecha delante
+function cuentaEtapas(r) {
+  if (!r.total) return { orden: 1, total: etapasDe(r).length };  // arrancando: solo está hecha la criba
+  return (r.etapas || []).includes("criba") ? { orden: r.orden || 0, total: r.total } : { orden: (r.orden || 0) + 1, total: r.total + 1 };
+}
 function estadoEjecucionHTML() {
-  const r = A.ejec || {};
-  const p = r.total ? Math.round(((r.orden || 0) / r.total) * 100) : 0;
-  const ahora = r.etapa ? `Etapa ${fmt(r.orden || 0)} de ${fmt(r.total || 0)}: ${ETAPA[r.etapa] || r.etapa}` : "Arrancando el grafo…";
+  const r = A.ejec || {}, { orden, total } = cuentaEtapas(r);
+  const p = Math.round((orden / total) * 100);
+  const ahora = r.etapa ? `Etapa ${fmt(orden)} de ${fmt(total)}: ${ETAPA[r.etapa] || r.etapa}` : "Arrancando el grafo…";
   return `<div class="prog num"><div class="progress brand" role="progressbar" aria-label="Progreso de la auditoría" aria-valuemin="0" aria-valuemax="100"
-      aria-valuenow="${p}" aria-valuetext="${esc(ahora)}"><i style="width:${p}%"></i></div><span>${r.total ? `${fmt(r.orden || 0)}/${fmt(r.total)} · ` : ""}<span id="ej-tiempo">${transcurrido()}</span></span></div>
+      aria-valuenow="${p}" aria-valuetext="${esc(ahora)}"><i style="width:${p}%"></i></div><span><span id="ej-cuenta">${fmt(orden)}/${fmt(total)}</span> · <span id="ej-tiempo">${transcurrido()}</span></span></div>
     <p class="sr" aria-live="polite">${esc(ahora)}</p>
     ${etapasHTML(r)}
     ${A.sinConexion ? `<div class="alerta mal" role="alert">Sin conexión con el servidor: se vuelve a intentar…</div>` : ""}`;

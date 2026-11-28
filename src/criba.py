@@ -188,7 +188,7 @@ def cribar(rutas: list[str | Path] | str | Path) -> Criba:
 
     if lista is not None:
         for e in entradas:
-            if e.codigo and e.decision != "descartar":
+            if e.codigo and e.decision != "descartar" and e is not listas[0]:  # la propia lista: None, no se cruza consigo
                 e.en_lista = e.codigo in lista or extractor.RE_SUFIJO_VERSION.sub("", e.codigo) in lista
         fuera = [e.codigo for e in entran if e.en_lista is False and e.nivel != "lista_maestra"]
         if fuera:

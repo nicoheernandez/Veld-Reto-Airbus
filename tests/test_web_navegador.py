@@ -284,11 +284,14 @@ def test_auditar_desde_la_pagina_de_principio_a_fin(veld_lotes, tmp_path):
     # progreso: la criba cuenta como hecha y se resalta la etapa del progreso.json
     expect(page.locator(".etapas li[aria-current=step]")).to_contain_text("Lectura de los PDF")
     expect(page.locator(".etapas li.hecha")).to_have_text([re.compile("Criba")])
+    # sin la criba en progreso.json (extractor 1 de 7), la barra la cuenta delante como hecha: 2/8, igual que la lista
+    expect(page.locator("#ej-cuenta")).to_have_text("2/8")
     (p.carpeta / "progreso.json").write_text(json.dumps({"estado": "en_curso", "etapa": "reglas", "orden": 5, "total": 9,
                                                           "etapas": ETAPAS_GRAFO, "segundos": 12.0}), encoding="utf-8")
     expect(page.locator(".etapas li[aria-current=step]"), "El progreso no sigue a progreso.json").to_contain_text("Reglas en código")
     expect(page.locator(".etapas li.hecha")).to_have_count(5)
-    expect(page.get_by_role("progressbar", name="Progreso de la auditoría")).to_have_attribute("aria-valuenow", "56")
+    expect(page.locator("#ej-cuenta"), "La barra no cuenta la criba como hecha").to_have_text("6/10")
+    expect(page.get_by_role("progressbar", name="Progreso de la auditoría")).to_have_attribute("aria-valuenow", "60")
     expect(page.locator(".etapas li").filter(has_text="Auditor IA")).to_contain_text("desactivado")
 
     # termina bien: la página carga esa ejecución y lleva al Resumen
