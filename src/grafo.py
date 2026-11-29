@@ -55,7 +55,7 @@ from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
 from src.esquemas import (Clausula, Documento, EntradaCriba, Hallazgo, Parametro, Requisito, SaludDocumento,
                           Veredicto)
 from src.informe import carpeta_salida, entrega_limpia, entregar, generar, rescatar, validar_csv
-from src.rutas import en_carpeta_oculta, listar_pdf, ruta_publica
+from src.rutas import en_carpeta_oculta, listar_pdf, ruta_publica, sustituir
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
@@ -607,7 +607,7 @@ def escribir_progreso(estado: dict, etapa: str, situacion: str = EN_CURSO, error
         destino = carpeta / PROGRESO
         tmp = destino.with_suffix(f".{os.getpid()}-{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, destino)
+        sustituir(tmp, destino)  # Veld puede estar leyéndolo: en Windows, os.replace falla mientras tanto
     except Exception as e:  # noqa: BLE001 - el progreso nunca para la auditoría
         log.warning("progreso.json: no se ha podido escribir (%s: %s)", type(e).__name__, e)
 

@@ -40,6 +40,7 @@ from pathlib import Path
 
 from src.config import DATOS, RAIZ, SALIDAS
 from src.esquemas import Criba, EntradaCriba
+from src.rutas import sustituir
 
 ENTRADAS = DATOS / "entradas"
 EJECUCIONES = SALIDAS / "ejecuciones"
@@ -168,7 +169,7 @@ def _escribir(destino: Path, texto: str | bytes) -> None:
         tmp.write_bytes(texto)
     else:
         tmp.write_text(texto, encoding="utf-8")
-    os.replace(tmp, destino)
+    sustituir(tmp, destino)  # otro hilo puede estar leyéndolo (/api/ejecucion): en Windows, os.replace falla
 
 
 # Una ruta absoluta de Windows («C:\…», «\\servidor\…»): las carpetas pueden tener espacios entre palabras («Mis

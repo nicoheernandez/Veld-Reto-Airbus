@@ -1051,6 +1051,17 @@ def test_en_windows_el_ctrl_c_de_la_consola_no_le_llega_al_grafo(tmp_path):
     assert r.stdout.split() == ["True", "None"], (r.stdout, r.stderr)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="en Windows no se puede sustituir un archivo abierto")
+def test_el_servidor_escribe_progreso_json_aunque_otro_hilo_lo_este_leyendo(tmp_path):
+    """`_escribir` (cancelar, interrumpida…) mientras /api/ejecucion lee progreso.json: antes se perdía en silencio."""
+    destino = tmp_path / "progreso.json"
+    destino.write_text('{"estado": "en_curso"}', encoding="utf-8")
+    f = open(destino, "rb")
+    threading.Timer(0.3, f.close).start()
+    analisis._escribir(destino, '{"estado": "cancelado"}')
+    assert analisis.leer_progreso(tmp_path)["estado"] == "cancelado"
+
+
 # ---------------------------------------------------------------- 5c. Limpieza (--conservar)
 
 def _ejecucion(base: Path, lote: str, id_: str) -> Path:

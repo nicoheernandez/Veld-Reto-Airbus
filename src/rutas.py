@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,6 +76,22 @@ def ruta_publica(ruta: str | Path, respaldo: str | None = None) -> str:
     if respaldo:
         return respaldo
     return re.split(r"[\\/]", str(ruta).rstrip("\\/"))[-1]
+
+
+def sustituir(tmp: str | Path, destino: str | Path, espera: float = 2.0) -> None:
+    """os.replace, reintentando unos instantes si Windows no deja (PermissionError): no se puede sustituir un archivo
+    que otro tiene abierto, aunque sea para leerlo un momento (Veld lee progreso.json mientras el grafo lo escribe).
+    Si sigue sin poder, lanza el último error y borra el temporal."""
+    limite = time.monotonic() + espera
+    while True:
+        try:
+            os.replace(tmp, destino)
+            return
+        except PermissionError:
+            if time.monotonic() >= limite:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            time.sleep(0.02)
 
 
 def en_carpeta_oculta(pdf: Pdf) -> bool:
