@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -c \"import subprocess, sys; sys.exit(2 if subprocess.call([sys.executable, '-m', 'pytest', '-q', '-x'], stdout=sys.stderr) else 0)\"; exit $LASTEXITCODE"
+            "command": "python -c \"import os, subprocess, sys; r = os.environ.get('CLAUDE_PROJECT_DIR', '.'); py = next((p for p in (os.path.join(r, '.venv', 'Scripts', 'python.exe'), os.path.join(r, '.venv', 'bin', 'python')) if os.path.exists(p)), sys.executable); sys.exit(2 if subprocess.call([py, '-m', 'pytest', '-q', '-x'], stdout=sys.stderr, cwd=r) else 0)\"; exit $LASTEXITCODE"
           }
         ]
       }

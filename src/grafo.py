@@ -11,8 +11,14 @@ Uso: `python -m src.grafo datos/corpus [--salida DIR] [--revisar] [--tiempo-max 
 activa la pausa para el humano. `--sin-auditor` y `--sin-figuras` se saltan esa etapa, para medir (las dos juntas: solo
 reglas). Sale con 0 solo si la auditoría ha terminado y el CSV es válido.
 
+Antes del extractor, la CLI pasa los PDF por la criba (`src/criba.py`, solo la portada y sin Azure): se quedan fuera
+los duplicados, los ilegibles y los PDF de texto sin código, sin leerlos enteros ni pasarlos por el OCR; los dudosos
+(escaneados sin código) entran. Deja `criba.json` en la salida. `--sin-criba` la salta (todo va al extractor, como
+antes). Con criba y sin ella, los PDF son los mismos (`src.rutas.listar_pdf`) y todo PDF que no se audita sale en
+`informe.descartados` con su motivo. `--lista FICHERO` lee las rutas de un fichero, una por línea.
+
 `respuestas.csv` se reescribe entero y válido tras cada etapa (CSV progresivo): si la ejecución muere, queda el de la
-última etapa terminada. Con `--tiempo-max`, al llegar al límite se corta la etapa en curso y se cierra sin LLM con lo
+última etapa terminada. `progreso.json` dice en qué etapa va (se sustituye entero en cada una) y cómo ha acabado. Con `--tiempo-max`, al llegar al límite se corta la etapa en curso y se cierra sin LLM con lo
 que había (ver `_cerrar`).
 """
 
@@ -46,8 +52,10 @@ from src import esquemas
 from src.agentes import auditor, critico, extractor, figuras, reglas, trazabilidad
 from src.agentes.comun import cargar_fixture
 from src.config import DATOS, PARTE_POR_DEFECTO, PARTES_FILTRO
-from src.esquemas import Clausula, Documento, Hallazgo, Parametro, Requisito, SaludDocumento, Veredicto
+from src.esquemas import (Clausula, Documento, EntradaCriba, Hallazgo, Parametro, Requisito, SaludDocumento,
+                          Veredicto)
 from src.informe import carpeta_salida, entrega_limpia, entregar, generar, rescatar, validar_csv
+from src.rutas import en_carpeta_oculta, listar_pdf, ruta_publica, sustituir
 
 NORMATIVA = DATOS / "normativa.json"
 SIN_AUDITOR = "auditor desactivado por opción"
@@ -82,6 +90,9 @@ class Estado(TypedDict, total=False):
     salida: str  # carpeta de salida; por defecto salidas/
     ejecucion: str  # clave de una ejecución con límite de tiempo (ver `Ejecucion`)
     cierre: str  # por qué se cierra sin LLM (tiempo agotado); vacío en una ejecución normal
+    criba: bool  # los PDF han pasado por la criba (`src/criba.py`) antes del extractor
+    arranque: float  # time.time() del arranque: lo enseña `progreso.json`
+    descartados: list[EntradaCriba]  # PDF que la criba deja fuera (sin rutas de la máquina): avisos e informe
     # Datos
     requisitos: list[Requisito]
     documentos_info: list[Documento]  # cabecera de cada documento (código, versión, fecha de corte, familia)
@@ -494,6 +505,7 @@ def con_red(nombre: str, funcion, si_falla):
         with ej.candado if ej and nombre == "informe" else nullcontext():
             if ej:
                 ej.sigue(nombre)
+            escribir_progreso(estado, nombre)
             log.info("%s: empieza", nombre)
             inicio = time.perf_counter()
             try:
@@ -555,6 +567,178 @@ def escribir_parcial(estado: dict) -> int | None:
         return None
 
 
+# ---------------------------------------------------------------- Progreso (progreso.json) y criba
+
+PROGRESO = "progreso.json"
+CRIBA = "criba"  # etapa de `progreso.json` antes del extractor (si la hay)
+EN_CURSO, TERMINADO, ERROR, EN_REVISION = "en_curso", "terminado", "error", "esperando_revision"
+
+
+def etapas_de(estado: dict) -> list[str]:
+    return [*([CRIBA] if estado.get("criba") else []), *ETAPAS]
+
+
+def escribir_progreso(estado: dict, etapa: str, situacion: str = EN_CURSO, error: str | None = None) -> None:
+    """`progreso.json` en la carpeta de salida: en qué etapa va, de cuántas, desde cuándo y con cuántos PDF.
+
+    Se sustituye entero (os.replace): quien lo lea a la vez ve el anterior o el nuevo, nunca uno a medias. Si no se
+    puede escribir, la auditoría sigue igual (solo queda en el log)."""
+    import json
+    from datetime import datetime
+
+    etapas = etapas_de(estado)
+    arranque = estado.get("arranque") or time.time()
+    datos = {
+        "estado": situacion,
+        "etapa": etapa,
+        "orden": etapas.index(etapa) + 1 if etapa in etapas else len(etapas),
+        "total": len(etapas),
+        "etapas": etapas,
+        "inicio": datetime.fromtimestamp(arranque).isoformat(timespec="seconds"),
+        "actualizado": datetime.now().isoformat(timespec="seconds"),
+        "segundos": round(time.time() - arranque, 1),
+        "documentos": len(estado.get("documentos") or []),
+        "descartados": len(estado.get("descartados") or []),
+        "error": error,
+    }
+    try:
+        carpeta = carpeta_salida(estado)
+        carpeta.mkdir(parents=True, exist_ok=True)
+        destino = carpeta / PROGRESO
+        tmp = destino.with_suffix(f".{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+        sustituir(tmp, destino)  # Veld puede estar leyéndolo: en Windows, os.replace falla mientras tanto
+    except Exception as e:  # noqa: BLE001 - el progreso nunca para la auditoría
+        log.warning("progreso.json: no se ha podido escribir (%s: %s)", type(e).__name__, e)
+
+
+def progreso_final(estado: dict) -> None:
+    """`progreso.json` al acabar: terminado, error (con su motivo) o esperando la revisión humana."""
+    if "__interrupt__" in estado:
+        escribir_progreso(estado, "revision_humana", EN_REVISION)
+    elif estado.get("error_grave"):
+        escribir_progreso(estado, "informe", ERROR, estado["error_grave"])
+    else:
+        escribir_progreso(estado, "informe", TERMINADO)
+
+
+def _clave_ruta(r: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(r))
+
+
+def pasar_criba(documentos: list[str] | str, rutas: list[str], carpeta: Path) -> dict:
+    """La criba (`src/criba.py`, sin Azure) sobre lo elegido. Devuelve lo que cambia en la entrada del grafo: los PDF
+    que pasan (en el orden de `rutas`, el mismo que sin criba), los descartados (sin rutas de la máquina), avisos y
+    errores. Escribe `criba.json` en `carpeta`.
+
+    Modo desatendido: entran los que se auditan y los dudosos (escaneados sin código: lo dirá el OCR); quedan fuera
+    los duplicados, los ilegibles, los PDF de texto sin código y los que no son PDF. Los avisos empiezan por «criba: »
+    para que `salud` no los atribuya a ningún PDF.
+    """
+    from src import criba as cr
+
+    resultado = cr.cribar([documentos] if isinstance(documentos, str) else list(documentos))
+    try:
+        cr.guardar(resultado, carpeta)
+    except OSError as e:
+        log.warning("criba.json: no se ha podido escribir (%s: %s)", type(e).__name__, e)
+    # La criba lista lo mismo que `buscar_pdf` (`listar_pdf`): todo lo de `rutas` tiene su entrada
+    entran = {_clave_ruta(e.ruta) for e in resultado.entradas if e.decision in ("auditar", "dudoso")}
+    quedan = [r for r in rutas if _clave_ruta(r) in entran]
+    descartados = [cr.sin_rutas(e) for e in resultado.entradas if e.decision == "descartar"]
+    avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
+    avisos += [f"criba: {cr.nombre(e)} entra aunque es dudoso ({e.motivo})"
+               for e in resultado.entradas if e.decision == "dudoso"]
+    avisos += [f"criba: {a}" for a in resultado.avisos]
+    r = resultado.resumen
+    log.info("criba: %d de %d PDF se auditan (%d dudosos) · %d descartados (%d páginas que no se leen) · %d páginas "
+             "al OCR · %.1f s", len(quedan), len(rutas), r.dudosos, len(descartados), r.paginas_descartadas,
+             r.paginas_ocr, r.segundos)
+    res = {"documentos": quedan, "descartados": descartados, "avisos": avisos, "errores": []}
+    if not quedan:  # como cuando el extractor no puede leer ninguno: no hay auditoría que valga
+        res["error_grave"] = "Ningún PDF pasa la criba: no hay nada que auditar y el CSV sale vacío"
+    return res
+
+
+NO_ELEGIDO = "no elegido para auditar"
+
+
+def usar_criba_previa(fichero: str | Path, rutas: list[str]) -> dict:
+    """Una criba ya hecha (`--criba-previa`, la que escribe Veld antes de que la persona elija): con `--sin-criba`, sus
+    PDF que no están entre `rutas` salen como descartados en el informe (sin rutas de la máquina). Los que la criba
+    mandaba auditar y no se han elegido llevan el motivo «no elegido para auditar». No cambia qué se audita: eso lo
+    dice la lista.
+
+    Cada ruta auditada se empareja con su entrada por el SHA-256 del archivo (las rutas de la criba y de la lista pueden
+    estar escritas de otra forma: relativas a otra carpeta, absolutas…). Con varias del mismo SHA-256 (duplicados),
+    la de la misma ruta, si no la que acaba igual ('carpeta/archivo') y si no la primera; sin SHA-256 (no se pudo
+    leer al cribar), solo por la ruta."""
+    from src import criba as cr
+
+    resultado = esquemas.Criba.model_validate_json(Path(fichero).read_bytes())
+    quedan = list(resultado.entradas)
+    for r in rutas:
+        try:
+            sha = extractor._sha(Path(r))
+        except OSError:
+            sha = ""
+        posix = Path(os.path.abspath(r)).as_posix().lower()
+        misma_ruta = [e for e in quedan if _clave_ruta(e.ruta) == _clave_ruta(r)]
+        mismo_sha = [e for e in quedan if sha and e.sha256 == sha]
+        elegida = (next((e for e in mismo_sha if any(e is x for x in misma_ruta)), None)
+                   or next((e for e in mismo_sha if posix.endswith("/" + cr.nombre(e).lower())), None)
+                   or next(iter(mismo_sha), None)
+                   or next((e for e in misma_ruta if not e.sha256), None))
+        if elegida is not None:
+            quedan = [e for e in quedan if e is not elegida]
+    descartados = []
+    for e in quedan:
+        if e.decision != "descartar":
+            e = e.model_copy(update={"decision": "descartar", "motivo": NO_ELEGIDO})
+        descartados.append(cr.sin_rutas(e))
+    avisos = [f"criba: {cr.nombre(e)} no se audita ({e.motivo})" for e in descartados]
+    return {"descartados": descartados, "avisos": avisos}
+
+
+def fuera_de_la_lista(documentos: list[str] | str | None) -> list[EntradaCriba]:
+    """Los PDF de lo elegido que `listar_pdf` deja fuera sin abrirlos (ocultos), como descartados sin rutas de la
+    máquina: sin criba tampoco se auditan, y el informe tiene que decirlo."""
+    from src import criba as cr
+
+    return [cr.sin_rutas(cr.entrada_fuera(p)) for p in listar_pdf(documentos) if p.motivo]
+
+
+def avisos_ocultas(documentos: list[str] | str | None, auditados: list[str]) -> list[str]:
+    """«criba: …» por cada PDF de `auditados` que está dentro de una carpeta oculta de lo elegido ('.git/…',
+    '__MACOSX/…'): la CLI lo audita, pero la página de Veld no lo subiría. No cambia qué se audita."""
+    claves = {_clave_ruta(r) for r in auditados}
+    return [f"criba: {ruta_publica(p.ruta, f'{p.carpeta}/{p.ruta.name}')} se audita aunque está en una carpeta oculta "
+            f"({p.carpeta}); la página de Veld no lo subiría"
+            for p in listar_pdf(documentos) if not p.motivo and en_carpeta_oculta(p) and _clave_ruta(p.ruta) in claves]
+
+
+def leer_lista(fichero: str | Path) -> list[str]:
+    """Rutas a auditar de un fichero (`--lista`): una por línea, sin líneas vacías ni comentarios (#). Lanza
+    FileNotFoundError, con la línea, si el fichero o alguna ruta no existe."""
+    f = Path(fichero)
+    if not f.is_file():
+        raise FileNotFoundError(f"--lista: no existe el fichero {fichero}")
+    rutas, faltan = [], []
+    for n, linea in enumerate(f.read_text(encoding="utf-8-sig").splitlines(), start=1):
+        linea = linea.strip()
+        if not linea or linea.startswith("#"):
+            continue
+        if Path(linea).exists():
+            rutas.append(linea)
+        else:
+            faltan.append(f"línea {n}: {linea}")
+    if faltan:
+        raise FileNotFoundError(f"--lista {f.name}: no existe{'n' if len(faltan) > 1 else ''} " + "; ".join(faltan))
+    if not rutas:
+        raise FileNotFoundError(f"--lista {f.name}: no tiene ninguna ruta")
+    return rutas
+
+
 @contextmanager
 def registro(carpeta: Path, modo: str = "w"):
     """Log por etapa en la consola y en `ejecucion.log` (este, con el detalle de los fallos)."""
@@ -608,38 +792,30 @@ def cargar_normativa() -> list[Clausula]:
 
 
 def buscar_pdf(documentos: list[str] | str | None) -> list[str]:
-    """Rutas a auditar. Una carpeta = todos sus PDF, con la extensión en mayúsculas o en minúsculas."""
-    rutas = []
-    for d in [documentos] if isinstance(documentos, str) else documentos or []:
-        ruta = Path(d)
-        if ruta.is_dir():
-            pdf = sorted(str(x) for x in ruta.rglob("*")
-                         if x.suffix.lower() == ".pdf" and x.is_file() and not x.name.startswith("."))
-            if not pdf:
-                raise FileNotFoundError(f"No hay ningún PDF en {d}")
-            rutas += pdf
-        elif ruta.is_file():
-            rutas.append(str(ruta))
-        else:
-            raise FileNotFoundError(f"No existe {d}")
-    return list(dict.fromkeys(rutas))
+    """Rutas a auditar (`src.rutas.listar_pdf`, la misma lista que usa la criba). Una carpeta = todos sus PDF, con la
+    extensión en mayúsculas o en minúsculas, salvo los que empiezan por punto (salen en `fuera_de_la_lista`)."""
+    return [str(p.ruta) for p in listar_pdf(documentos, exigir=True) if not p.motivo]
 
 
 def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto_aprobar: bool = False,
              parte: str = PARTE_POR_DEFECTO, *, modo_lote: bool = False, salida: str | Path | None = None,
              sin_auditor: bool = False, sin_figuras: bool = False, grafo=None, tiempo_max: float | None = None,
-             inicio: float | None = None) -> tuple[dict, dict]:
+             inicio: float | None = None, criba: bool = False,
+             criba_previa: str | Path | None = None) -> tuple[dict, dict]:
     """Ejecuta el grafo. Sin `modo_lote` se para en la revisión humana: pasa tu `grafo` para poder `reanudar`.
 
     Fuera de `demo` trabaja con la normativa real y ningún fixture. Si faltan los PDF o la normativa falla antes de
     empezar, sin tocar la carpeta de salida; después, siempre deja un CSV válido de esta ejecución.
     `tiempo_max`: minutos desde `inicio` (un `time.monotonic()`; por defecto, ahora). Al llegar, se cierra con lo que
     haya (`_cerrar`). La revisión humana de después (`reanudar`) no cuenta.
+    `criba`: antes del extractor, los PDF pasan por `pasar_criba` (la CLI la hace salvo con --sin-criba; en demo no).
+    `criba_previa`: sin `criba`, un criba.json ya hecho del que salen los descartados del informe (`usar_criba_previa`).
     """
     inicio = time.monotonic() if inicio is None else inicio
     rutas = buscar_pdf(documentos)
     entrada = {"documentos": rutas, "parte": parte, "demo": demo, "modo_lote": modo_lote or auto_aprobar,
-               "sin_auditor": sin_auditor, "sin_figuras": sin_figuras}
+               "sin_auditor": sin_auditor, "sin_figuras": sin_figuras, "criba": criba and not demo,
+               "arranque": time.time()}
     if salida:
         entrada["salida"] = str(salida)
     if not demo:
@@ -651,9 +827,37 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
         log.info("%d PDF encontrados%s", len(rutas), " (modo demo)" if demo else "")
         for ruta in rutas:
             log.debug("PDF: %s", ruta)
+        if entrada["criba"]:
+            escribir_progreso(entrada, CRIBA)
+            entrada.update(pasar_criba(documentos, rutas, carpeta_salida(entrada)))
+            entrada["avisos"] += avisos_ocultas(documentos, entrada["documentos"])
+            for aviso in entrada["avisos"]:
+                log.warning(aviso)
+            if entrada.get("error_grave"):
+                log.error(entrada["error_grave"])
+        elif not demo:  # solo cambia lo que dice el informe de los que no se auditan: nunca para la auditoría
+            fuera = {"descartados": [], "avisos": []}
+            if criba_previa:
+                try:
+                    fuera = usar_criba_previa(criba_previa, rutas)
+                except (OSError, ValueError) as e:
+                    log.warning("--criba-previa: no se ha podido leer (%s)", type(e).__name__)
+            ya = {e.ruta for e in fuera["descartados"]}
+            ocultos = [e for e in fuera_de_la_lista(documentos) if e.ruta not in ya]
+            fuera["descartados"] += ocultos
+            fuera["avisos"] += [f"criba: {e.ruta} no se audita ({e.motivo})" for e in ocultos]
+            fuera["avisos"] += avisos_ocultas(documentos, rutas)
+            if fuera["descartados"]:
+                entrada["descartados"] = fuera["descartados"]
+            if fuera["avisos"]:
+                entrada["avisos"] = fuera["avisos"]
+            for aviso in fuera["avisos"]:
+                log.warning(aviso)
         if tiempo_max is not None:
             segundos = tiempo_max * 60 - (time.monotonic() - inicio)
-            return _con_limite(grafo, entrada, config, segundos, partial(_cerrar, grafo, tiempo_max)), config
+            estado = _con_limite(grafo, entrada, config, segundos, partial(_cerrar, grafo, tiempo_max))
+            progreso_final(estado)
+            return estado, config
         try:
             estado = grafo.invoke(entrada, config)
         except Exception as e:  # noqa: BLE001 - GraphRecursionError, fallo del punto de control…
@@ -662,6 +866,7 @@ def ejecutar(documentos: list[str] | str | None = None, demo: bool = False, auto
         finally:
             if estado is None:
                 estado = _rescate(grafo, config, entrada, causa)
+            progreso_final(estado)
     return estado, config
 
 
@@ -787,7 +992,9 @@ def quedan_hilos() -> bool:
 def reanudar(grafo, config: dict, decisiones: dict) -> dict:
     # Con un diccionario vacío LangGraph no reanuda: "" no es ningún hallazgo, así que todo queda pendiente
     with registro(carpeta_salida(grafo.get_state(config).values), modo="a"):
-        return grafo.invoke(Command(resume=decisiones or {"": {}}), config)
+        final = grafo.invoke(Command(resume=decisiones or {"": {}}), config)
+        progreso_final(final)
+        return final
 
 
 def revisar_en_consola(hallazgos: list[dict], leer=None) -> dict[str, dict]:
@@ -833,6 +1040,15 @@ def main(argv: list[str] | None = None) -> int:
     arranque = time.monotonic()  # --tiempo-max cuenta desde aquí, con la comprobación de Azure incluida
     p = argparse.ArgumentParser(prog="python -m src.grafo", description="Auditoría de cumplimiento")
     p.add_argument("documentos", nargs="*", help="PDF o carpetas a auditar (p. ej. datos/corpus)")
+    p.add_argument("--lista", metavar="FICHERO",
+                   help="Fichero con las rutas a auditar, una por línea (sin vacías ni comentarios #); se suma a las "
+                        "de la línea de comandos")
+    p.add_argument("--sin-criba", action="store_true",
+                   help="No pasar por la criba: todos los PDF van al extractor, como antes (los sin código los "
+                        "descarta él después de leerlos)")
+    p.add_argument("--criba-previa", metavar="FICHERO",
+                   help="Con --sin-criba: criba.json ya hecho (p. ej. por Veld); sus PDF que no se auditan salen como "
+                        "descartados en el informe")
     p.add_argument("--salida", metavar="DIR", help="Carpeta de salida (por defecto, salidas/)")
     p.add_argument("--revisar", action="store_true", help="Parar en la revisión humana (por defecto, modo lote)")
     p.add_argument("--sin-auditor", action="store_true", help="No llamar al auditor (no cuenta como error)")
@@ -844,8 +1060,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="Minutos como máximo desde que arranca: al llegar, se corta la etapa en curso, se cierra sin "
                         "más llamadas al LLM con lo que había y se valida el CSV")
     args = p.parse_args(argv)
+    if args.criba_previa and not args.sin_criba:  # con criba, la previa no se usaría: mejor decirlo que ignorarla
+        p.error("--criba-previa solo vale con --sin-criba (con criba, la criba se hace en esta ejecución)")
+    if args.lista:
+        try:  # antes de empezar: una ruta que no existe es un error claro, no una auditoría a medias
+            args.documentos = [*args.documentos, *leer_lista(args.lista)]
+        except (OSError, UnicodeDecodeError) as e:
+            p.error(str(e))
     if not args.documentos and not args.demo:
-        p.error("di qué auditar (p. ej. datos/corpus) o usa --demo")
+        p.error("di qué auditar (p. ej. datos/corpus o --lista FICHERO) o usa --demo")
     if args.tiempo_max is not None and not args.tiempo_max > 0:
         p.error("--tiempo-max tiene que ser un número de minutos mayor que 0")
     for flujo in (sys.stdout, sys.stderr):  # una consola que no sabe escribir «→» no puede tumbar la ejecución
@@ -866,7 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         final, config = ejecutar(args.documentos, demo=args.demo, modo_lote=not args.revisar, parte=args.parte,
                                  salida=args.salida, sin_auditor=args.sin_auditor, sin_figuras=args.sin_figuras, grafo=grafo,
-                                 tiempo_max=args.tiempo_max, inicio=arranque)
+                                 tiempo_max=args.tiempo_max, inicio=arranque, criba=not args.sin_criba,
+                                 criba_previa=args.criba_previa)
         if "__interrupt__" in final:
             final = reanudar(grafo, config, revisar_en_consola(final["__interrupt__"][0].value["hallazgos"]))
     except Exception as e:  # noqa: BLE001 - faltan los PDF o la normativa, o no se puede escribir en la salida

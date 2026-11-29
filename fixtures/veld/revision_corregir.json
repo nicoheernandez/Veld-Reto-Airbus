@@ -11,7 +11,8 @@
       "correccion": {
         "tipo": "No cumple",
         "justificacion": "«Adecuadamente seguro» no fija amenazas ni criterio de aceptación: el requisito no es exigible tal como está."
-      }
+      },
+      "ejecucion": "salidas:ccfc5ac269648d80e2314d3c"
     }
   },
   "codigo": 200,
