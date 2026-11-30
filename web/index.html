@@ -40,6 +40,7 @@
   --font: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --marca-verde: #1E9E62;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -58,6 +59,7 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 10px 30px -12px rgba(0, 0, 0, .7);
   --shadow-lg: 0 1px 2px rgba(0, 0, 0, .5), 0 24px 60px -16px rgba(0, 0, 0, .8);
   --grad: linear-gradient(90deg, #C6F432, #3DD68C 40%, #19A9DB 75%, #2457F5);
+  --marca-verde: #3DD68C;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -194,9 +196,18 @@ h1 { margin: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.02em; font
 .hero { display: flex; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
 .hero .txt { flex: 1 1 520px; min-width: 0; display: grid; gap: 10px; }
 .home h1 { font-size: 44px; line-height: 1.05; letter-spacing: -.035em; }
+/* eslogan de la marca: la primera frase en el color del texto (negro o blanco) y la segunda en el verde de la marca */
+.home h1.eslogan { font-size: clamp(32px, 4.4vw, 52px); font-weight: 700; line-height: 1.08; letter-spacing: -.035em; }
+.eslogan span { display: block; }
+.eslogan .verde { color: var(--marca-verde); }
+.enter .eslogan .verde { animation: blurIn 520ms var(--ease) 90ms both; }
 .sub { margin: 0; font-size: 16px; color: var(--text2); max-width: 64ch; text-wrap: pretty; }
 .botones { display: flex; flex-wrap: wrap; gap: 8px; }
-.prog { display: flex; align-items: center; gap: 14px; margin: 26px 0 28px; font-size: 13px; color: var(--muted); }
+.prog { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 26px 0 28px; font-size: 13px; color: var(--muted); }
+.cifras { flex-basis: 100%; margin: 0; font-size: 13.5px; color: var(--text2); text-wrap: pretty; }
+.cifras b { font-weight: 600; color: var(--text); }
+.cifras .sep { margin: 0 6px; color: var(--faint); }
+.cifras .ci { white-space: nowrap; }  /* cada cifra entera en su línea */
 .progress { flex: 1; height: 8px; border-radius: 99px; background: var(--chip); overflow: hidden; }
 .progress > i { display: block; height: 100%; border-radius: 99px; background: var(--grad); transform-origin: left; transition: width 500ms var(--ease); }
 .enter .progress > i { animation: grow 1100ms var(--ease) 150ms both; }
@@ -211,6 +222,20 @@ h1 { margin: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.02em; font
 .enter .box:nth-child(2) { animation-delay: 60ms; } .enter .box:nth-child(3) { animation-delay: 120ms; } .enter .box:nth-child(4) { animation-delay: 180ms; }
 .box h2 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text2); }
 .box h2 .more { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 500; }
+/* cabecera que pliega o despliega la tarjeta (toda la fila es el botón; la flecha mira arriba si está abierta) */
+.plegar { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; }
+.plegar .pt { flex: 1 0 auto; }
+.plegar .more { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* si no cabe, se recorta la nota, no el título */
+.plegar .cv { display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px 0; border-radius: 7px; color: var(--muted); flex: none;
+  transition: background-color 150ms ease, color 150ms ease; }
+.plegar .cv svg { transform: rotate(180deg); transition: transform 320ms var(--ease); }
+.plegar:hover .cv { background: var(--chip); color: var(--text); }
+.plegar:active .cv { transform: scale(.92); }
+.plegada .plegar .cv svg { transform: none; }
+.cuerpo { display: grid; gap: 10px; min-width: 0; }
+.box.plegada { align-self: start; }
+.box.plegada .cuerpo { display: none; }
 .box .vacio { margin: 0; color: var(--muted); font-size: 13.5px; }
 .rows { display: grid; }
 .rowb { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px;
@@ -397,10 +422,15 @@ mark { padding: 1px 2px; border-radius: 3px; color: inherit; background: linear-
 .actions .in:has(input:focus-visible) { box-shadow: var(--shadow-lg), 0 0 0 3px var(--accent-soft); }
 .sepv { width: 1px; height: 20px; flex: none; margin: 0 4px; background: var(--line); }
 #rechazar:hover { background: var(--no-soft); border-color: transparent; color: var(--no); }
-.actions .btn { border-color: transparent; background: transparent; }
+.actions .btn { flex: none; border-color: transparent; background: transparent; }  /* sin encogerse: si no, el texto queda apretado */
 .actions .btn:hover { background: var(--chip); }
 .actions .btn.primary, .actions .btn.primary:hover { background: var(--text); }
 .actions .btn#deshacer { border-color: var(--line); }
+/* Aprobar, en el verde del eslogan y más holgado; el texto va oscuro para leerse bien en los dos temas */
+.actions #aprobar, .actions #aprobar:hover { height: 36px; padding: 0 16px 0 14px; gap: 8px; border-radius: 10px; border-color: var(--marca-verde);
+  background: var(--marca-verde); color: #09090B; font-weight: 600; opacity: 1; }
+.actions #aprobar:hover { filter: brightness(1.07); }
+.actions #aprobar::after { background-image: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .45) 50%, transparent 65%); }
 @container det (max-width: 520px) {
   .actions .in { flex-wrap: wrap; justify-content: flex-end; width: 100%; }
   .actions .in > svg, .sepv, .actions .btn svg { display: none; }
@@ -785,6 +815,7 @@ const S = {
   view: "resumen", fuente: "demo", asistente: null, informe: null, documentos: [], base: {}, local: {}, items: [], sel: null,
   f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "", orden: "documento" },
   entrar: true, filtrosAbiertos: false, veldAbierto: false, ayuda: null,
+  plegadas: new Set([].concat(store.get("veld:plegadas", [])).filter((x) => typeof x === "string")),  // tarjetas de Inicio plegadas
 };
 
 function preparar(informe, documentos, base, fuente) {
@@ -1112,9 +1143,12 @@ function vResumen() {
   const tick = (n) => `<span data-tick="${n}">${fmt(n)}</span>`;
   const porTipo = Object.keys(TIPOS).map((t) => [t, avisos.filter((it) => it.h.tipo === t).length]).filter((x) => x[1]).sort((a, b) => b[1] - a[1]);
   const maxTipo = Math.max(1, ...porTipo.map((x) => x[1]));
-  const titulo = !avisos.length ? "Ningún aviso" : pend ? (pend === 1 ? "Queda 1 aviso por revisar" : `Quedan ${tick(pend)} avisos por revisar`) : "Todo revisado";
-  const hecho = !avisos.length ? "" : rev === 0 ? " Aún no se ha revisado ninguno."
-    : ` Ya se ${rev === 1 ? "ha revisado 1" : "han revisado " + fmt(rev)}: ${plural(apr, "aprobado", "aprobados")} y ${plural(rech, "rechazado", "rechazados")}.`;
+  // Las cifras de la revisión van en una línea discreta sobre la barra de progreso (el título es el eslogan)
+  const cifras = [
+    !avisos.length ? "<b>Ningún aviso</b>" : pend ? `<b>${tick(pend)}</b> de ${plural(avisos.length, "aviso", "avisos")} por revisar` : `<b>Todo revisado</b>`,
+    !avisos.length ? "" : rev ? `${plural(rev, "revisado", "revisados")}: ${plural(apr, "aprobado", "aprobados")} y ${plural(rech, "rechazado", "rechazados")}` : "ninguno revisado aún",
+    `${fmt(leidos)} de ${plural(S.codigos.length, "documento leído", "documentos leídos")}`,
+  ].filter(Boolean).map((x) => `<span class="ci">${x}</span>`).join('<span class="sep" aria-hidden="true">·</span>');
   const sal = Object.entries(S.salud), cuenta = { verde: 0, ambar: 0, rojo: 0 };
   for (const [, x] of sal) if (x.estado in cuenta) cuenta[x.estado]++;
   const mirar = sal.filter(([, x]) => x.estado !== "verde").sort((a, b) => (a[1].estado !== "rojo") - (b[1].estado !== "rojo") || a[0].localeCompare(b[0]));
@@ -1145,36 +1179,35 @@ function vResumen() {
     <a class="btn big" data-go="informe" href="api/informe.html" target="_blank" rel="noopener" title="${esc(TITULO_INFORME)}">Informe con tus decisiones</a>` : "";
   $("#view").innerHTML = `<div class="page home${S.entrar ? " enter" : ""}">
     <div class="hero">
-      <div class="txt"><h1 class="num">${titulo}</h1>
-        <p class="sub">Veld ha leído ${fmt(leidos)} de ${plural(S.codigos.length, "documento", "documentos")} y ha señalado ${plural(avisos.length, "posible problema", "posibles problemas")}.${hecho}</p></div>
+      <div class="txt"><h1 class="eslogan"><span>Veld coteja cada documento.</span> <span class="verde">El auditor, por fin, audita.</span></h1></div>
       ${boton || entrega ? `<div class="botones">${entrega}${boton}</div>` : ""}
     </div>
-    ${avisos.length ? `<div class="prog num"><div class="progress" role="progressbar" aria-valuenow="${pct(rev, avisos.length)}" aria-valuemin="0" aria-valuemax="100"
-      aria-label="Avisos revisados"><i style="width:${pct(rev, avisos.length)}%"></i></div><span>${pct(rev, avisos.length)} % revisado</span></div>` : `<div class="prog"></div>`}
+    ${avisos.length ? `<div class="prog num"><p class="cifras">${cifras}</p><div class="progress" role="progressbar" aria-valuenow="${pct(rev, avisos.length)}" aria-valuemin="0" aria-valuemax="100"
+      aria-label="Avisos revisados"><i style="width:${pct(rev, avisos.length)}%"></i></div><span>${pct(rev, avisos.length)} % revisado</span></div>` : `<div class="prog"><p class="cifras">${cifras}</p></div>`}
     ${S.sinAuditar.length ? `<p class="note"><b>${S.sinAuditar.length === 1 ? "1 documento no se ha podido leer" : S.sinAuditar.length + " documentos no se han podido leer"}:</b>
       ${S.sinAuditar.map((c) => `<span translate="no">${esc(c)}</span>`).join(", ")}. Que no tenga avisos no significa que cumpla; revísalo a mano.</p>` : ""}
     <div class="bento">
-      ${porTipo.length ? `<section class="box" aria-labelledby="b-tipo"><h2 id="b-tipo">Qué ha encontrado<span class="more num">${plural(avisos.length, "aviso", "avisos")}</span></h2>
+      ${porTipo.length ? caja("tipo", "Qué ha encontrado", plural(avisos.length, "aviso", "avisos"), `
         <div class="rows">${porTipo.map(([t, n]) => `<button class="rowb" data-tipo="${esc(t)}" aria-label="Ver ${plural(n, "aviso", "avisos")} de tipo ${esc(t)}">
           <span class="rl"><b><span>${esc(t)}</span><span class="sev ${SEV[t]}"><i></i>${SEV_TXT[SEV[t]]}</span></b><small>${esc(TIPO_FRASE[t] || TIPOS[t])}</small></span>
-          <span class="rn num">${tick(n)}</span><span class="bar" aria-hidden="true"><i class="${SEV[t]}" style="width:${pct(n, maxTipo)}%"></i></span></button>`).join("")}</div></section>` : ""}
-      ${avisos.length ? `<section class="box" aria-labelledby="b-mirar"><h2 id="b-mirar">Dónde mirar primero<span class="more">Por revisar, gravedad alta antes</span></h2>
+          <span class="rn num">${tick(n)}</span><span class="bar" aria-hidden="true"><i class="${SEV[t]}" style="width:${pct(n, maxTipo)}%"></i></span></button>`).join("")}</div>`) : ""}
+      ${avisos.length ? caja("mirar", "Dónde mirar primero", "Por revisar, gravedad alta antes", `
         ${docs.length ? `<div class="rows">${docs.map(([doc, x]) => `<button class="rowb" data-pdoc="${esc(doc)}" aria-label="Revisar ${plural(x.n, "aviso", "avisos")} de ${esc(doc)}">
           <span class="rl"><b><span class="mono" translate="no">${esc(doc)}</span></b><small>${esc((S.docInfo[doc] || {}).titulo || nombreFamilia(S.fam[doc]))}</small></span>
           <span class="rr"><span class="stack" aria-hidden="true">${["alta", "media", "baja"].filter((g) => x[g]).map((g) => `<i class="${g}" style="flex:${x[g]}"></i>`).join("")}</span><span class="rn num">${fmt(x.n)}</span></span></button>`).join("")}</div>`
-          : `<p class="vacio">No queda nada por revisar.</p>`}</section>` : ""}
-      ${sal.length ? `<section class="box" aria-labelledby="b-sal"><h2 id="b-sal">Cómo se han leído los documentos</h2>
+          : `<p class="vacio">No queda nada por revisar.</p>`}`) : ""}
+      ${sal.length ? caja("sal", "Cómo se han leído los documentos", "", `
         <div class="salud3 num"><span><i class="sem verde"></i><b>${tick(cuenta.verde)}</b>sin problemas</span>
           <span><i class="sem ambar"></i><b>${tick(cuenta.ambar)}</b>conviene revisar</span><span><i class="sem rojo"></i><b>${tick(cuenta.rojo)}</b>con problemas</span></div>
         ${mirar.length ? `<div class="rows">${mirar.slice(0, 4).map(([doc, x]) => `<button class="rowb" data-sdoc="${esc(doc)}" aria-label="Ver los avisos de ${esc(doc)}">
           <span class="rl"><b><span class="sem ${esc(x.estado)}" aria-hidden="true"></span><span class="mono" translate="no">${esc(doc)}</span></b>
           <small>${esc([(x.motivos || [])[0] || SALUD[x.estado], ocrTxt(x)].filter(Boolean).join(" · "))}</small></span><span class="rn num">${fmt(avisosDe(doc))}</span></button>`).join("")}</div>
           ${mirar.length > 4 ? `<p class="vacio">Y ${plural(mirar.length - 4, "documento más", "documentos más")}: los verás con su punto de color en la lista y en Cobertura.</p>` : ""}`
-          : `<p class="vacio">Todos los documentos se han leído sin problemas.</p>`}</section>` : ""}
-      ${avisos.length ? `<section class="box wide" aria-labelledby="b-cl"><h2 id="b-cl">Por cláusula de Part-IS<span class="more">Avisos que siguen en pie en cada punto de IS.I.OR</span></h2>
+          : `<p class="vacio">Todos los documentos se han leído sin problemas.</p>`}`) : ""}
+      ${avisos.length ? caja("cl", "Por cláusula de Part-IS", "Avisos que siguen en pie en cada punto de IS.I.OR", `
         <div class="hm num">${[...Object.keys(CLAUSULAS), "—"].map(celdaCl).join("")}</div>
         <div class="leyenda"><span>Cuanto más intenso, más avisos.</span>${sinCubrir.size ? `<span>Con borde naranja: ningún documento cubre ese punto.</span>` : ""}
-          <button class="btn sm quiet" data-go="cobertura">Ver la cobertura por documento${ICO.more}</button></div></section>` : ""}
+          <button class="btn sm quiet" data-go="cobertura">Ver la cobertura por documento${ICO.more}</button></div>`, " wide") : ""}
     </div>
   </div>`;
   const v = $("#view");
@@ -1186,7 +1219,35 @@ function vResumen() {
   v.querySelectorAll("[data-sdoc]").forEach((el) => el.addEventListener("click", () => ir("avisos", { doc: el.dataset.sdoc, familia: "", tipo: "", estado: "todos", clausula: "", q: "" })));
   v.querySelectorAll("[data-pdoc]").forEach((el) => el.addEventListener("click", () => ir("avisos", { doc: el.dataset.pdoc, familia: "", tipo: "", estado: "pendiente", clausula: "", q: "" })));
   v.querySelectorAll("[data-cl]").forEach((el) => el.addEventListener("click", () => ir("avisos", { clausula: el.dataset.cl, familia: "", tipo: "", estado: "todos", doc: "", q: "" })));
+  v.querySelectorAll("[data-plegar]").forEach((el) => el.addEventListener("click", () => plegar(el.closest(".box"))));
   if (S.entrar) contar(v);
+}
+// Tarjeta de Inicio: toda la cabecera es un botón que la pliega o la despliega (ver plegar)
+function caja(id, titulo, mas, cuerpo, clase = "") {
+  const abierta = !S.plegadas.has(id);
+  return `<section class="box${clase}${abierta ? "" : " plegada"}" data-caja="${id}" aria-labelledby="b-${id}">
+    <h2 id="b-${id}"><button class="plegar" type="button" data-plegar aria-expanded="${abierta}" aria-controls="c-${id}">
+      <span class="pt">${titulo}</span>${mas ? `<span class="more num">${mas}</span>` : ""}<span class="cv" aria-hidden="true">${ICO.down}</span></button></h2>
+    <div class="cuerpo" id="c-${id}">${cuerpo}</div></section>`;
+}
+// Pliega o despliega una tarjeta y lo recuerda (veld:plegadas). La altura se anima de la de antes a la de después
+// (las vecinas de la fila la acompañan) y el contenido se desvanece; con «reducir movimiento», cambia sin más.
+function plegar(box) {
+  const id = box.dataset.caja, cerrar = !box.classList.contains("plegada"), cuerpo = box.querySelector(".cuerpo");
+  const h0 = box.offsetHeight;  // antes de cancelar: si estaba a medio animar, se sigue desde ahí
+  box.anim?.cancel(); cuerpo.anim?.cancel(); box.style.overflow = cuerpo.style.display = "";
+  if (cerrar) S.plegadas.add(id); else S.plegadas.delete(id);
+  store.set("veld:plegadas", [...S.plegadas]);
+  box.querySelector("[data-plegar]").setAttribute("aria-expanded", String(!cerrar));
+  box.classList.toggle("plegada", cerrar);
+  if (quieto()) return;
+  const h1 = box.offsetHeight, curva = "cubic-bezier(0.23, 1, 0.32, 1)";
+  box.style.overflow = "hidden";
+  if (cerrar) cuerpo.style.display = "grid";  // sigue a la vista mientras la tarjeta se cierra
+  box.anim = box.animate({ height: [h0 + "px", h1 + "px"] }, { duration: 340, easing: curva });
+  box.anim.onfinish = () => { box.style.overflow = cuerpo.style.display = ""; };
+  cuerpo.anim = cuerpo.animate(cerrar ? { opacity: [1, 0], filter: ["blur(0)", "blur(2px)"] } : { opacity: [0, 1], filter: ["blur(2px)", "blur(0)"] },
+    { duration: cerrar ? 180 : 340, easing: curva, fill: cerrar ? "forwards" : "none" });
 }
 
 function filtrados() {

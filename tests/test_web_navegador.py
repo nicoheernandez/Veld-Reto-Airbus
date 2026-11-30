@@ -201,3 +201,26 @@ def test_el_boton_de_tema_cambia_entre_sistema_claro_y_oscuro_y_lo_recuerda(veld
     expect(raiz, "En «sistema», la página no sigue al sistema cuando cambia a oscuro").to_have_attribute("data-theme", "dark")
     expect(fondo).to_have_css("background-color", "rgb(9, 9, 11)")
     assert veld.errores == [], f"Errores de JavaScript al cambiar de tema: {veld.errores}"
+
+
+def test_inicio_lleva_el_eslogan_y_sus_tarjetas_se_pliegan_y_lo_recuerdan(veld):
+    page = veld.page
+    page.goto(veld.url)
+    main = page.get_by_role("main")
+    expect(main.get_by_role("heading", level=1), "Inicio no enseña el eslogan como título").to_have_text(
+        "Veld coteja cada documento. El auditor, por fin, audita.")
+    expect(main.get_by_text(re.compile(r"por revisar")).first, "Las cifras de la revisión ya no salen en Inicio").to_be_visible()
+    cabecera = main.get_by_role("button", name=re.compile(r"^Qué ha encontrado"))
+    filas = main.get_by_role("button", name=re.compile(r"^Ver \d+ avisos? de tipo "))
+    expect(cabecera).to_have_attribute("aria-expanded", "true")
+    expect(filas.first, "La tarjeta «Qué ha encontrado» no enseña los tipos").to_be_visible()
+    cabecera.click()
+    expect(cabecera, "Al pulsar la cabecera, la tarjeta no se pliega").to_have_attribute("aria-expanded", "false")
+    expect(filas.first, "Plegada, la tarjeta sigue enseñando su contenido").to_be_hidden()
+    page.reload()
+    expect(cabecera, "La tarjeta plegada no se recuerda al recargar").to_have_attribute("aria-expanded", "false")
+    expect(filas.first).to_be_hidden()
+    cabecera.click()
+    expect(cabecera).to_have_attribute("aria-expanded", "true")
+    expect(filas.first, "Al desplegarla, la tarjeta no vuelve a enseñar su contenido").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al plegar las tarjetas: {veld.errores}"
