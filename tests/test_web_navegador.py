@@ -236,3 +236,24 @@ def test_eslogan_en_la_cabecera_al_pasar_el_raton_y_tarjetas_de_inicio_plegables
     expect(cabecera).to_have_attribute("aria-expanded", "true")
     expect(filas.first, "Al desplegarla, la tarjeta no vuelve a enseñar su contenido").to_be_visible()
     assert veld.errores == [], f"Errores de JavaScript al plegar las tarjetas: {veld.errores}"
+
+
+def test_columnas_de_avisos_plegables_y_logo_a_inicio(veld):
+    page = veld.page
+    page.set_viewport_size({"width": 1440, "height": 900})
+    abrir(veld)
+    plegar = page.get_by_role("button", name="Plegar la lista de avisos")
+    desplegar = page.get_by_role("button", name="Desplegar la lista de avisos")
+    expect(desplegar, "Con la lista abierta no debería verse el botón para desplegarla").to_be_hidden()
+    plegar.click()
+    expect(desplegar, "Al plegar la lista no aparece el raíl para volver a abrirla").to_be_visible()
+    expect(page.get_by_role("searchbox"), "Plegada, la lista sigue enseñando la búsqueda").to_be_hidden()
+    page.reload()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name=re.compile(r"^Avisos")).click()
+    expect(desplegar, "La lista plegada no se recuerda al recargar").to_be_visible()
+    desplegar.click()
+    expect(page.get_by_role("searchbox"), "Al desplegar la lista no vuelve la búsqueda").to_be_visible()
+    page.get_by_role("button", name="Veld: ir a Inicio").click()
+    expect(page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Inicio"),
+           "El logotipo no lleva a Inicio").to_have_attribute("aria-current", "page")
+    assert veld.errores == [], f"Errores de JavaScript al plegar columnas o pulsar el logotipo: {veld.errores}"

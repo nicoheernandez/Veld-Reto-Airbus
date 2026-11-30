@@ -110,21 +110,24 @@ a.btn { text-decoration: none; color: var(--text); }  /* un <a> no hereda el col
 /* ---------- armazón: barra superior y vista ---------- */
 .app { display: grid; grid-template-rows: 56px minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .top { position: relative; z-index: 20; display: flex; align-items: center; gap: 14px; min-width: 0; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
-.logo { height: 20px; flex: none; margin-right: 4px; }
+.logo { display: block; height: 20px; flex: none; margin-right: 4px; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 4px;
+  transition: transform 160ms var(--ease), opacity 150ms ease; }
+.logo:hover { opacity: .85; }
+.logo:active { transform: scale(.96); }
 .logo svg { height: 20px; width: auto; display: block; }
 .logo .dark { display: none; }
-/* Eslogan junto al logotipo: solo con ratón y pantalla ancha, aparece al pasar por la cabecera y empuja las secciones
+/* Eslogan junto al logotipo: aparece al pasar el ratón por la cabecera (si cabe; ver abrirLema) y empuja las secciones
    hacia el centro. Primera frase en el color del texto (negro o blanco), segunda en el verde de la marca. --lema-w es su
    ancho, medido al cargar (ver medirLema); el margen negativo anula el hueco de la cabecera mientras está cerrado. */
 .lema { display: none; }
-@media (hover: hover) and (pointer: fine) and (min-width: 1280px) {
+@media (min-width: 861px) {
   .lema { display: block; flex: none; max-width: 0; margin: 0 -14px 0 0; overflow: hidden; opacity: 0; filter: blur(3px);
     transition: max-width 420ms var(--ease) 120ms, margin-right 420ms var(--ease) 120ms, opacity 200ms ease 120ms, filter 200ms ease 120ms; }
   .lema > span { display: block; width: max-content; padding-left: 12px; border-left: 1px solid var(--line); white-space: nowrap;
     font-size: 12px; font-weight: 650; line-height: 1.3; letter-spacing: -.01em; }
   .lema b { display: block; font-weight: inherit; }
   .lema .verde { color: var(--marca-verde); }
-  .top:hover .lema { max-width: var(--lema-w, 220px); margin-right: 0; opacity: 1; filter: none;
+  .top.lema-on .lema { max-width: var(--lema-w, 220px); margin-right: 0; opacity: 1; filter: none;
     transition: max-width 420ms var(--ease) 60ms, margin-right 420ms var(--ease) 60ms, opacity 260ms ease 120ms, filter 260ms ease 120ms; }
 }
 :root[data-theme="dark"] .logo .light { display: none; }
@@ -544,7 +547,6 @@ ins .hueco { color: var(--warn); font-weight: 600; }
 .cob .sub { margin: 8px 0 18px; font-size: 15px; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin: 0 0 16px; font-size: 12.5px; color: var(--muted); }
 .legend > span { display: inline-flex; align-items: center; gap: 8px; }
-.legend .gapk { color: var(--warn); }
 .matrix-wrap { overflow: auto; max-height: calc(100vh - 250px); border: 1px solid var(--line); border-radius: 16px; background: var(--bg); }
 table.matrix { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 table.matrix th, table.matrix td { border-bottom: 1px solid var(--line); }
@@ -621,6 +623,35 @@ button.cell:active { transform: scale(.92); }
   .veld-on .veld { visibility: visible; transform: none; transition: transform 380ms var(--ease); }
   .tprog .bar { display: none; }
 }
+/* Columnas laterales de Avisos plegables: la lista (desde 861 px) y Veld (desde 1201 px; más estrecho ya es un panel
+   desplegable). Plegada, la columna se queda en un raíl de 52 px que la vuelve a abrir; el contenido conserva su ancho
+   y se recorta mientras la columna se cierra, para que no se recoloque a trompicones. */
+.rail, .plegarpanel { display: none; }
+@media (min-width: 861px) {
+  .split { transition: grid-template-columns 380ms var(--ease); }
+  .plegarpanel[data-panel="lista"] { display: inline-flex; }
+  .listcol { position: relative; overflow: hidden; }
+  .listcol > :not(.rail) { min-width: 320px; transition: opacity 200ms ease 120ms; }
+  .rail { position: absolute; inset: 0; z-index: 6; flex-direction: column; align-items: center; gap: 12px; width: 100%; padding: 12px 0; border: 0;
+    background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; }
+  .rail:hover { background: var(--panel); color: var(--text); }
+  .rail .rv { writing-mode: vertical-rl; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .rail .rv b { font: 500 11px/16px var(--mono); padding: 5px 0; border-radius: 99px; background: var(--chip); color: var(--text2); }
+  .split.lista-plegada { grid-template-columns: 52px minmax(0, 1fr); }
+  .lista-plegada .listcol > :not(.rail) { visibility: hidden; opacity: 0; transition: opacity 150ms ease, visibility 0s linear 150ms; }
+  .lista-plegada .listcol > .rail { display: flex; animation: blurIn 300ms var(--ease) 120ms both; }
+}
+@media (min-width: 1201px) {
+  .plegarpanel[data-panel="veld"] { display: inline-flex; margin-left: -4px; }
+  .veld { position: relative; overflow: hidden; }
+  .veld > :not(.rail) { min-width: 340px; transition: opacity 200ms ease 120ms; }
+  .split.con-veld.lista-plegada { grid-template-columns: 52px minmax(0, 1fr) 360px; }
+  .split.con-veld.veld-plegado { grid-template-columns: 340px minmax(0, 1fr) 52px; }
+  .split.con-veld.lista-plegada.veld-plegado { grid-template-columns: 52px minmax(0, 1fr) 52px; }
+  .veld-plegado .veld > :not(.rail) { visibility: hidden; opacity: 0; transition: opacity 150ms ease, visibility 0s linear 150ms; }
+  .veld-plegado .veld > .rail { display: flex; animation: blurIn 300ms var(--ease) 120ms both; }
+  .rail svg { color: var(--accent); }
+}
 @media (max-width: 520px) { .box h2 .more { display: none; } }
 @media (max-width: 860px) {
   .app { grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100vh; }
@@ -645,7 +676,7 @@ button.cell:active { transform: scale(.92); }
 <a class="sr skip" href="#view">Saltar al contenido</a>
 <div class="app">
   <header class="top">
-    <div class="logo"><span class="light"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="l-m-light-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#l-g-light-word)" mask="url(#l-m-light-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#l-g-light-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#l-g-light-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#l-g-light-word)"/></g></svg></span><span class="dark"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="d-m-dark-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#d-g-dark-word)" mask="url(#d-m-dark-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#d-g-dark-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#d-g-dark-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#d-g-dark-word)"/></g></svg></span></div>
+    <button class="logo" id="logo" type="button" aria-label="Veld: ir a Inicio" title="Ir a Inicio"><span class="light"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="l-m-light-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#l-g-light-word)" mask="url(#l-m-light-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#l-g-light-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#l-g-light-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#l-g-light-word)"/></g></svg></span><span class="dark"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="d-m-dark-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#d-g-dark-word)" mask="url(#d-m-dark-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#d-g-dark-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#d-g-dark-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#d-g-dark-word)"/></g></svg></span></button>
     <p class="lema" id="lema"><span><b>Veld coteja cada documento.</b> <b class="verde">El auditor, por fin, audita.</b></span></p>
     <nav class="nav" aria-label="Secciones">
       <span class="navpill" id="navpill" aria-hidden="true"></span>
@@ -734,6 +765,8 @@ const ICO = {
   sol: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.06 1.06M11.34 11.34l1.06 1.06M3.6 12.4l1.06-1.06M11.34 4.66l1.06-1.06"/></svg>',
   luna: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.25 9.6A5.5 5.5 0 0 1 6.4 2.75 5.5 5.5 0 1 0 13.25 9.6z"/></svg>',
   pantalla: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.75" width="12" height="8.5" rx="1.5"/><path d="M5.75 13.75h4.5M8 11.25v2.5"/></svg>',
+  panelIzq: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M6.5 3v10"/></svg>',
+  panelDer: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M9.5 3v10"/></svg>',
   bandeja: '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M4.2 3.5h7.6l1.7 6v2.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2.5 12V9.5z"/></svg>',
 };
 // La marca de Veld (la V del logotipo) para la cabecera del asistente
@@ -831,6 +864,7 @@ const S = {
   view: "resumen", fuente: "demo", asistente: null, informe: null, documentos: [], base: {}, local: {}, items: [], sel: null,
   f: { q: "", familia: "", tipo: "", estado: "pendiente", cumple: false, doc: "", clausula: "", orden: "documento" },
   entrar: true, filtrosAbiertos: false, veldAbierto: false, ayuda: null,
+  listaPlegada: Boolean(store.get("veld:paneles", {})?.lista), veldPlegado: Boolean(store.get("veld:paneles", {})?.veld),  // columnas de Avisos
   plegadas: new Set([].concat(store.get("veld:plegadas", [])).filter((x) => typeof x === "string")),  // tarjetas de Inicio plegadas
 };
 
@@ -1090,6 +1124,25 @@ function moverPastilla() {
 }
 // Ancho del eslogan de la cabecera, para que se abra justo hasta él (cambia cuando carga la fuente)
 function medirLema() { const l = $("#lema"); l.style.setProperty("--lema-w", l.firstElementChild.offsetWidth + "px"); }
+// Pliega o despliega la columna de la lista o la de Veld en Avisos y lo recuerda (veld:paneles). El foco pasa al botón
+// que la vuelve a abrir o cerrar, para no perderse al desaparecer el que se ha pulsado.
+function plegarPanel(lado) {
+  const sp = $(".split"), k = lado === "lista" ? "listaPlegada" : "veldPlegado";
+  if (!sp) return;
+  S[k] = !S[k];
+  store.set("veld:paneles", { lista: S.listaPlegada, veld: S.veldPlegado });
+  sp.classList.toggle(lado === "lista" ? "lista-plegada" : "veld-plegado", S[k]);
+  sp.querySelectorAll(`[data-panel="${lado}"]`).forEach((b) => b.setAttribute("aria-expanded", String(!S[k])));
+  sp.querySelector(S[k] ? `.rail[data-panel="${lado}"]` : `.plegarpanel[data-panel="${lado}"]`)?.focus({ preventScroll: true });
+}
+// El eslogan se abre al entrar con el ratón (o el lápiz) en la cabecera, solo si cabe entre las secciones y lo de la
+// derecha sin empujar nada fuera; con el dedo no, porque no hay «pasar por encima».
+function abrirLema(e) {
+  const top = $(".top"), lema = $("#lema");
+  if (e.pointerType === "touch" || getComputedStyle(lema).display === "none") return;
+  const hueco = $(".topr").getBoundingClientRect().left - $(".nav").getBoundingClientRect().right;
+  top.classList.toggle("lema-on", hueco >= lema.firstElementChild.offsetWidth + 36);
+}
 function pintarRevisor() {
   const n = $("#revisor").value.trim();
   const ini = n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
@@ -1307,12 +1360,14 @@ function vAvisos() {
   const chips = [["tipo", "Tipo", S.f.tipo], ["familia", "Familia", S.f.familia && nombreFamilia(S.f.familia)], ["doc", "Documento", S.f.doc],
     ["clausula", "Cláusula", S.f.clausula && (S.f.clausula === "—" ? "sin cláusula" : S.f.clausula)], ["cumple", "", S.f.cumple && "Con lo que cumple"]].filter((c) => c[2]);
   const familias = [...new Set(S.items.filter(esAviso).map((x) => x.familia))].sort((a, b) => a.localeCompare(b));
-  $("#view").innerHTML = `<div class="split${S.asistente ? " con-veld" : ""}${S.veldAbierto ? " veld-on" : ""}${S.entrar ? " enter" : ""}">
-    <section class="listcol" aria-label="Lista de avisos">
+  $("#view").innerHTML = `<div class="split${S.asistente ? " con-veld" : ""}${S.veldAbierto ? " veld-on" : ""}${S.listaPlegada ? " lista-plegada" : ""}${S.veldPlegado ? " veld-plegado" : ""}${S.entrar ? " enter" : ""}">
+    <section class="listcol" id="listcol" aria-label="Lista de avisos">
+      <button class="rail" type="button" data-panel="lista" aria-controls="listcol" aria-expanded="${!S.listaPlegada}" aria-label="Desplegar la lista de avisos" title="Desplegar la lista">${ICO.panelIzq}<span class="rv" aria-hidden="true">${esc(titulo)} <b class="num">${fmt(lista.length)}</b></span></button>
       <div class="listhead">
         <div class="lhtop"><h2 class="ltitle">${esc(titulo)} <span class="num" aria-live="polite">${fmt(lista.length)}<span class="sr"> ${lista.length === 1 ? "aviso" : "avisos"}</span></span></h2>
           <label class="sr" for="forden">Orden</label>
-          <select id="forden" class="ghost" title="Orden de la lista">${Object.entries(ORDENES).map(([k, t]) => `<option value="${k}" ${S.f.orden === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+          <select id="forden" class="ghost" title="Orden de la lista">${Object.entries(ORDENES).map(([k, t]) => `<option value="${k}" ${S.f.orden === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <button class="btn quiet icon plegarpanel" type="button" data-panel="lista" aria-controls="listcol" aria-expanded="${!S.listaPlegada}" aria-label="Plegar la lista de avisos" title="Plegar la lista">${ICO.panelIzq}</button></div>
         <div class="sbox"><label class="sr" for="q">Buscar</label>
           <input id="q" name="q" type="search" placeholder="Buscar documento, ubicación o texto" value="${esc(S.f.q)}" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></div>
         <div class="seg" role="group" aria-label="Estado">
@@ -1564,7 +1619,7 @@ function vCobertura() {
     <p class="sub">Qué puntos de IS.I.OR trata cada documento y dónde están los avisos. Pulsa un número para ver esos avisos.</p>
     <div class="legend"><span><span class="cell n1">1</span>Avisos en ese punto</span><span><span class="cell cov"></span>El documento lo trata sin avisos</span>
       ${Object.keys(S.salud).length ? leyendaSemaforo() : ""}
-      ${sinCubrir.size ? `<span class="gapk">Columna en naranja: ningún documento cubre ese punto</span>` : ""}</div>
+</div>
     <div class="matrix-wrap"><table class="matrix num"><thead><tr><th scope="col">Documento</th>
       ${cls.map((c) => `<th scope="col" class="${sinCubrir.has(c) ? "gap" : ""}" title="${esc(c)}, ${esc(CLAUSULAS[c])}${sinCubrir.has(c) ? ". Ningún documento la cubre" : ""}">${c.slice(-3)}</th>`).join("")}
       <th scope="col" title="Avisos sin cláusula aplicable, como referencias rotas">Sin</th></tr></thead><tbody>
@@ -1594,7 +1649,9 @@ function veldHTML(it) {
   return `<div class="vhead"><span class="vlogo">${MARCA}</span>
       <div class="vt"><b>Veld</b><span>Solo usa la prueba de este aviso</span></div>
       <span class="vmodo" title="${real ? "Responde Azure OpenAI desde el servidor del equipo" : "Plantillas sobre la prueba del aviso: con el servidor del equipo responde Azure OpenAI"}"><i class="sem ${real ? "verde" : "ambar"}" aria-hidden="true"></i>${real ? "Azure OpenAI" : "Simulación"}</span>
+      <button class="btn quiet icon plegarpanel" type="button" data-panel="veld" aria-controls="veld" aria-expanded="${!S.veldPlegado}" aria-label="Plegar Veld" title="Plegar Veld">${ICO.panelDer}</button>
       <button class="btn quiet icon vclose" id="veldcerrar" aria-label="Cerrar Veld">${ICO.x}</button></div>
+    <button class="rail" type="button" data-panel="veld" aria-controls="veld" aria-expanded="${!S.veldPlegado}" aria-label="Desplegar Veld" title="Desplegar Veld">${ICO.chispa}<span class="rv" aria-hidden="true">Veld</span></button>
     <div class="vbody" id="resp" aria-live="polite"><div class="card intro"><b>${it ? "¿Te ayudo con este aviso?" : "Elige un aviso"}</b>
       <p>${it ? "Puedo explicarlo en sencillo o redactar la corrección. Solo leo la prueba del aviso: el texto del documento, las citas y la recomendación." : "Cuando elijas un aviso, podré explicarlo o redactar la corrección."}</p></div></div>
     ${it ? `<div class="vfoot">
@@ -1761,6 +1818,10 @@ sistemaOscuro.addEventListener("change", () => { if (temaActual() === "sistema")
 document.addEventListener("click", (e) => { if (e.target.isConnected) cerrarMenus(e.target.closest("details.menu")); });
 window.addEventListener("resize", moverPastilla);
 document.fonts?.ready.then(() => { moverPastilla(); medirLema(); });
+$(".top").addEventListener("pointerenter", abrirLema);
+$(".top").addEventListener("pointerleave", () => $(".top").classList.remove("lema-on"));
+$("#logo").addEventListener("click", () => ir("resumen"));
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-panel]"); if (b) plegarPanel(b.dataset.panel); });
 medirLema();
 document.addEventListener("dragover", (e) => e.preventDefault());
 document.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) cargarArchivos(e.dataTransfer.files); });

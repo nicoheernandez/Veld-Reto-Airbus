@@ -148,7 +148,7 @@ python -m web.servidor --salidas salidas/prueba --puerto 8002 --sin-ia
 
 Qué hace (tres secciones en la barra superior: Inicio, Avisos y Cobertura):
 
-- **Inicio:** cuántos avisos quedan por revisar y, en tarjetas, qué se ha encontrado por tipo y gravedad, dónde mirar primero, cómo se han leído los PDF y cuántos avisos hay en cada punto de IS.I.OR. Cada fila lleva a esos avisos y cada tarjeta se pliega desde su cabecera. Al pasar el ratón por la cabecera de la página aparece, junto al logotipo, el eslogan: «Veld coteja cada documento. El auditor, por fin, audita.».
+- **Inicio:** cuántos avisos quedan por revisar y, en tarjetas, qué se ha encontrado por tipo y gravedad, dónde mirar primero, cómo se han leído los PDF y cuántos avisos hay en cada punto de IS.I.OR. Cada fila lleva a esos avisos y cada tarjeta se pliega desde su cabecera. En Avisos, la lista y Veld se pliegan a un lado con el botón de su cabecera. El logotipo lleva a Inicio y, al pasar el ratón por la cabecera de la página, aparece a su lado el eslogan: «Veld coteja cada documento. El auditor, por fin, audita.».
 - **Semáforo de lectura:** el punto verde, ámbar o rojo de cada documento dice cómo se ha leído su PDF (sin problemas, conviene revisarla, con problemas). Avisos y Cobertura llevan su leyenda.
 - **Avisos, en tres columnas:** la lista a la izquierda, el aviso en el centro y Veld, el asistente, a la derecha (en pantallas estrechas se abre desde el aviso).
   - La lista se filtra por estado, texto, tipo y familia, y se ordena por documento, gravedad o cláusula. La gravedad (alta, media, baja) solo es una ayuda visual: sale del tipo.
