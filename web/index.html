@@ -467,6 +467,8 @@ mark { padding: 1px 2px; border-radius: 3px; color: inherit; background: linear-
 .alerta.mal { background: var(--no-soft); }
 .alerta.bien { background: var(--ok-soft); }
 .alerta b { font-weight: 600; }
+.alerta.cambiada { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 60; display: flex; gap: 12px;
+  align-items: center; max-width: min(640px, calc(100vw - 32px)); box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
 .pie { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .lect { padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 13.5px; }
 .lect.rojo { background: var(--no-soft); }
@@ -609,6 +611,73 @@ button.cell:active { transform: scale(.92); }
 .dlg code { font: 12.5px/1.4 var(--mono); }
 .dlg .pie { padding-top: 4px; }
 
+/* ---------- nueva auditoría (contrato v1.4, §10) ---------- */
+.aud { max-width: 1240px; }
+.aud > .sub, .aud .zona, .aud .eleccion { max-width: 1040px; }
+.aud h1 { margin: 0 0 10px; }
+.aud .sub { margin-bottom: 28px; }
+.aud h2 { margin-top: 28px; }
+.pasos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; list-style: none; margin: 0 0 26px; padding: 0; font-size: 13.5px; color: var(--muted); }
+.pasos li { display: flex; align-items: center; gap: 8px; }
+.pasos li + li::before { content: ""; width: 22px; height: 1px; background: var(--line-strong); margin-right: 2px; }
+.pasos .n { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--hover); font-weight: 600; font-size: 12px; }
+.pasos .n svg { width: 12px; height: 12px; stroke-width: 2.4; }
+.pasos [aria-current="step"] { color: var(--text); font-weight: 600; }
+.pasos [aria-current="step"] .n { background: var(--marca-verde); color: #09090B; }
+.pasos .hecho .n { background: var(--ok-soft); color: var(--ok); }
+.zona { border: 1.5px dashed var(--line-strong); border-radius: 16px; padding: 34px 24px; text-align: center; background: var(--panel); display: grid; gap: 12px;
+  justify-items: center; transition: border-color 140ms ease, background-color 140ms ease; }
+.zona.sobre { border-color: var(--accent); background: var(--accent-soft); }
+.zona p { margin: 0; color: var(--muted); font-size: 14px; max-width: 62ch; }
+.zona p b { color: var(--text); font-size: 16px; font-weight: 600; }
+.zona .botones { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.eleccion { display: grid; gap: 14px; margin-top: 22px; }
+.eleccion .cuenta { margin: 0; font-size: 16px; }
+.eleccion details ul { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); max-height: 220px; overflow: auto; }
+.eleccion details .cli { margin: 8px 0 0; font-size: 13px; color: var(--muted); max-width: 70ch; }
+.alerta ul { margin: 6px 0 0; padding-left: 18px; }
+.alerta code, .aud code { font: 13px/1.4 var(--mono); }
+.tabla-wrap { overflow: auto; max-height: calc(100vh - 330px); min-height: 160px; margin-top: 6px; }
+table.criba { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+table.criba th, table.criba td { border-bottom: 1px solid var(--line); padding: 7px 12px 7px 0; text-align: left; vertical-align: top; }
+table.criba thead th { position: sticky; top: 0; z-index: 1; background: var(--bg); font-weight: 500; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+table.criba td:first-child, table.criba th:first-child { width: 1%; padding-right: 14px; text-align: center; }
+table.criba td.n, table.criba th.n { text-align: right; }
+table.criba td.arch { overflow-wrap: anywhere; min-width: 170px; }
+table.criba td.carp { overflow-wrap: break-word; color: var(--muted); }
+table.criba td.cod { white-space: nowrap; }
+table.criba td.mot { min-width: 160px; }
+table.criba tr.fuera td { color: var(--muted); }
+table.criba tr.fuera td.arch { color: var(--faint); }
+table.criba tr td.dud, table.criba tr.fuera td.dud { color: var(--warn); }
+table.criba input { width: 16px; height: 16px; margin: 1px 0 0; cursor: pointer; }
+.cuentas { display: flex; flex-wrap: wrap; gap: 10px 36px; margin: 22px 0 4px; }
+.cuentas div { display: grid; }
+.cuentas .k { font-size: 12.5px; color: var(--muted); }
+.cuentas .v { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+.opciones { display: grid; gap: 10px; margin: 24px 0 0; padding: 0; border: 0; }
+.opciones legend { font-size: 13px; font-weight: 600; color: var(--muted); padding: 0; margin-bottom: 8px; }
+.opciones label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; cursor: pointer; }
+.opciones label:has(input:checked) { border-color: var(--text); background: var(--panel); }
+.opciones label.off { cursor: default; opacity: .7; }
+.opciones input { margin: 3px 0 0; }
+.opciones b { font-weight: 600; }
+.opciones small { grid-column: 2; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.aud .pie { margin-top: 22px; align-items: center; }
+.aud .pie .izq { margin-right: auto; }
+.etapas { list-style: none; margin: 0 0 24px; padding: 0; display: grid; gap: 2px; max-width: 560px; }
+.etapas li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; color: var(--muted); font-size: 14px; }
+.etapas li.hecha { color: var(--text); }
+.etapas li.hecha .st { color: var(--ok); }
+.etapas li[aria-current="step"] { background: var(--chip); color: var(--text); font-weight: 600; }
+.etapas li.pend .st::before { width: 6px; height: 6px; background: var(--line-strong); }
+.etapas li.hecha .st::before, .etapas li.ahora .st::before { display: none; }
+.etapas .nota { margin-left: auto; font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.gira { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--marca-verde); animation: gira 700ms linear infinite; }
+@media (prefers-reduced-motion: reduce) { .gira { animation-duration: 2s; } }
+pre.log { margin: 0; font: 12px/1.55 var(--mono); background: var(--panel); border-radius: 12px; padding: 12px 14px; overflow: auto; max-height: 300px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.navi .n .gira { display: inline-block; vertical-align: -1px; width: 10px; height: 10px; }
+@keyframes gira { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (prefers-reduced-transparency: reduce) {
   .group, .dtool, .actions .in { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg); }
@@ -684,10 +753,11 @@ button.cell:active { transform: scale(.92); }
       <button class="navi" data-view="resumen">Inicio</button>
       <button class="navi" data-view="avisos" aria-describedby="npend">Avisos<span class="n num" id="npend" aria-hidden="true"></span></button>
       <button class="navi" data-view="cobertura">Cobertura</button>
+      <button class="navi" data-view="auditar" aria-describedby="naud">Nueva auditoría<span class="n num" id="naud" aria-hidden="true"></span></button>
     </nav>
     <div class="topr">
       <div class="tprog" id="topprog" hidden></div>
-      <p class="demo" id="demo-note" hidden title="Abre la carpeta salidas de una ejecución (Exportar → Abrir carpeta) para ver datos reales.">Datos de demostración</p>
+      <p class="demo" id="demo-note" hidden title="Abre la carpeta salidas de una ejecución (Exportar → Abrir resultados) para ver datos reales.">Datos de demostración</p>
       <label class="who" title="Tu nombre firma cada decisión"><span class="avatar" id="avatar" aria-hidden="true"></span><span class="sr">Revisor</span><input id="revisor" name="revisor" type="text" placeholder="Tu nombre" autocomplete="name" spellcheck="false"></label>
       <button class="btn tema" id="tema" type="button"></button>
       <details class="menu" id="menu">
@@ -697,7 +767,7 @@ button.cell:active { transform: scale(.92); }
           <button class="btn mi" id="entregar" hidden title="Escribe respuestas_revisado.csv y respuestas_entrega_revisado.csv con las decisiones guardadas en el servidor"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12 5v8.5H4z"/><path d="M6 9.5l1.5 1.5L10.5 8"/></svg>Generar entrega revisada…<small>Los CSV revisados, con lo guardado en el servidor.</small></button>
           <a class="btn mi" id="informe" hidden href="api/informe.html" target="_blank" rel="noopener"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5L8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg>Informe con tus decisiones<small>Se abre en otra pestaña.</small></a>
           <div class="sepm" role="separator"></div>
-          <button class="btn mi" id="abrir" title="Abrir la carpeta salidas de una ejecución"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg>Abrir carpeta…<small>La carpeta salidas de otra ejecución, o arrástrala aquí.</small></button>
+          <button class="btn mi" id="abrir" title="Abrir la carpeta salidas de una ejecución"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg>Abrir resultados…<small>La carpeta salidas de otra ejecución, o arrástrala aquí.</small></button>
           <input id="carpeta" type="file" webkitdirectory multiple hidden>
         </div>
       </details>
@@ -784,7 +854,19 @@ const quieto = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento: solo en memoria */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* sin almacenamiento */ } },
 };
+// Huella corta de un texto (el informe.json de una ejecución): SHA-256 si el navegador lo da; si no, FNV-1a
+async function huella(texto) {
+  try {
+    const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+    return [...new Uint8Array(b)].slice(0, 12).map((x) => x.toString(16).padStart(2, "0")).join("");
+  } catch {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < texto.length; i++) { h ^= texto.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return "f" + h.toString(16).padStart(8, "0") + texto.length.toString(16);
+  }
+}
 // Aviso flotante. Con `accion` ({ texto, fn }) lleva un botón, como «Deshacer» tras aprobar o rechazar.
 function toast(msg, accion) {
   const t = $("#toast");
@@ -869,10 +951,15 @@ const S = {
   plegadas: new Set([].concat(store.get("veld:plegadas", [])).filter((x) => typeof x === "string")),  // tarjetas de Inicio plegadas
 };
 
-function preparar(informe, documentos, base, fuente) {
+// `ejecucion` identifica la ejecución que se enseña («<carpeta servida>:<huella de informe.json>», «carpeta:…» o
+// «demo:…»): las decisiones de este navegador van aparte por ejecución, porque la clave documento | ubicación | tipo se
+// repite entre ejecuciones (y sha256_documento también, si se auditan los mismos PDF).
+function preparar(informe, documentos, base, fuente, ejecucion) {
   S.informe = informe; S.documentos = documentos || []; S.base = base || {}; S.fuente = fuente;
-  S.claveLocal = "veld:decisiones:" + (informe.sha256_documento || "x");
+  S.ejecucion = ejecucion;
+  S.claveLocal = "veld:decisiones:" + ejecucion;
   S.local = store.get(S.claveLocal, {});
+  adoptarAntiguas(informe);
   // índice como src/informe.indexar
   const idx = new Map(), docsDe = new Map();
   for (const r of informe.requisitos) {
@@ -924,6 +1011,25 @@ function preparar(informe, documentos, base, fuente) {
   $("#informe").title = TITULO_INFORME;
   S.sel = null; S.entrar = true;
   render();
+}
+// Decisiones guardadas antes de separarlas por ejecución (bajo «veld:decisiones:<sha256_documento>», igual para todas
+// las ejecuciones de los mismos PDF). Una es de esta ejecución si el revision.json de esta ejecución tiene esa misma
+// decisión: mismo estado y revisor, y fecha a menos de 2 minutos (la fecha la pone el servidor al recibirla). Esas pasan
+// a esta ejecución; las demás se quedan donde estaban, sin enseñarse ni enviarse a ningún revision.json.
+function adoptarAntiguas(informe) {
+  const k = "veld:decisiones:" + (informe.sha256_documento || "x"), viejas = store.get(k, null);
+  if (!viejas || typeof viejas !== "object" || k === S.claveLocal) return;
+  const igual = (a, b) => a === b || (["aprobado", "corregido"].includes(a) && ["aprobado", "corregido"].includes(b));
+  const mia = (d, s) => d && s && igual(d.estado, s.estado) && d.revisor === s.revisor
+    && Math.abs(Date.parse(d.fecha) - Date.parse(s.fecha)) <= 120000;
+  const resto = {};
+  let n = 0;
+  for (const [c, d] of Object.entries(viejas)) {
+    if (mia(d, S.base[c])) { if (!(c in S.local)) S.local[c] = d; n++; } else resto[c] = d;
+  }
+  if (!n) return;
+  store.set(S.claveLocal, S.local);
+  if (Object.keys(resto).length) store.set(k, resto); else store.del(k);
 }
 function clausulaPrincipal(h) {
   if (h.clausula) return h.clausula;
@@ -985,12 +1091,27 @@ async function sincronizar(it, estado, revisor = "", comentario = "") {
   try {
     // Solo el rechazo del propio fetch es «sin conexión»; cualquier otro fallo enseña su mensaje
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
+      body: escritura({ id: it.h.id, documento: it.h.documento || it.documento, estado, revisor, comentario }) })
       .catch(() => { throw new Error("Sin conexión con el servidor: la decisión queda solo en este navegador"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);
     return true;
   } catch (e) { toast(e.message); return false; }
+}
+// Lo que escribe en el servidor lleva la ejecución que tiene cargada la página (la cabecera X-Veld-Ejecucion de su
+// informe.json). Si el servidor sirve ya otra, responde 409 con «recargar» sin escribir nada: se avisa con un botón
+// para recargar (no se recarga sola, para no perder lo que se esté escribiendo).
+const escritura = (o) => JSON.stringify({ ...o, ejecucion: S.ejecucion });
+function cambiada(r, c) {
+  if (r.status !== 409 || !c || !c.recargar) return "";
+  if (!$("#cambiada")) {
+    const d = Object.assign(document.createElement("div"), { id: "cambiada", className: "alerta mal cambiada" });
+    d.setAttribute("role", "alert");
+    d.innerHTML = `<span>${esc(c.error)}. Lo que decidas ahora no se guarda en el servidor.</span> <button class="btn primary" type="button">Recargar</button>`;
+    d.querySelector("button").addEventListener("click", () => location.reload());
+    document.body.append(d);
+  }
+  return c.error;
 }
 function exportar() {
   const todas = { ...S.base };
@@ -1054,9 +1175,9 @@ async function generarEntrega() {
   ENTREGA.estado = "enviando"; ENTREGA.error = ""; pintarEntrega();
   try {
     const r = await fetch("api/entrega", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
+      body: escritura({ alcance: ENTREGA.alcance }) }).catch(sinConexion);
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);  // 400, 404 y 409 traen su frase
     Object.assign(ENTREGA, { estado: "hecho", resultado: c });
   } catch (e) { Object.assign(ENTREGA, { estado: "listo", error: e.message }); }
   pintarEntrega();
@@ -1106,6 +1227,7 @@ function renderSide() {
   const avisos = S.items.filter(esAviso);
   const pend = avisos.filter((it) => estadoDe(it) === "pendiente").length, rev = avisos.length - pend;
   $("#npend").textContent = pend ? fmt(pend) : "";
+  pintarNav();
   document.querySelectorAll(".nav [data-view]").forEach((b) => {
     if (b.dataset.view === S.view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
@@ -1190,7 +1312,7 @@ function cambiarTema() {
 // ---------------------------------------------------------------- vistas
 function render() {
   renderSide();
-  ({ resumen: vResumen, avisos: vAvisos, cobertura: vCobertura })[S.view]?.();
+  ({ resumen: vResumen, avisos: vAvisos, cobertura: vCobertura, auditar: vAuditar }[S.view] || vResumen)();
   S.entrar = false;
 }
 function ir(view, filtros) {
@@ -1581,10 +1703,10 @@ async function guardarCorreccion(it, lista) {
   boton.disabled = true; err.hidden = true;
   try {
     const r = await fetch("api/revision", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
+      body: escritura({ id: it.h.id, documento: it.h.documento || it.documento, estado: "corregido", revisor, comentario, correccion }) })
       .catch(() => { throw new Error("Sin conexión con el servidor: la corrección no se ha guardado"); });
     const c = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
+    if (!r.ok) throw new Error(cambiada(r, c) || c.error || `El servidor ha respondido ${r.status}`);  // 400 y 409 traen su frase
     const { clave, ...d } = c;  // lo que ha guardado el servidor (si no cambia nada de verdad, queda «aprobado»)
     S.local[it.clave] = d; store.set(S.claveLocal, S.local);
     toast(d.estado === "corregido" ? "Aviso corregido: lo verás en Revisados" : "Sin cambios reales: aviso aprobado");
@@ -1709,10 +1831,10 @@ async function pedirAyuda(it, modo) {
   let r;
   try {
     r = await fetch("api/ayuda", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: it.h.id, modo, documento: it.documento }) });
+      body: escritura({ id: it.h.id, modo, documento: it.documento }) });
   } catch { throw new Error("No se ha podido contactar con el asistente. La revisión sigue funcionando sin él."); }
   const cuerpo = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(cuerpo.error || "El asistente no ha podido responder ahora. La revisión sigue funcionando.");
+  if (!r.ok) throw new Error(cambiada(r, cuerpo) || cuerpo.error || "El asistente no ha podido responder ahora. La revisión sigue funcionando.");
   return cuerpo;
 }
 // Lo que cambia entre «sustituye» y «por», sin repetir lo que se queda igual a los lados
@@ -1773,16 +1895,519 @@ async function ayudar(it, modo) {
   $("#alcom")?.addEventListener("click", () => { const i = $("#comentario"); i.value = "Corrección propuesta: " + propuesta; i.focus(); toast("Añadida al comentario"); });
 }
 
+// ---------------------------------------------------------------- nueva auditoría (contrato v1.4, §10)
+// Solo con web/servidor.py (S.api: GET api/estado responde con «servicios»). Tres pasos:
+// 1. Elegir PDF (archivos, carpeta o arrastrar) y subirlos a un lote del servidor, unos pocos a la vez.
+// 2. La criba del lote (src/criba.py: solo la portada, sin Azure) y qué se audita, con las opciones.
+// 3. El grafo en un subproceso del servidor, con su progreso (GET api/ejecucion) y el botón para cancelarlo.
+// Al terminar bien, el servidor sirve esa ejecución: la página la vuelve a cargar y lleva al Resumen.
+const LIMITES = { archivo: 50 * 1024 * 1024, lote: 500 * 1024 * 1024, archivos: 500, ruta: 400, niveles: 8 };  // web/analisis.py
+const A_LA_VEZ = 3;  // subidas en paralelo
+const SONDEO_MS = 1500;
+const ETAPA = { criba: "Criba", extractor: "Lectura de los PDF", salud: "Salud de la lectura", auditor: "Auditor IA",
+  figuras: "Lectura de figuras", reglas: "Reglas en código", trazabilidad: "Comprobación de las citas", critico: "Revisión crítica",
+  revision_humana: "Revisión humana", informe: "Informe y CSV" };  // src/grafo.ETAPAS, con la criba delante
+const NIVEL = { norma: "Norma", estandar: "Estándar", lista_maestra: "Lista maestra", politica: "Política", procedimiento: "Procedimiento",
+  especificacion: "Especificación", registro: "Registro", otro: "Otro" };  // src/esquemas.Nivel
+const RESERVADOS = new Set(["con", "prn", "aux", "nul", "conin$", "conout$",
+  ...[..."0123456789\u00b9\u00b2\u00b3"].flatMap((i) => ["com" + i, "lpt" + i])]);  // web/analisis.RESERVADOS
+const BIDI = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/;  // web/analisis.BIDI: controles de dirección
+const reservado = (p) => RESERVADOS.has(p.split(".")[0].replace(/[ .]+$/, "").toLowerCase());  // también «con .pdf»
+const LARGA_WINDOWS = "La ruta del archivo es demasiado larga para Windows: acorta los nombres o quita subcarpetas";
+const OPC = { auditor: true, figuras: true };  // lo elegido en «Cómo se audita»; se conserva entre auditorías
+const nuevaAuditoria = () => ({ paso: "elegir", elegidos: new Map(), lote: null, subida: null, criba: null, marcados: new Set(),
+  ejec: null, error: "", avisos: [], tiempos: {}, lanzando: false, cancelando: false, sinConexion: false, sondeo: null, reloj: null });
+let A = nuevaAuditoria();
+
+const MB = 1024 * 1024;
+const decimal = (n) => new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(n);
+const tamano = (n) => (n < MB ? `${fmt(Math.max(1, Math.round(n / 1024)))} KB` : `${decimal(n / MB)} MB`);
+const segundos = (ms) => `${decimal(ms / 1000)} s`;
+function duracion(s) { s = Math.max(0, Math.round(s)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; }
+async function pedir(ruta, cuerpo) {  // POST en JSON a la API; si falla, Error con la frase del servidor
+  const r = await fetch(ruta, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo || {}) })
+    .catch(sinConexion);
+  const c = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(c.error || `El servidor ha respondido ${r.status}`);
+  return c;
+}
+const pintarAuditar = () => { renderSide(); if (S.view === "auditar") vAuditar(); };
+
+// --- paso 1: elegir y subir
+// La frase de web/analisis.limpiar_ruta si el servidor rechazaría la ruta, o null: lo que rechazaría no se manda
+function motivoRuta(ruta) {
+  if (!ruta || ruta.length > LIMITES.ruta) return "Ruta del archivo vacía o demasiado larga";
+  if (/[\x00-\x1f\x7f]/.test(ruta)) return "La ruta del archivo tiene caracteres de control";
+  if (BIDI.test(ruta)) return "La ruta del archivo tiene caracteres que cambian la dirección del texto";
+  ruta = ruta.replace(/\\/g, "/");
+  if (ruta.startsWith("/")) return "La ruta del archivo tiene que ser relativa al lote";
+  const partes = ruta.split("/").filter(Boolean);
+  if (!partes.length || partes.length > LIMITES.niveles) return `La ruta del archivo no puede tener más de ${LIMITES.niveles - 1} subcarpetas`;
+  for (const p of partes) {
+    if (p === "." || p === "..") return "La ruta del archivo no puede tener «.» ni «..»";
+    if (/[<>:"|?*]/.test(p)) return 'La ruta del archivo tiene caracteres no válidos (< > : " | ? *)';
+    if (p !== p.replace(/[ .]+$/, "") || p !== p.replace(/^ +/, "")) return "Un nombre de la ruta empieza por espacio o acaba en espacio o punto";
+    if (reservado(p)) return `«${p}» es un nombre reservado en Windows`;
+    if (p.startsWith(".") || p === "__MACOSX") return "La ruta del archivo tiene una carpeta o un archivo oculto";
+    if (new TextEncoder().encode(p).length > 255) return "Un nombre de la ruta es demasiado largo";
+  }
+  if (!/\.pdf$/i.test(partes[partes.length - 1])) return "Solo se suben archivos .pdf";
+  return null;
+}
+// Por qué no se sube un archivo, o null si se sube: primero lo que se ignora sin más (ocultos, __MACOSX, lo que no es
+// .pdf), luego los nombres que el servidor rechazaría y los límites de tamaño de web/analisis.subir, con su frase
+function motivoArchivo(ruta, bytes) {
+  const partes = ruta.split("/").filter(Boolean);
+  if (partes.some((p) => p.startsWith(".") || p === "__MACOSX")) return "oculto o de sistema";
+  if (!/\.pdf$/i.test(partes[partes.length - 1] || "")) return "no es .pdf";
+  const m = motivoRuta(ruta);
+  if (m) return m;
+  if (!bytes) return "El archivo está vacío";
+  if (bytes > LIMITES.archivo) return `El archivo pasa de ${LIMITES.archivo / MB} MB`;
+  return null;
+}
+// Un PDF dentro de una carpeta oculta (que empieza por punto) o de __MACOSX, sin empezar él por punto: la página no lo
+// sube, pero `python -m src.grafo` sobre esa carpeta sí lo auditaría (src/rutas.listar_pdf), y avisa en el log
+const enCarpetaOculta = (ruta) => {
+  const partes = ruta.split("/").filter(Boolean), nombre = partes.pop() || "";
+  return /\.pdf$/i.test(nombre) && !nombre.startsWith(".") && partes.some((p) => p.startsWith(".") || p === "__MACOSX");
+};
+const CLI_OCULTAS = "Los PDF de carpetas ocultas o de __MACOSX no se suben, pero la línea de comandos (python -m src.grafo) sí los auditaría; solo deja fuera los archivos que empiezan por punto.";
+const subibles = () => [...A.elegidos.values()].filter((x) => !x.motivo);
+function limiteLote() {  // la frase si el lote no cabe en el servidor, o ""
+  const xs = subibles(), bytes = xs.reduce((s, x) => s + x.tamano, 0);
+  if (xs.length > LIMITES.archivos) return `El lote pasaría de ${fmt(LIMITES.archivos)} archivos (${fmt(xs.length)} PDF elegidos): elige menos`;
+  if (bytes > LIMITES.lote) return `El lote pasaría de ${LIMITES.lote / MB} MB (${tamano(bytes)} elegidos): elige menos`;
+  return "";
+}
+function anadir(lista) {  // [{ file, ruta }] de un input o de lo soltado; la misma ruta otra vez sustituye a la anterior
+  if (A.paso !== "elegir" || A.subida?.enMarcha) return;
+  for (const { file, ruta } of lista) {
+    const r = String(ruta || file.name).replace(/\\/g, "/").replace(/^\/+/, "");
+    A.elegidos.set(r.toLowerCase(), { file, ruta: r, tamano: file.size, motivo: motivoArchivo(r, file.size), estado: "pendiente", error: "" });
+  }
+  A.error = "";
+  pintarEleccion();
+}
+// Lo soltado: carpetas enteras (webkitGetAsEntry, recursivo) o archivos sueltos. Las entradas se piden durante el
+// evento: después, dataTransfer ya no las da.
+function soltar(e) {
+  $("#zona")?.classList.remove("sobre");
+  if (A.paso !== "elegir" || A.subida?.enMarcha || !e.dataTransfer) return;
+  const entradas = [...(e.dataTransfer.items || [])].filter((i) => i.kind === "file").map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  const sueltos = [...e.dataTransfer.files].map((f) => ({ file: f, ruta: f.name }));
+  (entradas.length ? leerEntradas(entradas) : Promise.resolve(sueltos)).then(anadir)
+    .catch(() => toast("No se ha podido leer lo que has soltado: prueba con «Elegir carpeta…»"));
+}
+async function leerEntradas(entradas) {
+  const out = [];
+  const leerCarpeta = (dir) => new Promise((ok, mal) => {
+    const lector = dir.createReader(), todo = [];
+    const sigue = () => lector.readEntries((xs) => { if (!xs.length) ok(todo); else { todo.push(...xs); sigue(); } }, mal);  // da de 100 en 100
+    sigue();
+  });
+  async function recorrer(x) {
+    if (x.isFile) out.push({ file: await new Promise((ok, mal) => x.file(ok, mal)), ruta: x.fullPath.replace(/^\/+/, "") });
+    else if (x.isDirectory) for (const y of await leerCarpeta(x)) await recorrer(y);
+  }
+  for (const x of entradas) await recorrer(x);
+  return out;
+}
+async function subir() {
+  if (A.subida?.enMarcha || limiteLote()) return;
+  const yo = A, todos = subibles(), cola = todos.filter((x) => x.estado !== "subido");
+  if (!cola.length) return cribar();
+  const hechos = todos.filter((x) => x.estado === "subido");
+  const U = A.subida = { enMarcha: true, parada: false, total: todos.length, hechos: hechos.length, xhrs: new Set(), inicio: performance.now(),
+    bytes: todos.reduce((s, x) => s + x.tamano, 0), cargado: new Map(hechos.map((x) => [x, x.tamano])) };
+  A.error = "";
+  pintarEleccion();
+  try { if (!A.lote) { const l = await pedir("api/lotes"); A.lote = l.id; A.maxRuta = l.max_ruta ?? LIMITES.ruta; } }
+  catch (e) { A.subida = null; A.error = e.message; pintarEleccion(); return; }
+  let i = 0;
+  const trabajar = async () => { while (!U.parada && i < cola.length) await subirUno(cola[i++], U); };
+  await Promise.all(Array.from({ length: Math.min(A_LA_VEZ, cola.length) }, trabajar));
+  U.enMarcha = false;
+  yo.tiempos.subida = (yo.tiempos.subida || 0) + performance.now() - U.inicio;
+  if (yo !== A) return;
+  if (!U.parada && todos.some((x) => x.estado === "subido")) return cribar();
+  pintarEleccion();
+}
+// Un PDF con XMLHttpRequest (da el progreso de la subida y se puede abortar). Si falla, la frase del servidor.
+function subirUno(x, U) {
+  // Lo que no cabe en MAX_PATH dentro de la carpeta del lote (max_ruta, en unidades UTF-16 como .length): no se manda
+  if (A.maxRuta != null && x.ruta.length > A.maxRuta) {
+    x.estado = "error"; x.error = LARGA_WINDOWS; U.hechos++; pintarEleccion(); return Promise.resolve();
+  }
+  return new Promise((listo) => {
+    const xhr = new XMLHttpRequest();
+    U.xhrs.add(xhr); x.estado = "subiendo"; x.error = "";
+    const acabar = (estado, error = "") => {
+      U.xhrs.delete(xhr); x.estado = estado; x.error = error;
+      if (estado === "pendiente") U.cargado.delete(x); else { U.cargado.set(x, x.tamano); U.hechos++; }
+      if (estado === "error") pintarEleccion(); else pintarSubida();
+      listo();
+    };
+    xhr.upload.onprogress = (e) => { U.cargado.set(x, e.loaded); pintarSubida(); };
+    xhr.onload = () => {
+      let c = {};
+      try { c = JSON.parse(xhr.responseText); } catch { /* sin JSON */ }
+      if (xhr.status === 200) acabar("subido"); else acabar("error", c.error || `El servidor ha respondido ${xhr.status}`);
+    };
+    xhr.onerror = () => acabar("error", "Sin conexión con el servidor");
+    xhr.onabort = () => acabar("pendiente");
+    xhr.open("PUT", `api/lotes/${encodeURIComponent(A.lote)}/archivos?ruta=${encodeURIComponent(x.ruta)}`);
+    xhr.setRequestHeader("Content-Type", "application/pdf");
+    xhr.send(x.file);
+  });
+}
+function pararSubida() { const U = A.subida; if (!U?.enMarcha) return; U.parada = true; for (const x of [...U.xhrs]) x.abort(); }
+function progresoSubida() {
+  const U = A.subida, hecho = [...U.cargado.values()].reduce((s, n) => s + n, 0), p = U.bytes ? Math.min(100, Math.round((hecho / U.bytes) * 100)) : 0;
+  return { p, txt: `${fmt(U.hechos)} de ${plural(U.total, "PDF", "PDF")} · ${tamano(hecho)} de ${tamano(U.bytes)}` };
+}
+function pintarSubida() {
+  const b = $("#subida-barra");
+  if (!b || !A.subida) return;
+  const { p, txt } = progresoSubida();
+  b.setAttribute("aria-valuenow", p); b.firstElementChild.style.width = p + "%"; $("#subida-txt").textContent = txt;
+}
+function fallosHTML() {
+  const fallos = [...A.elegidos.values()].filter((x) => x.estado === "error");
+  return fallos.length ? `<div class="alerta mal" role="alert"><b>${fallos.length === 1 ? "1 archivo no se ha subido" : fmt(fallos.length) + " archivos no se han subido"}:</b>
+    <ul>${fallos.map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.error)}</li>`).join("")}</ul></div>` : "";
+}
+function eleccionHTML() {
+  const todos = [...A.elegidos.values()], U = A.subida;
+  const error = A.error ? `<div class="alerta mal" role="alert">${esc(A.error)}</div>` : "";
+  if (!todos.length) return error;
+  const ok = todos.filter((x) => !x.motivo), fuera = todos.filter((x) => x.motivo), limite = limiteLote();
+  const bytes = ok.reduce((s, x) => s + x.tamano, 0), subidos = ok.filter((x) => x.estado === "subido").length;
+  const porMotivo = {};
+  for (const x of fuera) porMotivo[x.motivo] = (porMotivo[x.motivo] || 0) + 1;
+  const grandes = fuera.filter((x) => /^El archivo/.test(x.motivo));
+  let pie;
+  if (U?.enMarcha) {
+    const { p, txt } = progresoSubida();
+    pie = `<div class="prog num" style="margin:0"><div class="progress brand" id="subida-barra" role="progressbar" aria-label="Subida de los PDF" aria-valuemin="0"
+      aria-valuemax="100" aria-valuenow="${p}"><i style="width:${p}%"></i></div><span id="subida-txt">${txt}</span></div>
+      <div class="pie"><button class="btn" id="parar">Parar la subida</button></div>`;
+  } else if (U?.parada) {
+    pie = `<p class="cuenta num" role="status">Subida parada: ${fmt(subidos)} de ${plural(ok.length, "PDF subido", "PDF subidos")}.</p>
+      <div class="pie"><button class="btn quiet izq" id="vaciar">Empezar de nuevo</button>
+        ${subidos ? `<button class="btn" id="cribar">Cribar ${plural(subidos, "el subido", "los subidos")}</button>` : ""}
+        <button class="btn primary" id="subir">Seguir subiendo</button></div>`;
+  } else {
+    pie = `<div class="pie"><button class="btn quiet izq" id="vaciar">Quitar todo</button>
+      <button class="btn primary big" id="subir" ${!ok.length || limite ? "disabled" : ""}>${ok.length ? `Subir y cribar ${plural(ok.length, "PDF", "PDF")} (${tamano(bytes)})` : "Ningún PDF que subir"}</button></div>`;
+  }
+  return `<p class="cuenta num" role="status">${plural(todos.length, "archivo", "archivos")}, ${plural(ok.length, "PDF", "PDF")}${fuera.length ? "; el resto se ignora" : ""}.</p>
+    ${fuera.length ? `<details><summary>${ICO.more}Qué se ignora: ${Object.entries(porMotivo).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([m, n]) => `${fmt(n)} ${esc(m)}`).join(" · ")}</summary>
+      <ul>${fuera.slice(0, 300).map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.motivo)}</li>`).join("")}${fuera.length > 300 ? `<li>y ${fmt(fuera.length - 300)} más</li>` : ""}</ul>
+      ${fuera.some((x) => enCarpetaOculta(x.ruta)) ? `<p class="cli">${CLI_OCULTAS}</p>` : ""}</details>` : ""}
+    ${grandes.length ? `<div class="alerta" role="alert"><b>${grandes.length === 1 ? "1 PDF no se puede subir" : fmt(grandes.length) + " PDF no se pueden subir"}:</b>
+      <ul>${grandes.map((x) => `<li><span translate="no">${esc(x.ruta)}</span>: ${esc(x.motivo)}</li>`).join("")}</ul></div>` : ""}
+    ${limite ? `<div class="alerta mal" role="alert">${esc(limite)}</div>` : ""}
+    ${fallosHTML()}${error}${pie}`;
+}
+function pintarEleccion() {
+  const el = $("#eleccion");
+  if (S.view !== "auditar" || !el) return;
+  el.innerHTML = eleccionHTML();
+  const ocupado = Boolean(A.subida?.enMarcha);
+  for (const id of ["#elegir-pdf", "#elegir-carpeta"]) { const b = $(id); if (b) b.disabled = ocupado; }
+  $("#subir")?.addEventListener("click", subir);
+  $("#parar")?.addEventListener("click", pararSubida);
+  $("#cribar")?.addEventListener("click", cribar);
+  $("#vaciar")?.addEventListener("click", () => { A = nuevaAuditoria(); vAuditar(); });
+}
+
+// --- paso 2: la criba
+async function cribar() {
+  const yo = A;
+  A.paso = "cribando"; A.error = ""; pintarAuditar();
+  const t = performance.now();
+  try {
+    const c = await pedir(`api/lotes/${encodeURIComponent(A.lote)}/criba`);
+    if (yo !== A) return;
+    A.criba = c; A.tiempos.criba = performance.now() - t;
+    A.marcados = new Set(c.entradas.filter((e) => e.auditable && e.decision === "auditar").map((e) => e.ruta));
+    A.paso = "criba";
+  } catch (e) { if (yo !== A) return; A.paso = "elegir"; A.error = e.message; }
+  pintarAuditar();
+}
+function cuentas() {
+  const es = A.criba.entradas, si = es.filter((e) => A.marcados.has(e.ruta)), no = es.filter((e) => !A.marcados.has(e.ruta));
+  const pag = (xs) => xs.reduce((s, e) => s + (e.paginas || 0), 0);
+  return { docs: si.length, paginas: pag(si), ocr: pag(si.filter((e) => e.escaneado)), fuera: no.length, ahorro: pag(no) };
+}
+function cuentasHTML() {
+  const c = cuentas();
+  return `<div><span class="k">Se auditan</span><span class="v">${plural(c.docs, "documento", "documentos")} · ${plural(c.paginas, "página", "páginas")}</span></div>
+    <div><span class="k">Irán al OCR</span><span class="v">${plural(c.ocr, "página escaneada", "páginas escaneadas")}</span></div>
+    <div><span class="k">Se ahorran (no se auditan)</span><span class="v">${plural(c.fuera, "PDF", "PDF")} · ${plural(c.ahorro, "página", "páginas")}</span></div>`;
+}
+// Por qué «En LISTA-DOC» no dice sí ni no (en_lista null en src/criba.py)
+function porQueSinLista(e) {
+  const lm = A.criba && A.criba.lista_maestra;
+  if (lm && e.codigo === lm && e.nivel === "lista_maestra") return "Es la lista maestra";
+  return lm ? "No se ha cruzado con la lista maestra (sin código, descartado o lista ilegible)" : "No hay lista maestra en el lote";
+}
+function filaCriba(e) {
+  const m = A.marcados.has(e.ruta);
+  const casilla = e.auditable ? `<input type="checkbox" data-ruta="${esc(e.ruta)}" ${m ? "checked" : ""} aria-label="Auditar ${esc(e.archivo)}">`
+    : `<span class="sr">No se puede auditar</span>`;
+  const lista = e.en_lista == null ? `<span title="${esc(porQueSinLista(e))}">—</span>` : e.en_lista ? "Sí" : "No";
+  return `<tr class="${m ? "" : "fuera"}"><td>${casilla}</td><td class="arch" translate="no">${esc(e.archivo)}</td>
+    <td class="carp" translate="no">${e.carpeta ? esc(e.carpeta).replace(/\//g, "/<wbr>") : "—"}</td><td class="cod" translate="no">${esc(e.codigo || "—")}</td><td>${esc(NIVEL[e.nivel] || e.nivel || "—")}</td>
+    <td class="n num">${e.paginas ? fmt(e.paginas) : "—"}</td><td>${e.escaneado ? "Sí" : "No"}</td><td>${lista}</td>
+    <td class="mot${e.decision === "dudoso" ? " dud" : ""}">${esc(e.motivo)}</td></tr>`;
+}
+function opcionesHTML() {
+  const sv = S.servicios || {};
+  const op = (k, t, si, no, hay) => `<label class="${hay ? "" : "off"}"><input type="checkbox" id="op-${k}" ${hay && OPC[k] ? "checked" : ""} ${hay ? "" : "disabled"}
+    aria-labelledby="op-${k}-t" aria-describedby="op-${k}-d"><b id="op-${k}-t">${t}</b><small id="op-${k}-d">${hay ? si : no}</small></label>`;
+  return `<fieldset class="opciones"><legend>Cómo se audita</legend>
+    ${op("auditor", "Auditor IA", "Lee cada requisito con el chat de Azure OpenAI y lo compara con Part-IS. Sin él se audita solo con las reglas en código: más rápido y sin coste.",
+      "No disponible: falta configurar el chat de Azure OpenAI en .env. Se audita solo con las reglas en código.", sv.chat)}
+    ${op("figuras", "Lectura de figuras", "Mira los diagramas y las figuras con el modelo de visión de Azure OpenAI.",
+      "No disponible: falta configurar la visión de Azure OpenAI en .env. Las figuras no se miran.", sv.vision)}
+  </fieldset>`;
+}
+function botonAuditar() {
+  return A.lanzando ? "Lanzando…" : A.marcados.size ? `Auditar ${plural(A.marcados.size, "documento", "documentos")}` : "Marca algún documento";
+}
+function avisoOcr() {
+  const n = cuentas().ocr;
+  return n && !(S.servicios || {}).ocr ? `<div class="alerta" role="note">El OCR de Azure no está configurado en .env: ${plural(n, "página escaneada", "páginas escaneadas")}
+    se ${n === 1 ? "leerá" : "leerán"} sin él y pueden quedarse sin texto.</div>` : "";
+}
+function cribaHTML() {
+  const c = A.criba, es = c.entradas;
+  return `<h1>Qué se audita</h1>
+    <p class="sub">Veld ha mirado la portada de ${plural(es.length, "PDF", "PDF")}${A.tiempos.criba != null ? ` en ${segundos(A.tiempos.criba)}` : ""}, sin Azure.
+      Lo que se audita va marcado y lo dudoso, sin marcar. Lo demás no tiene casilla: no se abre, no es un PDF, es una copia de otro o no tiene código.</p>
+    ${fallosHTML()}
+    ${c.avisos.length ? `<div class="alerta" role="note"><b>Avisos del lote</b><ul>${c.avisos.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
+    <div class="cuentas num" id="cuentas" aria-live="polite">${cuentasHTML()}</div>
+    <div class="tabla-wrap"><table class="criba"><caption class="sr">Criba del lote: un PDF por fila</caption>
+      <thead><tr><th scope="col">Auditar</th><th scope="col">Archivo</th><th scope="col">Carpeta</th><th scope="col">Código</th><th scope="col">Nivel</th>
+        <th scope="col" class="n">Páginas</th><th scope="col">Escaneado</th><th scope="col">En <span translate="no">${esc(c.lista_maestra || "LISTA-DOC")}</span></th>
+        <th scope="col">Motivo</th></tr></thead>
+      <tbody id="filas">${es.map(filaCriba).join("")}</tbody></table></div>
+    ${opcionesHTML()}
+    <div id="aviso-ocr">${avisoOcr()}</div>
+    ${A.error ? `<div class="alerta mal" role="alert" style="margin-top:18px">${esc(A.error)}</div>` : ""}
+    <div class="pie"><button class="btn quiet izq" id="volver">Elegir otros PDF</button>
+      <button class="btn primary big" id="auditar" ${!A.marcados.size || A.lanzando ? "disabled" : ""}>${botonAuditar()}</button></div>`;
+}
+async function lanzar() {
+  if (A.lanzando || !A.marcados.size) return;
+  const yo = A, sv = S.servicios || {};
+  A.lanzando = true; A.error = ""; pintarAuditar();
+  try {
+    const r = await pedir(`api/lotes/${encodeURIComponent(A.lote)}/auditar`, {
+      archivos: A.criba.entradas.filter((e) => A.marcados.has(e.ruta)).map((e) => e.ruta),  // en el orden de la criba
+      auditor: OPC.auditor && Boolean(sv.chat), figuras: OPC.figuras && Boolean(sv.vision) });
+    if (yo !== A) return;
+    Object.assign(A, { ejec: r, avisos: r.avisos || [], paso: "ejecucion" });
+  } catch (e) { A.error = e.message; }
+  A.lanzando = false;
+  pintarAuditar();
+  if (A.paso === "ejecucion") sondear();
+}
+
+// --- paso 3: la ejecución
+function etapasDe(r) {
+  const lista = r.etapas && r.etapas.length ? [...r.etapas] : Object.keys(ETAPA).filter((k) => k !== "criba");
+  if (!lista.includes("criba")) lista.unshift("criba");  // la criba ya está hecha en el paso 2
+  return lista;
+}
+function transcurrido() {
+  const r = A.ejec || {}, t = Date.parse(r.inicio || "");
+  return duracion(Number.isNaN(t) || r.estado !== "en_curso" ? r.segundos || 0 : (Date.now() - t) / 1000);
+}
+function etapasHTML(r, parada) {
+  const lista = etapasDe(r), i = Math.max(1, lista.indexOf(r.etapa));
+  const nota = (k) => (k === "criba" ? "hecha en el paso 2" : k === "auditor" && r.auditor === false ? "desactivado"
+    : k === "figuras" && r.figuras === false ? "desactivada" : "");
+  return `<ol class="etapas" aria-label="Etapas de la auditoría">${lista.map((k, j) => {
+    const c = j < i ? "hecha" : j === i ? "ahora" : "pend";
+    const icono = c === "hecha" ? ICO.ok : c === "ahora" ? (parada ? `<span style="color:var(--no)">${ICO.x}</span>` : '<i class="gira"></i>') : "";
+    const estado = c === "hecha" ? "hecha" : c === "ahora" ? (parada ? "parada aquí" : "en curso") : "pendiente";
+    return `<li class="${c}" ${c === "ahora" ? 'aria-current="step"' : ""}><span class="st" aria-hidden="true">${icono}</span>${esc(ETAPA[k] || k)}
+      <span class="sr">: ${estado}</span>${nota(k) ? `<span class="nota">${esc(nota(k))}</span>` : ""}</li>`;
+  }).join("")}</ol>`;
+}
+// orden/total de la barra, como la lista de etapas: si progreso.json no trae la criba, cuenta como hecha delante
+function cuentaEtapas(r) {
+  if (!r.total) return { orden: 1, total: etapasDe(r).length };  // arrancando: solo está hecha la criba
+  return (r.etapas || []).includes("criba") ? { orden: r.orden || 0, total: r.total } : { orden: (r.orden || 0) + 1, total: r.total + 1 };
+}
+function estadoEjecucionHTML() {
+  const r = A.ejec || {}, { orden, total } = cuentaEtapas(r);
+  const p = Math.round((orden / total) * 100);
+  const ahora = r.etapa ? `Etapa ${fmt(orden)} de ${fmt(total)}: ${ETAPA[r.etapa] || r.etapa}` : "Arrancando el grafo…";
+  return `<div class="prog num"><div class="progress brand" role="progressbar" aria-label="Progreso de la auditoría" aria-valuemin="0" aria-valuemax="100"
+      aria-valuenow="${p}" aria-valuetext="${esc(ahora)}"><i style="width:${p}%"></i></div><span><span id="ej-cuenta">${fmt(orden)}/${fmt(total)}</span> · <span id="ej-tiempo">${transcurrido()}</span></span></div>
+    <p class="sr" aria-live="polite">${esc(ahora)}</p>
+    ${etapasHTML(r)}
+    ${A.sinConexion ? `<div class="alerta mal" role="alert">Sin conexión con el servidor: se vuelve a intentar…</div>` : ""}`;
+}
+function ejecucionHTML() {
+  const r = A.ejec || {}, n = r.documentos || A.marcados.size;
+  return `<h1>Auditando ${plural(n, "documento", "documentos")}</h1>
+    <p class="sub">El grafo corre en el servidor${r.auditor === false ? ", sin el auditor IA" : ""}${r.figuras === false ? ", sin mirar las figuras" : ""}.
+      Puedes ir a otra sección mientras tanto: al acabar, Veld enseña los resultados nuevos.</p>
+    ${A.avisos.length ? `<div class="alerta" role="note"><ul>${A.avisos.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
+    <div id="ej-estado">${estadoEjecucionHTML()}</div>
+    <div class="pie"><button class="btn no" id="cancelar" ${A.cancelando ? "disabled" : ""}>${A.cancelando ? "Cancelando…" : "Cancelar"}</button></div>`;
+}
+function finalHTML() {
+  const r = A.ejec || {}, cancelada = r.estado === "cancelado";
+  const motivo = r.error || (r.estado === "ninguna" ? "El servidor ya no tiene esta auditoría: puede que se haya reiniciado" : cancelada ? "Cancelada desde Veld" : "Sin motivo");
+  return `<h1>${cancelada ? "Auditoría cancelada" : "La auditoría no ha terminado"}</h1>
+    <p class="sub">El servidor sigue enseñando los resultados de antes. ${r.segundos ? `Ha corrido ${duracion(r.segundos)}.` : ""}</p>
+    <div class="alerta mal" role="alert">${esc(motivo)}</div>
+    <h2>Dónde se ha parado</h2>${etapasHTML(r, true)}
+    ${(r.log || []).length ? `<h2>Últimas líneas del registro</h2><pre class="log" tabindex="0" aria-label="Últimas líneas del registro">${esc(r.log.join("\n"))}</pre>` : ""}
+    <div class="pie"><button class="btn quiet izq" id="nueva">Empezar otra</button>
+      <button class="btn primary" id="otra-vez">Volver a la criba</button></div>`;
+}
+function pintarEjecucion() {
+  pintarNav();
+  const el = $("#ej-estado");
+  if (S.view !== "auditar" || !el || A.paso !== "ejecucion") return;
+  el.innerHTML = estadoEjecucionHTML();
+  const b = $("#cancelar");
+  if (b) { b.disabled = A.cancelando; b.textContent = A.cancelando ? "Cancelando…" : "Cancelar"; }
+}
+async function sondear() {
+  clearTimeout(A.sondeo);
+  const yo = A;
+  if (!A.reloj) A.reloj = setInterval(() => { const t = $("#ej-tiempo"); if (t && S.view === "auditar") t.textContent = transcurrido(); }, 1000);
+  let r = null;
+  try { const x = await fetch("api/ejecucion", { cache: "no-store" }); r = await x.json(); } catch { r = null; }
+  if (yo !== A) return;
+  if (!r || !r.estado) { A.sinConexion = true; pintarEjecucion(); A.sondeo = setTimeout(sondear, SONDEO_MS * 2); return; }
+  A.sinConexion = false; A.ejec = { ...A.ejec, ...r };
+  if (r.estado === "en_curso") { pintarEjecucion(); A.sondeo = setTimeout(sondear, SONDEO_MS); return; }
+  clearInterval(A.reloj); A.reloj = null;
+  if (r.estado === "terminado") return terminada(r);
+  A.paso = "final"; A.cancelando = false;
+  pintarAuditar();
+  if (S.view !== "auditar") toast(r.estado === "cancelado" ? "Auditoría cancelada" : "La auditoría no ha terminado: míralo en Nueva auditoría");
+}
+async function terminada(r) {
+  const n = r.documentos, s = r.segundos;
+  A = nuevaAuditoria();
+  await cargar();
+  ir("resumen");
+  toast(`Auditoría terminada: ${plural(n || 0, "documento", "documentos")}${s ? ` en ${duracion(s)}` : ""}`);
+}
+async function cancelar() {
+  if (A.cancelando || A.paso !== "ejecucion") return;
+  A.cancelando = true; pintarEjecucion();
+  try { await pedir("api/ejecucion/cancelar"); } catch (e) { toast(e.message); }  // 409: acababa de terminar sola
+  sondear();
+}
+// Una auditoría lanzada antes de recargar la página sigue en el servidor: se vuelve a su progreso
+function retomar(r) {
+  if (!r || r.estado !== "en_curso" || A.paso !== "elegir" || A.elegidos.size) return;
+  Object.assign(A, { lote: r.lote, ejec: r, paso: "ejecucion" });
+  pintarAuditar();
+  sondear();
+}
+function pintarNav() {
+  const n = $("#naud");
+  if (!n) return;
+  const vivo = A.paso === "ejecucion" && A.ejec?.estado === "en_curso";
+  n.innerHTML = vivo ? '<i class="gira" aria-hidden="true"></i><span class="sr">Auditoría en marcha</span>' : "";
+}
+
+function pasosHTML(n) {
+  const t = ["Elegir los PDF", "Criba", "Auditoría"];
+  return `<ol class="pasos" aria-label="Pasos de la auditoría">${t.map((x, i) => `<li class="${i + 1 < n ? "hecho" : ""}" ${i + 1 === n ? 'aria-current="step"' : ""}>
+    <span class="n" aria-hidden="true">${i + 1 < n ? ICO.ok : i + 1}</span>${x}${i + 1 < n ? '<span class="sr"> (hecho)</span>' : ""}</li>`).join("")}</ol>`;
+}
+function vAuditar() {
+  const v = $("#view");
+  if (!S.api) {
+    v.innerHTML = `<div class="page home"><h1>Nueva auditoría</h1>
+      <p class="sub">Para auditar PDF desde aquí hace falta el servidor de Veld: sube los archivos a este equipo y lanza el grafo.</p>
+      <div class="alerta">Arráncalo en la carpeta del proyecto con <code translate="no">python -m web.servidor</code> y abre
+        <code translate="no">http://localhost:8000</code>. ${S.fuente === "demo" ? "Ahora la página enseña los datos de demostración" : "Ahora la página lee una carpeta abierta a mano"}
+        y no tiene con quién auditar.</div></div>`;
+    return;
+  }
+  const paso = { elegir: 1, cribando: 2, criba: 2, ejecucion: 3, final: 3 }[A.paso] || 1;
+  let cuerpo;
+  if (A.paso === "cribando") {
+    cuerpo = `<h1>Cribando los PDF…</h1><p class="sub" role="status" style="display:flex;align-items:center;gap:10px"><i class="gira" aria-hidden="true"></i>
+      Mirando la portada de ${plural(subibles().filter((x) => x.estado === "subido").length, "PDF", "PDF")}${A.tiempos.subida ? ` (subidos en ${segundos(A.tiempos.subida)})` : ""}…</p>`;
+  } else if (A.paso === "criba") cuerpo = cribaHTML();
+  else if (A.paso === "ejecucion") cuerpo = ejecucionHTML();
+  else if (A.paso === "final") cuerpo = finalHTML();
+  else {
+    const ocupado = Boolean(A.subida?.enMarcha);
+    cuerpo = `<h1>Nueva auditoría</h1>
+      <p class="sub">Elige los PDF que quieres auditar, sueltos o en carpetas. Se suben a este equipo (no salen de él); Veld mira la portada de cada uno y te propone qué auditar.</p>
+      <div class="zona" id="zona">
+        <p><b>Arrastra aquí PDF o carpetas</b></p>
+        <div class="botones"><button class="btn primary" id="elegir-pdf" ${ocupado ? "disabled" : ""}>Elegir PDF…</button>
+          <button class="btn" id="elegir-carpeta" ${ocupado ? "disabled" : ""}>Elegir carpeta…</button></div>
+        <p>Solo se suben los .pdf: como mucho ${LIMITES.archivo / MB} MB cada uno, y ${LIMITES.lote / MB} MB y ${fmt(LIMITES.archivos)} archivos en total.
+          Las subcarpetas se conservan: la familia sale de su nombre («01_especificaciones»).</p>
+      </div>
+      <input type="file" id="in-pdf" multiple accept=".pdf,application/pdf" hidden aria-label="PDF que se auditan">
+      <input type="file" id="in-carpeta" webkitdirectory multiple hidden aria-label="Carpeta con los PDF que se auditan">
+      <div class="eleccion" id="eleccion"></div>`;
+  }
+  v.innerHTML = `<div class="page aud">${pasosHTML(paso)}${cuerpo}</div>`;
+  if (A.paso === "elegir") {
+    const desde = (e) => { anadir([...e.target.files].map((f) => ({ file: f, ruta: f.webkitRelativePath || f.name }))); e.target.value = ""; };
+    $("#elegir-pdf").addEventListener("click", () => $("#in-pdf").click());
+    $("#elegir-carpeta").addEventListener("click", () => $("#in-carpeta").click());
+    $("#in-pdf").addEventListener("change", desde);
+    $("#in-carpeta").addEventListener("change", desde);
+    const zona = $("#zona");
+    zona.addEventListener("dragenter", () => zona.classList.add("sobre"));
+    zona.addEventListener("dragleave", (e) => { if (!zona.contains(e.relatedTarget)) zona.classList.remove("sobre"); });
+    pintarEleccion();
+  } else if (A.paso === "criba") {
+    $("#filas").addEventListener("change", (e) => {
+      const ruta = e.target.dataset.ruta;
+      if (ruta == null) return;
+      if (e.target.checked) A.marcados.add(ruta); else A.marcados.delete(ruta);
+      e.target.closest("tr").classList.toggle("fuera", !e.target.checked);
+      $("#cuentas").innerHTML = cuentasHTML(); $("#aviso-ocr").innerHTML = avisoOcr();
+      const b = $("#auditar"); b.disabled = !A.marcados.size; b.textContent = botonAuditar();
+    });
+    for (const k of Object.keys(OPC)) $("#op-" + k)?.addEventListener("change", (e) => { OPC[k] = e.target.checked; });
+    $("#auditar").addEventListener("click", lanzar);
+    $("#volver").addEventListener("click", () => { A = nuevaAuditoria(); vAuditar(); });
+  } else if (A.paso === "ejecucion") {
+    $("#cancelar").addEventListener("click", cancelar);
+  } else if (A.paso === "final") {
+    $("#nueva").addEventListener("click", () => { A = nuevaAuditoria(); vAuditar(); });
+    $("#otra-vez").addEventListener("click", () => {
+      if (A.criba) { Object.assign(A, { paso: "criba", ejec: null, avisos: [], error: "" }); vAuditar(); } else cribar();
+    });
+  }
+}
+
 // ---------------------------------------------------------------- carga
 async function cargarServidor() {
   for (const base of ["../salidas/", "salidas/", "./"]) {
     try {
       const r = await fetch(base + "informe.json", { cache: "no-store" });
       if (!r.ok) { await r.text(); continue; }  // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
-      const informe = await r.json();
+      const texto = await r.text(), informe = JSON.parse(texto);  // el texto da la huella de la ejecución
+      // web/servidor.py dice qué ejecución es con los mismos bytes (va en las peticiones que escriben); otro servidor, no
+      const ejecucion = r.headers.get("X-Veld-Ejecucion");
       // leer el cuerpo del 404: si no, la petición queda abierta y networkidle no llega
       const opc = async (n, d) => { try { const x = await fetch(base + n, { cache: "no-store" }); return x.ok ? await x.json() : (await x.text(), d); } catch { return d; } };
-      return { informe, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
+      return { informe, texto, ejecucion, documentos: await opc("documentos_info.json", []), base: await opc("revision.json", {}), fuente: base };
     } catch { /* abierto como archivo o sin servidor */ }
   }
   return null;
@@ -1792,10 +2417,10 @@ async function cargarArchivos(files) {
   if (!por["informe.json"]) { toast("Esa carpeta no tiene informe.json. Elige la carpeta salidas de una ejecución"); return; }
   try {
     const leer = async (n, d) => (por[n] ? JSON.parse(await por[n].text()) : d);
-    const informe = await leer("informe.json");
+    const texto = await por["informe.json"].text(), informe = JSON.parse(texto);
     if (!Array.isArray(informe.hallazgos) || !Array.isArray(informe.requisitos)) throw new Error("formato");
     S.asistente = null;  // el servidor solo conoce salidas/, no esta carpeta
-    preparar(informe, await leer("documentos_info.json", []), await leer("revision.json", {}), "carpeta");
+    preparar(informe, await leer("documentos_info.json", []), await leer("revision.json", {}), "carpeta", "carpeta:" + await huella(texto));
     toast(`Cargados ${plural(informe.hallazgos.length, "hallazgo", "hallazgos")}`);
   } catch { toast("No se ha podido leer informe.json. Comprueba que viene de una ejecución completa"); }
 }
@@ -1825,7 +2450,12 @@ $("#logo").addEventListener("click", () => ir("resumen"));
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-panel]"); if (b) plegarPanel(b.dataset.panel); });
 medirLema();
 document.addEventListener("dragover", (e) => e.preventDefault());
-document.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) cargarArchivos(e.dataTransfer.files); });
+// En «Nueva auditoría», lo soltado son los PDF que se auditan; en las demás vistas, la carpeta de resultados
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (S.view === "auditar") { if (S.api) soltar(e); return; }
+  if (e.dataTransfer.files.length) cargarArchivos(e.dataTransfer.files);
+});
 document.addEventListener("keydown", (e) => {
   // ⌘K o Ctrl+K, como «/»: ir a buscar avisos
   if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key || "").toLowerCase() === "k") { e.preventDefault(); if (S.view !== "avisos") ir("avisos"); $("#q")?.focus(); return; }
@@ -1845,15 +2475,37 @@ document.addEventListener("keydown", (e) => {
   else if (it && (e.key === "u" || e.key === "U") && estadoDe(it) !== "pendiente") { deshacer(it); renderSide(); vAvisos(); }
 });
 
+// Lo que enseña la página: las salidas que sirve web/servidor.py o, si no hay, la demo incrustada. Se repite al
+// terminar una auditoría lanzada desde la página, porque el servidor pasa a servir esa ejecución.
+// S.api: el servidor tiene la API de auditar (aunque aún no haya informe.json y la página enseñe la demo).
+async function cargar() {
+  const conApi = new URLSearchParams(location.search).get("demo") === null;
+  const real = conApi ? await cargarServidor() : null;
+  const leer = async (ruta) => { try { const r = await fetch(ruta, { cache: "no-store" }); return r.ok ? await r.json() : (await r.text(), null); } catch { return null; } };
+  const estado = conApi ? await leer("api/estado") : null;
+  S.api = Boolean(estado && estado.servicios);
+  S.servicios = (estado && estado.servicios) || {};
+  const ejecucion = S.api ? await leer("api/ejecucion") : null;
+  if (real) {
+    S.servidor = true;
+    S.asistente = estado && estado.asistente ? "real" : null;
+    // la ejecución que se sirve: la que dice el servidor con su informe.json o, si no lo dice, su carpeta (null = la
+    // de arranque) y la huella de ese informe.json (el mismo formato que web/analisis.identificador)
+    preparar(real.informe, real.documentos, real.base, real.fuente,
+      real.ejecucion || `${(ejecucion && ejecucion.sirviendo) || "salidas"}:${await huella(real.texto)}`);
+    $("#cambiada")?.remove();
+  } else {
+    S.asistente = "simulado";
+    const d = JSON.parse($("#demo").textContent);
+    preparar(d.informe, d.documentos, d.revision, "demo", "demo:" + (d.informe.sha256_documento || "x"));
+  }
+  return ejecucion;
+}
+
 (async () => {
   const p = new URLSearchParams(location.search);
   if (p.get("vista")) S.view = p.get("vista");
-  const real = p.get("demo") === null ? await cargarServidor() : null;
-  if (real) {
-    S.servidor = true;
-    try { const e = await (await fetch("api/estado", { cache: "no-store" })).json(); S.asistente = e.asistente ? "real" : null; } catch { S.asistente = null; }
-    preparar(real.informe, real.documentos, real.base, real.fuente);
-  } else { S.asistente = "simulado"; const d = JSON.parse($("#demo").textContent); preparar(d.informe, d.documentos, d.revision, "demo"); }
+  retomar(await cargar());
 })();
 </script>
 </body>

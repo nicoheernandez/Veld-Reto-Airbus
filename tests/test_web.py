@@ -14,7 +14,7 @@ from src.esquemas import Cita, Hallazgo, InformeAuditoria, Requisito
 from src.informe import indexar
 from src.informe.revision import clave, leer
 from web import demo
-from web.servidor import PAGINA, crear_manejador
+from web.servidor import ESCRITURAS, PAGINA, crear_manejador
 
 REQ = [Requisito(id="R-1", texto="t", documento="DOC-A", ubicacion="R-1 (§6.4)"),
        Requisito(id="R-2", texto="t", documento="DOC-A", ubicacion="R-2 (§6.5)")]
@@ -45,8 +45,17 @@ def _get(url):
         return e.code, e.read()
 
 
+def con_ejecucion(url, ruta, cuerpo):
+    """Como la página: las peticiones que escriben llevan la ejecución que se sirve (si el test no pone otra)."""
+    if isinstance(cuerpo, dict) and ruta in ESCRITURAS and "ejecucion" not in cuerpo:
+        with urllib.request.urlopen(url + "/api/estado") as r:
+            cuerpo = {**cuerpo, "ejecucion": json.loads(r.read())["ejecucion"]}
+    return cuerpo
+
+
 def _api(url, ruta, cuerpo=None, cabeceras=None):
     """GET sin cuerpo; con cuerpo, POST en JSON (los bytes van tal cual). Devuelve (código, JSON de la respuesta)."""
+    cuerpo = con_ejecucion(url, ruta, cuerpo)
     datos = None if cuerpo is None else cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
     req = urllib.request.Request(url + ruta, data=datos, headers={"Content-Type": "application/json", **(cabeceras or {})})
     try:
@@ -81,7 +90,11 @@ def test_solo_sirve_los_json_de_la_lista(web, ruta):
 def test_estado_sin_asistente(web):
     url, _ = web
     estado, cuerpo = _get(url + "/api/estado")
-    assert estado == 200 and json.loads(cuerpo) == {"asistente": False, "hallazgos": 2}
+    r = json.loads(cuerpo)
+    servicios = r.pop("servicios")  # solo sí o no por servicio: depende de lo que tenga .env en esta máquina
+    ejecucion = r.pop("ejecucion")  # «salidas:» y la huella de informe.json (la de la cabecera X-Veld-Ejecucion)
+    assert estado == 200 and r == {"asistente": False, "hallazgos": 2} and re.fullmatch(r"salidas:[0-9a-f]{24}", ejecucion)
+    assert set(servicios) == {"chat", "vision", "ocr"} and all(isinstance(v, bool) for v in servicios.values())
 
 
 # ---------------------------------------------------------------- Decisiones en revision.json
@@ -186,7 +199,8 @@ def test_con_una_carpeta_abierta_a_mano_las_decisiones_no_van_al_servidor():
     # S.servidor solo se pone al cargar y solo se consulta dentro de conServidor
     assert sorted(re.findall(r"S\.servidor\b[^\n]*", html)) == sorted(
         ["S.servidor = true;", 'S.servidor) && S.fuente !== "demo" && S.fuente !== "carpeta";'])
-    assert re.search(r'preparar\(informe, [^;]*"carpeta"\);', html)  # la carpeta abierta a mano se marca como tal
+    # la carpeta abierta a mano se marca como tal, con su propia ejecución (sus decisiones van aparte)
+    assert re.search(r'preparar\(informe, [^;]*"carpeta", "carpeta:" \+ await huella\(texto\)\);', html)
 
 
 # ---------------------------------------------------------------- Entrega revisada desde la página (POST /api/entrega)
@@ -222,7 +236,7 @@ def test_la_pagina_usa_los_alcances_del_contrato_y_no_nombra_la_salida_del_grafo
     html = PAGINA.read_text(encoding="utf-8")
     bloque = re.search(r"const ALCANCES = \{(.*?)\n\};", html, re.S).group(1)
     assert tuple(re.findall(r"^  (\w+): \{", bloque, re.M)) == datos.ALCANCES
-    assert "JSON.stringify({ alcance: ENTREGA.alcance })" in _funcion(html, "generarEntrega")
+    assert "escritura({ alcance: ENTREGA.alcance })" in _funcion(html, "generarEntrega")
     # fuera de los comentarios, la página solo nombra los CSV revisados
     codigo = "\n".join(linea for linea in html.splitlines() if not linea.lstrip().startswith("//"))
     assert set(re.findall(r"respuestas[\w]*\.csv", codigo)) == {datos.REVISADO, datos.ENTREGA_REVISADO}
@@ -289,7 +303,7 @@ def test_la_correccion_solo_viaja_con_corregido_y_solo_con_servidor():
     assert html.count('fetch("api/revision"') == 2  # sincronizar (aprobar, rechazar, deshacer) y guardarCorreccion
     assert "correccion" not in _funcion(html, "sincronizar")
     guardar = _funcion(html, "guardarCorreccion")
-    assert re.search(r'JSON\.stringify\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
+    assert re.search(r'escritura\(\{[^}]*estado: "corregido"[^}]*correccion \}\)', guardar)
     # en el navegador solo se guarda lo que el servidor ha aceptado (después de comprobar r.ok)
     assert guardar.index("if (!r.ok) throw") < guardar.index("S.local[it.clave] = d")
     assert "if (!conServidor()" in _funcion(html, "abrirCorreccion")
@@ -464,3 +478,92 @@ def test_el_host_de_arranque_tambien_vale(tmp_path):
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+# ---------------------------------------------------------------- Nueva auditoría desde la página (contrato v1.4, §10)
+
+
+def _js_claves(html, nombre):
+    """Claves de un `const NOMBRE = { clave: "texto", … }` de una o varias líneas, en orden."""
+    m = re.search(rf"\nconst {nombre} = \{{(.*?)\}};", html, re.S)
+    assert m, f"index.html ya no tiene const {nombre}"
+    return re.findall(r'(\w+): "', m.group(1))
+
+
+def test_la_vista_nueva_usa_los_limites_las_etapas_y_los_niveles_del_backend():
+    """Lo que la página comprueba antes de subir y lo que pinta sale de web/analisis.py, src/grafo.py y src/esquemas.py:
+    si cambian allí, este test lo dice (la página no puede importarlos)."""
+    from typing import get_args
+
+    from src import grafo
+    from src.esquemas import Nivel
+    from web import analisis
+
+    html = PAGINA.read_text(encoding="utf-8")
+    m = re.search(r"\nconst LIMITES = \{ archivo: (\d+) \* 1024 \* 1024, lote: (\d+) \* 1024 \* 1024, archivos: (\d+), ruta: (\d+), "
+                  r"niveles: (\d+) \};", html)
+    assert m, "index.html ya no tiene const LIMITES con la forma de siempre"
+    archivo, lote, archivos, ruta, niveles = map(int, m.groups())
+    assert (archivo * 1024 * 1024, lote * 1024 * 1024, archivos, ruta, niveles) == (
+        analisis.MAX_ARCHIVO, analisis.MAX_LOTE, analisis.MAX_ARCHIVOS, analisis.MAX_RUTA, analisis.MAX_NIVELES)
+    assert _js_claves(html, "ETAPA") == [grafo.CRIBA, *grafo.ETAPAS]
+    assert _js_claves(html, "NIVEL") == list(get_args(Nivel))
+    m = re.search(r'const RESERVADOS = new Set\(\[((?:"[^"]+",\s*)+)\.\.\.\[\.\.\."([^"]+)"\]\.flatMap\(\(i\) => \["com" \+ i, "lpt" \+ i\]\)\]\);', html)
+    assert m, "index.html ya no tiene const RESERVADOS con la forma de siempre"
+    js = {*re.findall(r'"([^"]+)"', m.group(1)), *(f"{x}{i}" for x in ("com", "lpt") for i in m.group(2).encode().decode("unicode_escape"))}
+    assert js == analisis.RESERVADOS
+    bidi = re.search(r"const BIDI = /\[([^\]]+)\]/;", html).group(1).encode().decode("unicode_escape")
+    hechos = set()
+    for a, b in re.findall(r"(.)(?:-(.))?", bidi):
+        hechos |= {chr(c) for c in range(ord(a), ord(b or a) + 1)}
+    assert hechos == analisis.BIDI
+
+
+def test_la_vista_nueva_solo_habla_con_su_servidor():
+    """Cada ruta de §10 se llama desde un solo sitio, y la vista sin S.api enseña cómo arrancar el servidor."""
+    html = PAGINA.read_text(encoding="utf-8")
+    assert '<button class="navi" data-view="auditar"' in html and "auditar: vAuditar" in html
+    assert 'pedir("api/lotes")' in _funcion(html, "subir")
+    assert "api/lotes/${encodeURIComponent(A.lote)}/archivos?ruta=${encodeURIComponent(x.ruta)}" in _funcion(html, "subirUno")
+    assert 'setRequestHeader("Content-Type", "application/pdf")' in _funcion(html, "subirUno")
+    assert "/criba`" in _funcion(html, "cribar") and "/auditar`" in _funcion(html, "lanzar")
+    assert 'pedir("api/ejecucion/cancelar")' in _funcion(html, "cancelar")
+    assert 'fetch("api/ejecucion"' in _funcion(html, "sondear") and "SONDEO_MS" in _funcion(html, "sondear")
+    vista = _funcion(html, "vAuditar")
+    assert "if (!S.api)" in vista and "python -m web.servidor" in vista
+    assert 'accept=".pdf,application/pdf"' in vista and "webkitdirectory" in vista
+    assert "webkitGetAsEntry" in _funcion(html, "soltar") and "readEntries" in _funcion(html, "leerEntradas")
+
+
+def test_abrir_resultados_sustituye_a_abrir_carpeta():
+    html = PAGINA.read_text(encoding="utf-8")
+    assert re.search(r'<button [^>]*id="abrir"[^>]*>.*?Abrir resultados…(<small>[^<]*</small>)?</button>', html)
+    assert "Abrir carpeta…" not in html
+
+
+def test_las_decisiones_del_navegador_van_por_ejecucion():
+    """La clave de localStorage lleva la ejecución (carpeta servida + huella de informe.json), no sha256_documento,
+    que es igual entre ejecuciones de los mismos PDF; las antiguas solo se adoptan si su revision.json las tiene."""
+    html = PAGINA.read_text(encoding="utf-8")
+    prep = _funcion(html, "preparar")
+    assert 'S.claveLocal = "veld:decisiones:" + ejecucion;' in prep and "adoptarAntiguas(informe);" in prep
+    assert "sha256_documento" not in prep.split("adoptarAntiguas")[0]
+    adoptar = _funcion(html, "adoptarAntiguas")
+    assert "S.base[c]" in adoptar and "120000" in adoptar
+    cargar = html.split("\nasync function cargar()", 1)[1]  # la última función: _funcion no ve dónde acaba
+    assert re.search(r"\(ejecucion && ejecucion\.sirviendo\) \|\| \"salidas\"\}:\$\{await huella\(real\.texto\)\}", cargar)
+
+
+def test_la_casilla_de_la_lista_maestra_dice_por_que_no_hay_si_ni_no():
+    """src/criba.py deja en_lista = None en la propia lista maestra: la tabla pone «—» con «Es la lista maestra»."""
+    html = PAGINA.read_text(encoding="utf-8")
+    por_que = _funcion(html, "porQueSinLista")
+    assert '"Es la lista maestra"' in por_que and 'e.nivel === "lista_maestra"' in por_que and "A.criba.lista_maestra" in por_que
+    assert '<span title="${esc(porQueSinLista(e))}">—</span>' in _funcion(html, "filaCriba")
+
+
+def test_la_barra_cuenta_la_criba_como_la_lista_de_etapas():
+    """Si progreso.json no trae la criba, la barra es (orden + 1) / (total + 1): en la captura salía 2/9 con 10 etapas."""
+    cuenta = _funcion(PAGINA.read_text(encoding="utf-8"), "cuentaEtapas")
+    assert '(r.etapas || []).includes("criba")' in cuenta
+    assert "{ orden: (r.orden || 0) + 1, total: r.total + 1 }" in cuenta

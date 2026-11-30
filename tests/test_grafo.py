@@ -5,10 +5,12 @@ Sin red: el extractor y el auditor reales se simulan con monkeypatch y las salid
 
 import csv
 import json
+import os
 import re
 import threading
 import types
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +64,9 @@ def simular(monkeypatch):
         monkeypatch.setattr(extractor, "extraer", lambda *args, **kw: list(requisitos))
         for funcion in ("documentos", "parametros", "clausulas_estandar", "avisos"):  # las de verdad abrirían los PDF falsos
             monkeypatch.setattr(extractor, funcion, lambda rutas: [], raising=False)
+        # La criba de verdad también los abriría (y los descartaría): aquí pasan todos (se prueba con PDF de verdad abajo)
+        monkeypatch.setattr(grafo, "pasar_criba", lambda documentos, rutas, carpeta: {
+            "documentos": list(rutas), "descartados": [], "avisos": [], "errores": []})
         monkeypatch.setattr(auditor, "auditar", lambda *args, **kw: [h.model_copy(deep=True) for h in hallazgos])
 
     return _simular
@@ -1035,7 +1040,8 @@ def test_cli_sobre_una_carpeta_deja_un_csv_valido_y_sale_con_0(simular, normativ
     assert grafo.main([str(corpus), "--salida", str(destino)]) == 0
     assert ubicaciones(destino) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
     assert {f.name for f in destino.iterdir()} == {"respuestas.csv", "informe.json", "informe.html", "hallazgos.json",
-                                                   "documentos_info.json", "ejecucion.log", "respuestas_entrega.csv"}
+                                                   "documentos_info.json", "ejecucion.log", "respuestas_entrega.csv",
+                                                   "progreso.json"}  # criba.json no: aquí la criba es de mentira
     texto = capsys.readouterr().out
     for esperado in ("Tiempo: ", "Documentos: 2 PDF · 1 con requisitos", "Requisitos: 2 · Hallazgos: 2", "Filas del CSV: 2",
                      "Formato del CSV: OK"):
@@ -1071,7 +1077,7 @@ def test_un_pdf_danado_no_deja_sin_csv_a_los_demas(pdf, salida, normativa, capsy
     corpus = pdf("a.pdf", "SRS-SEC-AAA").parents[1]
     pdf("c.pdf", "SRS-SEC-CCC")
     (corpus / "01_especificaciones" / "b.pdf").write_bytes(contenido)
-    assert grafo.main([str(corpus)]) == 0
+    assert grafo.main([str(corpus), "--sin-criba"]) == 0  # la red del extractor (con criba no llega: ver más abajo)
     with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
         assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-CCC"}
     texto = capsys.readouterr().out
@@ -1082,6 +1088,277 @@ def test_un_pdf_danado_no_deja_sin_csv_a_los_demas(pdf, salida, normativa, capsy
     # y se ve en el informe, no solo en la consola
     assert [d.codigo for d in informe.leer_documentos(salida)] == ["SRS-SEC-AAA", "SRS-SEC-CCC", "b"]
     assert "1 documento sin auditar" in (salida / "informe.html").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- Criba antes del extractor (PDF de verdad)
+
+
+def _sin_codigo(ruta: Path) -> Path:
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 60), "Guía de la plataforma del concurso\nCómo subir la entrega.", fontsize=12)
+    doc.save(ruta)
+    return ruta
+
+
+@pytest.fixture
+def lote_criba(pdf):
+    """Dos especificaciones buenas y, junto a ellas, un dañado, un duplicado y uno de texto sin código."""
+    a = pdf("a.pdf", "SRS-SEC-AAA")
+    pdf("c.pdf", "SRS-SEC-CCC")
+    carpeta = a.parent
+    (carpeta / "b.pdf").write_bytes(b"%PDF-1.4 cortado a la mitad")
+    (carpeta / "copia.pdf").write_bytes(a.read_bytes())
+    _sin_codigo(carpeta / "enunciado.pdf")
+    return carpeta.parent
+
+
+@pytest.fixture
+def extraidos(monkeypatch):
+    """Rutas (nombres) que el extractor lee enteras."""
+    vistos = []
+    real = extractor.extraer_pdf
+    monkeypatch.setattr(extractor, "extraer_pdf", lambda ruta: vistos.append(Path(ruta).name) or real(ruta))
+    return vistos
+
+
+def test_con_criba_los_descartados_no_llegan_al_extractor(lote_criba, salida, normativa, extraidos, capsys):
+    assert grafo.main([str(lote_criba)]) == 0
+    assert set(extraidos) == {"a.pdf", "c.pdf"}  # ni el dañado, ni la copia, ni el enunciado se leen enteros
+    with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
+        assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-CCC"}
+    texto = capsys.readouterr().out
+    assert "criba: 01_especificaciones/copia.pdf no se audita (duplicado de 01_especificaciones/a.pdf)" in texto
+    assert "criba: 01_especificaciones/enunciado.pdf no se audita (sin código de documento en la portada)" in texto
+    assert "criba: 01_especificaciones/b.pdf no se audita (ilegible" in texto
+    assert "Documentos: 2 PDF · 2 con requisitos" in texto
+    inf = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert sorted(d["archivo"] for d in inf["descartados"]) == ["b.pdf", "copia.pdf", "enunciado.pdf"]
+    maquina = str(lote_criba.parent)  # sin rutas de la máquina, ni en los descartados ni en criba.json
+    assert all(not d["ruta"].startswith(maquina) and not Path(d["ruta"]).is_absolute() for d in inf["descartados"])
+    assert maquina not in (salida / "criba.json").read_text(encoding="utf-8").replace("\\\\", "\\")
+    assert "PDF que no se auditan" in (salida / "informe.html").read_text(encoding="utf-8")
+    criba = json.loads((salida / "criba.json").read_text(encoding="utf-8"))
+    assert criba["resumen"]["auditar"] == 2 and criba["resumen"]["descartados"] == 3
+
+
+def test_con_y_sin_criba_el_mismo_csv(pdf, salida, normativa, tmp_path):
+    corpus = pdf("a.pdf", "SRS-SEC-AAA").parents[1]
+    pdf("c.pdf", "SRS-SEC-CCC")
+    _sin_codigo(corpus / "01_especificaciones" / "enunciado.pdf")
+    assert grafo.main([str(corpus), "--sin-criba", "--salida", str(tmp_path / "A")]) == 0
+    assert grafo.main([str(corpus), "--salida", str(tmp_path / "B")]) == 0
+    for nombre in ("respuestas.csv", "respuestas_entrega.csv"):
+        assert (tmp_path / "A" / nombre).read_bytes() == (tmp_path / "B" / nombre).read_bytes()
+    assert not (tmp_path / "A" / "criba.json").exists() and (tmp_path / "B" / "criba.json").exists()
+
+
+def test_el_dudoso_entra_en_modo_desatendido(pdf, salida, normativa, extraidos, capsys):
+    from tests.test_extractor import pdf_escaneado
+
+    corpus = pdf("a.pdf", "SRS-SEC-AAA").parents[1]
+    pdf_escaneado(corpus / "04_proveedores" / "escaneo_0001.pdf")
+    assert grafo.main([str(corpus)]) == 0
+    assert "escaneo_0001.pdf" in extraidos  # sin OCR no se sabe: lo decide la extracción, como antes
+    assert "criba: 04_proveedores/escaneo_0001.pdf entra aunque es dudoso" in capsys.readouterr().out
+
+
+def test_si_ningun_pdf_pasa_la_criba_es_error_grave(tmp_path, salida, normativa, extraidos, capsys):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _sin_codigo(corpus / "enunciado.pdf")
+    assert grafo.main([str(corpus)]) == 1
+    assert "Ningún PDF pasa la criba" in capsys.readouterr().err and extraidos == []
+    assert json.loads((salida / "progreso.json").read_text(encoding="utf-8"))["estado"] == "error"
+
+
+def test_un_archivo_suelto_que_no_es_pdf_no_llega_al_extractor(pdf, salida, normativa, tmp_path, extraidos, capsys):
+    a = pdf("a.pdf", "SRS-SEC-AAA")
+    notas = tmp_path / "notas.md"
+    notas.write_text("# notas", encoding="utf-8")
+    assert grafo.main([str(a), str(notas)]) == 0
+    assert set(extraidos) == {"a.pdf"}
+    # la criba lo ve (es la misma lista que sin criba) y lo descarta con su motivo, también en el informe
+    assert "criba: notas.md no se audita (no es un PDF)" in capsys.readouterr().out
+    informe = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert [(e["archivo"], e["motivo"]) for e in informe["descartados"]] == [("notas.md", "no es un PDF")]
+
+
+@pytest.fixture
+def con_ocultos(pdf):
+    """a.pdf normal; b.pdf dentro de una carpeta que empieza por punto; c.pdf con el atributo oculto de Windows;
+    .d.pdf, que empieza por punto. Sin criba se auditan a, b y c."""
+    import os
+    import shutil
+
+    a = pdf("a.pdf", "SRS-SEC-AAA")
+    corpus = a.parents[1]
+    (corpus / ".git").mkdir()
+    shutil.move(pdf("b.pdf", "SRS-SEC-BBB"), corpus / ".git" / "b.pdf")
+    c = pdf("c.pdf", "SRS-SEC-CCC")
+    if os.name == "nt":
+        import ctypes
+
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(c), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+    shutil.move(pdf("d.pdf", "SRS-SEC-DDD"), a.parent / ".d.pdf")
+    return corpus
+
+
+@pytest.mark.parametrize("opciones", [[], ["--sin-criba"]])
+def test_con_criba_y_sin_ella_se_auditan_los_mismos_pdf(con_ocultos, salida, normativa, extraidos, opciones, capsys):
+    """La criba no cambia qué se audita (una sola lista, `src.rutas.listar_pdf`): el oculto de Windows y el de la
+    carpeta «.git» se auditan con criba y sin ella; «.d.pdf» no se audita en ninguno, y el informe lo dice. El de
+    «.git» se audita, pero la página de Veld no lo subiría: lo dicen el log y el informe."""
+    from src.rutas import OCULTO
+
+    assert grafo.main([str(con_ocultos), *opciones]) == 0
+    assert set(extraidos) == {"a.pdf", "b.pdf", "c.pdf"}
+    with open(salida / "respuestas.csv", encoding="utf-8", newline="") as f:
+        assert {fila["documento"] for fila in csv.DictReader(f)} == {"SRS-SEC-AAA", "SRS-SEC-BBB", "SRS-SEC-CCC"}
+    informe = json.loads((salida / "informe.json").read_text(encoding="utf-8"))
+    assert [(e["archivo"], e["motivo"]) for e in informe["descartados"]] == [(".d.pdf", OCULTO)]
+    aviso = "criba: .git/b.pdf se audita aunque está en una carpeta oculta (.git); la página de Veld no lo subiría"
+    assert [a for a in informe["avisos_criba"] if "carpeta oculta" in a] == [aviso]  # ni a.pdf ni el oculto de Windows
+    capturado = capsys.readouterr()
+    assert aviso in capturado.out + capturado.err
+    assert aviso in (salida / "ejecucion.log").read_text(encoding="utf-8")
+
+
+def test_criba_previa_empareja_por_sha256_aunque_las_rutas_se_escriban_distinto(tmp_path, monkeypatch):
+    """Lo que escribe Veld para un lote fuera de la carpeta del proyecto: criba.json con 'carpeta/archivo' y la lista
+    con rutas absolutas. El auditado no puede salir también como «no elegido para auditar»."""
+    import os
+
+    from src import criba
+    from tests.test_criba import pdf_sin_codigo
+    from tests.test_extractor import pdf_con_texto
+
+    lote = tmp_path / "lote"
+    a = pdf_con_texto(lote / "01_x" / "Doc_001_SRS-SEC-ABC_e.pdf", codigo="SRS-SEC-ABC")
+    pdf_con_texto(lote / "01_x" / "Doc_002_SRS-SEC-XYZ_e.pdf", codigo="SRS-SEC-XYZ")
+    pdf_sin_codigo(lote / "guia.pdf")
+    c = criba.cribar(lote)
+    escrita = c.model_copy(update={"entradas": [e.model_copy(update={"ruta": criba.nombre(e)}) for e in c.entradas]})
+    (tmp_path / "criba.json").write_text(escrita.model_dump_json(), encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "lote" / "01_x")  # otra carpeta de trabajo: 'carpeta/archivo' no lleva a ningún sitio
+    res = grafo.usar_criba_previa(tmp_path / "criba.json", [str(a.resolve())])
+    motivos = {e.archivo: (e.decision, e.motivo) for e in res["descartados"]}
+    assert motivos == {"Doc_002_SRS-SEC-XYZ_e.pdf": ("descartar", grafo.NO_ELEGIDO),
+                       "guia.pdf": ("descartar", criba.SIN_CODIGO)}
+    assert not any(os.path.isabs(e.ruta) for e in res["descartados"])
+
+
+def test_criba_previa_con_duplicados_empareja_cada_ruta_con_su_entrada(tmp_path):
+    import shutil
+
+    from src import criba
+    from tests.test_extractor import pdf_con_texto
+
+    lote = tmp_path / "lote"
+    a = pdf_con_texto(lote / "a.pdf", codigo="SRS-SEC-ABC")
+    shutil.copy(a, lote / "copia.pdf")
+    criba.guardar(criba.cribar(lote), tmp_path)
+    res = grafo.usar_criba_previa(tmp_path / "criba.json", [str(lote / "copia.pdf")])  # el mismo contenido
+    # mismo SHA-256 en las dos entradas: la de la lista es la que acaba igual ('copia.pdf'); sale la otra
+    assert [(e.archivo, e.motivo) for e in res["descartados"]] == [("a.pdf", grafo.NO_ELEGIDO)]
+
+
+def test_lote_fuera_del_proyecto_sin_rutas_absolutas_en_el_informe(pdf, salida, normativa, tmp_path, monkeypatch):
+    """`--lista` con rutas absolutas (lo que escribe Veld para un lote fuera de la carpeta del proyecto) y
+    `--criba-previa`: ni informe.json ni documentos_info.json llevan rutas de la máquina, y lo auditado no sale
+    como descartado."""
+    from src import criba
+
+    a, c = pdf("a.pdf", "SRS-SEC-AAA"), pdf("c.pdf", "SRS-SEC-CCC")
+    corpus = a.parents[1]
+    escrita = criba.cribar(corpus)
+    escrita = escrita.model_copy(update={"entradas": [e.model_copy(update={"ruta": criba.nombre(e)})
+                                                      for e in escrita.entradas]})
+    (tmp_path / "criba.json").write_text(escrita.model_dump_json(), encoding="utf-8")
+    lista = tmp_path / "lista.txt"
+    lista.write_text(f"{a.resolve()}\n", encoding="utf-8")
+    assert not str(tmp_path.resolve()).startswith(str(Path.cwd().resolve()))  # el lote, fuera de la carpeta de trabajo
+    assert grafo.main(["--lista", str(lista), "--sin-criba", "--criba-previa", str(tmp_path / "criba.json")]) == 0
+    texto = (salida / "informe.json").read_text(encoding="utf-8")
+    inf = json.loads(texto)
+    assert [(e["archivo"], e["motivo"]) for e in inf["descartados"]] == [("c.pdf", grafo.NO_ELEGIDO)]
+    for nombre in ("informe.json", "documentos_info.json"):
+        contenido = (salida / nombre).read_text(encoding="utf-8")
+        assert str(tmp_path) not in contenido and str(tmp_path).replace("\\", "\\\\") not in contenido, nombre
+    assert "a.pdf" in inf["documento"]
+
+
+def test_criba_previa_sin_sin_criba_es_un_error_de_argumentos(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        grafo.main([str(tmp_path), "--criba-previa", str(tmp_path / "criba.json")])
+    assert e.value.code == 2 and "--criba-previa solo vale con --sin-criba" in capsys.readouterr().err
+
+
+def test_en_demo_no_hay_criba(salida):
+    final, _ = ejecutar(demo=True, modo_lote=True)
+    assert not final.get("criba") and not (salida / "criba.json").exists()
+    assert "criba" not in json.loads((salida / "progreso.json").read_text(encoding="utf-8"))["etapas"]
+
+
+# ---------------------------------------------------------------- --lista
+
+
+def test_lista_una_ruta_por_linea_sin_vacias_ni_comentarios(pdf, salida, normativa, tmp_path, extraidos):
+    a, c = pdf("a.pdf", "SRS-SEC-AAA"), pdf("c.pdf", "SRS-SEC-CCC")
+    lista = tmp_path / "lista.txt"
+    lista.write_text(f"# elegidos en la web\n\n{a}\n   \n# {c} no\n", encoding="utf-8")
+    assert grafo.main(["--lista", str(lista)]) == 0
+    assert set(extraidos) == {"a.pdf"}
+    assert grafo.main([str(c), "--lista", str(lista)]) == 0  # se suma a las de la línea de comandos
+    assert set(extraidos) == {"a.pdf", "c.pdf"}
+
+
+@pytest.mark.parametrize("contenido, mensaje", [(None, "no existe el fichero"), ("no/esta.pdf\n", "línea 1: no/esta.pdf"),
+                                                ("# nada\n\n", "no tiene ninguna ruta")])
+def test_lista_con_errores_para_antes_de_empezar(tmp_path, salida, normativa, capsys, contenido, mensaje):
+    lista = tmp_path / "lista.txt"
+    if contenido is not None:
+        lista.write_text(contenido, encoding="utf-8")
+    with pytest.raises(SystemExit) as fin:
+        grafo.main(["--lista", str(lista)])
+    assert fin.value.code == 2 and mensaje in capsys.readouterr().err and not salida.exists()
+
+
+# ---------------------------------------------------------------- progreso.json
+
+
+def test_progreso_por_etapa_y_al_terminar(simular, salida, normativa, corpus, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    vistos = []
+    real = grafo.escribir_progreso
+    monkeypatch.setattr(grafo, "escribir_progreso", lambda estado, etapa, *a, **kw: vistos.append(
+        (etapa, *a, *kw.values())) or real(estado, etapa, *a, **kw))
+    assert grafo.main([str(corpus)]) == 0
+    etapas = [v[0] for v in vistos]
+    assert etapas[:3] == ["criba", "extractor", "salud"] and etapas[-1] == "informe" and vistos[-1][1] == "terminado"
+    datos = json.loads((salida / "progreso.json").read_text(encoding="utf-8"))
+    assert (datos["estado"], datos["etapa"], datos["orden"], datos["total"]) == ("terminado", "informe", 10, 10)
+    assert datos["etapas"] == ["criba", *grafo.ETAPAS] and datos["documentos"] == 2 and datos["error"] is None
+    assert datos["inicio"] <= datos["actualizado"] and datos["segundos"] >= 0
+    assert not list(salida.glob("*.tmp"))
+    assert grafo.main([str(corpus), "--sin-criba"]) == 0
+    assert json.loads((salida / "progreso.json").read_text(encoding="utf-8"))["total"] == len(grafo.ETAPAS)
+
+
+def test_si_no_se_puede_escribir_el_progreso_la_auditoria_sigue(simular, salida, normativa, corpus, monkeypatch):
+    simular([REQ, RECOMENDACION], [hallazgo()])
+    real = os.replace
+
+    def replace(origen, destino):
+        if Path(destino).name == grafo.PROGRESO:
+            raise PermissionError("bloqueado")
+        return real(origen, destino)
+
+    monkeypatch.setattr(grafo.os, "replace", replace)
+    assert grafo.main([str(corpus)]) == 0
+    assert ubicaciones(salida) == {"DEM-SEC-001 (§6.1)", "DEM-SEC-005 (§6.3)"}
+    assert not (salida / grafo.PROGRESO).exists()
+    assert "progreso.json: no se ha podido escribir" in (salida / "ejecucion.log").read_text(encoding="utf-8")
 
 
 def test_el_resto_se_vuelve_a_leer_junto_y_el_danado_no_se_vuelve_a_tocar(monkeypatch):
@@ -1127,7 +1404,7 @@ def test_si_el_extractor_devuelve_vacio_porque_no_lee_ninguno_es_error_grave(sal
     monkeypatch.setattr(extractor, "documentos", lambda rutas: [])
     monkeypatch.setattr(extractor, "parametros", lambda rutas: [])
     monkeypatch.setattr(auditor, "nodo", falla(AssertionError("no hay nada que auditar")))
-    assert grafo.main([str(corpus)]) == 1
+    assert grafo.main([str(corpus), "--sin-criba"]) == 1
     texto = capsys.readouterr()
     assert "no se ha podido leer ningún PDF" in texto.err and aviso in texto.out  # y por qué, PDF a PDF
     assert ubicaciones(salida) == set()
@@ -1139,7 +1416,8 @@ def test_si_el_extractor_devuelve_vacio_porque_no_lee_ninguno_es_error_grave(sal
 def test_sin_requisitos_no_es_grave_si_algun_pdf_se_ha_leido(salida, normativa, corpus, monkeypatch, ficha):
     monkeypatch.setattr(extractor, "nodo", lambda estado: {"requisitos": [], "documentos_info": ficha, "parametros": [PARAM]})
     monkeypatch.setattr(extractor, "documentos", lambda rutas: [])
-    assert grafo.main([str(corpus)]) == (0 if ficha else 1)  # un escaneado sin OCR se ha leído, aunque no dé requisitos
+    # un escaneado sin OCR se ha leído, aunque no dé requisitos (PDF falsos: sin criba, que los descartaría)
+    assert grafo.main([str(corpus), "--sin-criba"]) == (0 if ficha else 1)
 
 
 @pytest.mark.parametrize("que", ["ESTÁNDAR CORPORATIVO NO LEGIBLE: puede ser std.pdf", "LISTA MAESTRA NO LEGIBLE: puede ser lista.pdf"])
@@ -1149,7 +1427,7 @@ def test_sin_estandar_o_lista_maestra_es_un_error_no_grave(salida, normativa, co
                                                            "parametros": [PARAM], "avisos": [otro, que]})
     monkeypatch.setattr(extractor, "clausulas_estandar", lambda rutas: [], raising=False)
     monkeypatch.setattr(auditor, "nodo", lambda estado: {"hallazgos": []})
-    assert grafo.main([str(corpus)]) == 0  # la auditoría vale, pero se ve en el resumen
+    assert grafo.main([str(corpus), "--sin-criba"]) == 0  # la auditoría vale, pero se ve en el resumen
     texto = capsys.readouterr().out
     assert f"Errores (1):\n  {que}" in texto and f"  {otro}" in texto and texto.count(que) == 1
     assert f"ERROR {que}" in (salida / "ejecucion.log").read_text(encoding="utf-8")
@@ -1232,7 +1510,7 @@ def test_un_pdf_sin_codigo_de_documento_no_se_audita(salida, normativa, corpus, 
                             Documento(codigo="", ruta=str(corpus / "enunciado.pdf"))]})
     auditados = []
     monkeypatch.setattr(auditor, "auditar", lambda reqs, *args, **kw: auditados.extend(reqs) or [])
-    assert grafo.main([str(corpus)]) == 0
+    assert grafo.main([str(corpus), "--sin-criba"]) == 0  # lo que hace el grafo si un PDF sin código llega al extractor
     assert [r.id for r in auditados] == ["DEM-SEC-005"] and ubicaciones(salida) == {"DEM-SEC-005 (§6.3)"}
     texto = capsys.readouterr().out + (salida / "ejecucion.log").read_text(encoding="utf-8")
     assert texto.count("enunciado.pdf: sin código de documento, no se audita") == 2  # en el resumen y en el log

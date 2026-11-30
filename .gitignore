@@ -53,3 +53,5 @@ evaluacion/registro.jsonl
 **/03_corpus_trabajo_NIMBUS/
 **/06_kit_desarrollo_equipos/
 **/clave_desarrollo*
+# Presentaciones: fuera del repo
+**/*.pptx

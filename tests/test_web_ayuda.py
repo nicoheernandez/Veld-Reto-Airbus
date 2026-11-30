@@ -178,6 +178,9 @@ def servidor(tmp_path):
 
 
 def _post(url, cuerpo):
+    from tests.test_web import con_ejecucion
+
+    cuerpo = con_ejecucion(url, "/api/ayuda", cuerpo)
     req = urllib.request.Request(url + "/api/ayuda", data=json.dumps(cuerpo).encode(), headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req) as r:

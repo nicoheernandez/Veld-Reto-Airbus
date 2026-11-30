@@ -3,7 +3,8 @@
     "metodo": "POST",
     "ruta": "/api/entrega",
     "cuerpo": {
-      "alcance": "todo"
+      "alcance": "todo",
+      "ejecucion": "salidas:ccfc5ac269648d80e2314d3c"
     }
   },
   "codigo": 200,

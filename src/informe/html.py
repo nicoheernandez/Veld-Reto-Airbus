@@ -160,7 +160,7 @@ def a_html(inf: InformeAuditoria, documentos: Sequence[Documento] = ()) -> str:
         _barras("Cláusulas más incumplidas", "Cláusula", [(c, n, "referencia rota" if c == "—" else "")
                                                          for c, n in Counter(f.clausula for f in filas.values()).items()]),
         "</div>",
-        _por_documento(inf, orden, familia, defectos, por_documento, sin_auditar, ancla), _salud(inf),
+        _por_documento(inf, orden, familia, defectos, por_documento, sin_auditar, ancla), _salud(inf), _descartados(inf),
         _por_familia(filas.values(), familia, sin_auditar),
         _detalle(inf, orden, documentos, por_documento, filas, indice, ancla),
     ]
@@ -242,6 +242,20 @@ def _salud(inf: InformeAuditoria) -> str:
                '<span><i class="sem ambar"></i>conviene revisarla</span><span><i class="sem rojo"></i>con problemas</span></p>')
     return (f'<section>{_h2("Salud de los documentos")}<p>{resumen} <small class="gris">(semáforo sin LLM; no son '
             f"defectos ni salen en el CSV)</small></p>{leyenda}{tabla}</section>")
+
+
+def _descartados(inf: InformeAuditoria) -> str:
+    """PDF que la criba ha dejado fuera antes de leerlos (duplicados, ilegibles, sin código), con su motivo."""
+    if not inf.descartados:
+        return ""
+    cuerpo = "".join(
+        f'<tr><th scope="row">{escape(f"{e.carpeta}/{e.archivo}" if e.carpeta else e.archivo)}</th>'
+        f'<td class="n">{e.paginas or ""}</td><td>{escape(e.motivo)}</td></tr>' for e in inf.descartados)
+    paginas = sum(e.paginas for e in inf.descartados)
+    return (f'<section>{_h2("PDF que no se auditan")}<p>{len(inf.descartados)} PDF descartados por la criba, sin '
+            f'leerlos enteros ni pasarlos por el OCR ({paginas} páginas). <small class="gris">No son defectos ni salen '
+            f'en el CSV.</small></p><table><thead><tr><th scope="col">Archivo</th><th class="n" scope="col">Páginas</th>'
+            f'<th scope="col">Motivo</th></tr></thead><tbody>{cuerpo}</tbody></table></section>')
 
 
 def _por_familia(filas: Iterable[FilaSalida], familia: dict[str, str], sin_auditar: list[str]) -> str:
