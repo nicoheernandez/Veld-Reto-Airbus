@@ -87,11 +87,12 @@ kbd { font: 500 11px/16px var(--mono); min-width: 18px; padding: 0 4px; border-r
   cursor: pointer; transition: transform 160ms var(--ease), background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease; }
 .btn:hover { background: var(--chip); }
 .btn:active { transform: scale(.97); }
-.btn.primary, .btn.ok { overflow: hidden; background: var(--text); border-color: var(--text); color: var(--bg); }
-.btn.primary:hover, .btn.ok:hover { background: var(--text); opacity: .9; }
+/* botones principales en el verde de la marca, con texto oscuro para que se lea en los dos temas */
+.btn.primary, .btn.ok { overflow: hidden; background: var(--marca-verde); border-color: var(--marca-verde); color: #09090B; font-weight: 600; }
+.btn.primary:hover, .btn.ok:hover { background: var(--marca-verde); filter: brightness(1.07); }
 /* brillo que cruza el botón principal al pasar por encima */
 .btn.primary::after, .btn.ok::after { content: ""; position: absolute; inset: 0; pointer-events: none; background-size: 260% 100%; background-position: 120% 0;
-  background-image: linear-gradient(110deg, transparent 35%, color-mix(in srgb, var(--bg) 30%, transparent) 50%, transparent 65%);
+  background-image: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .45) 50%, transparent 65%);
   transition: background-position 700ms var(--ease); }
 .btn.primary:hover::after, .btn.ok:hover::after { background-position: -20% 0; }
 .btn.quiet { border-color: transparent; background: transparent; color: var(--text2); }
@@ -100,7 +101,7 @@ kbd { font: 500 11px/16px var(--mono); min-width: 18px; padding: 0 4px; border-r
 .btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .btn.big { height: 42px; padding: 0 18px; font-size: 14px; border-radius: 11px; }
 .btn.pill { height: 30px; border-radius: 999px; font-size: 12.5px; background: var(--panel); }
-.btn.pill[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn.pill[aria-pressed="true"] { background: var(--marca-verde); color: #09090B; border-color: var(--marca-verde); }
 .btn[disabled] { opacity: .4; cursor: default; transform: none; }
 .btn[hidden] { display: none; }
 a.btn { text-decoration: none; color: var(--text); }  /* un <a> no hereda el color: sin esto sale azul de enlace */
@@ -438,7 +439,7 @@ mark { padding: 1px 2px; border-radius: 3px; color: inherit; background: linear-
 #rechazar:hover { background: var(--no-soft); border-color: transparent; color: var(--no); }
 .actions .btn { flex: none; border-color: transparent; background: transparent; }  /* sin encogerse: si no, el texto queda apretado */
 .actions .btn:hover { background: var(--chip); }
-.actions .btn.primary, .actions .btn.primary:hover { background: var(--text); }
+.actions .btn.primary, .actions .btn.primary:hover { background: var(--marca-verde); }
 .actions .btn#deshacer { border-color: var(--line); }
 /* Aprobar, en el verde de la marca (el del eslogan) y más holgado; el texto va oscuro para leerse bien en los dos temas */
 .actions #aprobar, .actions #aprobar:hover { height: 36px; padding: 0 16px 0 14px; gap: 8px; border-radius: 10px; border-color: var(--marca-verde);
