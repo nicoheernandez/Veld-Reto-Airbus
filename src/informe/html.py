@@ -67,11 +67,11 @@ QUE_ES = {
 # Colores de Veld (web/index.html): neutros zinc, verde de la marca y gravedad Alta/Media/Baja. El tema oscuro se define una
 # vez y se aplica en pantalla con el del sistema o con el selector de la cabecera (radios + :has, sin JavaScript); al imprimir, claro.
 _CLARO = ("--fondo:#fafafa;--papel:#fff;--chip:#f4f4f5;--tinta:#09090b;--tinta2:#3f3f46;--gris:#71717a;--linea:#e4e4e7;"
-          "--marca-verde:#1e9e62;--grad:linear-gradient(90deg,#6eaa0a,#1e9e62 40%,#0f85b5 75%,#1f4fe0);--calor:#1e9e62;--marca:#fde68a;"
+          "--marca-verde:#1e9e62;--grad:linear-gradient(90deg,#6eaa0a,#1e9e62 40%,#0f85b5 75%,#1f4fe0);--calor:#1e9e62;--grad-logo:linear-gradient(70deg,#6eaa0a 6.9%,#1e9e62 41.5%,#0f85b5 71.7%,#1f4fe0 93.3%);--marca:#fde68a;"
           "--alta:#e5484d;--alta-t:#c62a2f;--alta-bg:#feebec;--media:#f76b15;--media-t:#b54708;--media-bg:#fff1e7;"
           "--baja:#0090ff;--baja-t:#0b68cb;--baja-bg:#e8f3ff;--verde:#30a46c;--ambar:#f5a524;--aviso-bg:#fff1e7;color-scheme:light")
 _OSCURO = ("--fondo:#09090b;--papel:#0f0f11;--chip:#18181b;--tinta:#fafafa;--tinta2:#d4d4d8;--gris:#a1a1aa;--linea:#27272a;"
-           "--marca-verde:#3dd68c;--grad:linear-gradient(90deg,#c6f432,#3dd68c 40%,#19a9db 75%,#2457f5);--calor:#3dd68c;--marca:#6b5300;"
+           "--marca-verde:#3dd68c;--grad:linear-gradient(90deg,#c6f432,#3dd68c 40%,#19a9db 75%,#2457f5);--calor:#3dd68c;--grad-logo:linear-gradient(70deg,#c6f432 6.9%,#3dd68c 41.5%,#19a9db 71.7%,#2457f5 93.3%);--marca:#6b5300;"
            "--alta-t:#ff9592;--alta-bg:rgba(229,72,77,.16);--media-t:#ffa057;--media-bg:rgba(247,107,21,.16);"
            "--baja-t:#70b8ff;--baja-bg:rgba(0,144,255,.16);--aviso-bg:rgba(247,107,21,.14);color-scheme:dark")
 GRAVEDAD = {TipoHallazgo.NO_CUMPLE: ("alta", "Alta"), TipoHallazgo.INCONSISTENCIA: ("media", "Media"),
@@ -88,13 +88,19 @@ h1{font-size:2rem;line-height:1.1;letter-spacing:-.03em;margin:.75rem 0 .25rem}h
 h3{font-size:1.02rem;margin:1.75rem 0 .5rem;overflow-wrap:anywhere}
 a{color:inherit;text-decoration-color:var(--linea);text-underline-offset:3px}a:hover{text-decoration-color:currentColor}small,.gris{color:var(--gris)}
 header{display:grid;gap:.25rem}
-.marca{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}.marca svg{width:24px;height:21px;fill:var(--marca-verde)}
-.marca .nombre{font-weight:700;font-size:1.15rem;letter-spacing:-.02em}
+.marca{display:flex;align-items:center;gap:.85rem;flex-wrap:wrap}
+.logo{display:block;flex:none;height:26px;aspect-ratio:4562/2034;background:var(--grad-logo)}.logo svg{display:block;width:100%;height:100%;fill:var(--fondo)}
 .lema{padding-left:.75rem;border-left:1px solid var(--linea);font-size:.78rem;font-weight:650;line-height:1.3}.lema b{display:block;font-weight:inherit}
 .lema .verde{color:var(--marca-verde)}
-.tema{margin-left:auto;display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:var(--chip);font-size:.8rem}
-.tema label{padding:.2rem .6rem;border-radius:7px;color:var(--gris);cursor:pointer}.tema input{position:absolute;opacity:0;pointer-events:none}
-.tema label:has(:checked){background:var(--papel);color:var(--tinta);box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px var(--linea)}
+.tema{margin-left:auto}.tema input{position:absolute;opacity:0;pointer-events:none}
+.tema label{display:none;place-items:center;width:32px;height:32px;border:1px solid var(--linea);border-radius:8px;background:var(--papel);
+ color:var(--tinta2);cursor:pointer;transition:transform .16s cubic-bezier(.23,1,.32,1),background-color .15s,color .15s}
+.tema label:hover{background:var(--chip);color:var(--tinta)}.tema label:active{transform:scale(.97)}
+.tema:has([value=sistema]:checked) label:has([value=claro]),.tema:has([value=claro]:checked) label:has([value=oscuro]),
+.tema:has([value=oscuro]:checked) label:has([value=sistema]){display:grid}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+@media (prefers-reduced-motion:no-preference){.tema svg{animation:temaIn .42s cubic-bezier(.23,1,.32,1)}}
+@keyframes temaIn{from{opacity:0;transform:rotate(-90deg) scale(.5);filter:blur(2px)}}
 .tema label:has(:focus-visible),.pl:has(:focus-visible){outline:2px solid var(--marca-verde);outline-offset:2px}
 section{background:var(--papel);border:1px solid var(--linea);border-radius:18px;padding:1.1rem 1.25rem;margin-top:1rem;overflow-x:auto}
 .pl{display:flex;align-items:center;gap:.5rem;cursor:pointer;border-radius:6px}.pl input{position:absolute;opacity:0;pointer-events:none}
@@ -102,10 +108,11 @@ section{background:var(--papel);border:1px solid var(--linea);border-radius:18px
 .pl:has(input:not(:checked))::after{transform:translateY(-2px) rotate(45deg)}
 section:has(>h2 input:not(:checked))>:not(h2){display:none}section:has(>h2 input:not(:checked))>h2{margin:0}
 .aviso{margin:.5rem 0 0;padding:.6rem .9rem;border-radius:12px;background:var(--aviso-bg)}
-.cifras{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.75rem;margin-top:1.25rem}
-.cifras div{background:var(--papel);border:1px solid var(--linea);border-radius:18px;padding:.8rem 1rem}
-.cifras b{display:block;font-size:1.6rem;font-weight:650;line-height:1.2;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.cifras .lider b{font-size:3.2rem;color:var(--marca-verde)}.cifras .lider{grid-row:span 2;display:flex;flex-direction:column;justify-content:center}
+.cifras{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:.75rem;margin-top:1.25rem}
+.cifras div{display:flex;flex-direction:column;gap:.4rem;background:var(--papel);border:1px solid var(--linea);border-radius:18px;padding:1rem 1.1rem}
+.cifras b{display:block;font-size:1.75rem;font-weight:650;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cifras small{display:block;font-size:.82rem;line-height:1.35}.cifras .lider b{color:var(--marca-verde)}
+body,section,.cifras div{transition:background-color .2s,border-color .2s,color .2s}
 .dos{display:grid;grid-template-columns:repeat(auto-fit,minmax(22rem,1fr));gap:0 1rem;align-items:start}
 details{margin-top:.5rem}summary{cursor:pointer;color:var(--gris);font-size:.88rem}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid var(--linea);vertical-align:middle;font-weight:400}
@@ -170,13 +177,23 @@ def _n(valor: int, clase: str = "n") -> str:
     return f'<td class="{clase}{"" if valor else " cero"}">{valor}</td>'
 
 
-# La V del logotipo (sin xmlns ni degradado: nada de enlaces ni url() en el archivo), el eslogan y el tema
-_MARCA = ('<div class="marca"><svg viewBox="0 0 1756 1490" aria-hidden="true"><g transform="translate(0 1490) scale(1 -1)">'
-          '<path d="M0 1056H387.2L684.1 473.3 1344.3 1490H1755.7L788.1 0H538.1Z"/></g></svg><span class="nombre">Veld</span>'
-          '<span class="lema"><b>Veld coteja cada documento.</b> <b class="verde">El auditor, por fin, audita.</b></span>'
-          '<div class="tema" role="radiogroup" aria-label="Tema">'
-          + "".join(f'<label><input type="radio" name="tema" value="{v}"{" checked" if v == "sistema" else ""}>{t}</label>'
-                    for v, t in (("sistema", "Sistema"), ("claro", "Claro"), ("oscuro", "Oscuro"))) + "</div></div>")
+# Logotipo de Veld (el de web/index.html), sin url() ni enlaces: el degradado es el fondo de la caja (CSS) y encima va el
+# fondo de la página con la forma del logotipo recortada (un solo trazado par-impar: el rectángulo y las letras).
+_LOGO = ('<span class="logo" role="img" aria-label="Veld"><svg viewBox="0 0 4562 2034" aria-hidden="true">'
+         '<g transform="translate(260 1750) scale(1 -1)"><path fill-rule="evenodd" d="M-1260 2750H5302V-1284H-1260Z '
+         'M0 1056 L387.2 1056 L684.1 473.3 L1344.3 1490 L1755.7 1490 L788.1 0 L538.1 0 Z M1874.8 -24C2130.8 -24 2334.8 122 2373.8 332H2104.8C2077.8 250 1998.8 197 1883.8 197C1728.8 197 1638.8 298 1633.8 454H2384.8V533C2384.8 855 2175.8 1080 1864.8 1080C1561.8 1080 1346.8 849 1346.8 527C1346.8 206 1554.8 -24 1874.8 -24ZM1635.8 642C1651.8 774 1738.8 856 1870.8 856C2003.8 856 2091.8 774 2106.8 642Z M2827.8 1490H2532.8V0H2827.8Z M3436.8 -22C3575.8 -22 3688.8 39 3749.8 162H3750.8V0H4040.8V1490H3746.8V910H3745.8C3677.8 1024 3571.8 1078 3434.8 1078C3164.8 1078 2979.8 853 2979.8 529C2979.8 198 3160.8 -22 3436.8 -22ZM3512.8 218C3369.8 218 3276.8 331 3276.8 529C3276.8 727 3369.8 840 3512.8 840C3661.8 840 3760.8 717 3760.8 529C3760.8 340 3661.8 218 3512.8 218Z"/><path d="M145.5 682.3L524.2 875.3 552.3 820 173.6 627.1Z"/></g></svg></span>')
+# Botón de tema como el de Veld: un icono (pantalla, sol o luna) con el tema actual que, al pulsarlo, pasa al siguiente
+# (sistema → claro → oscuro → sistema). Sin JavaScript: cada radio va en la etiqueta que se ve con el tema anterior.
+_ICONO = {"pantalla": '<rect x="2" y="2.75" width="12" height="8.5" rx="1.5"/><path d="M5.75 13.75h4.5M8 11.25v2.5"/>',
+          "sol": '<circle cx="8" cy="8" r="2.75"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.06 1.06M11.34 '
+                 '11.34l1.06 1.06M3.6 12.4l1.06-1.06M11.34 4.66l1.06-1.06"/>',
+          "luna": '<path d="M13.25 9.6A5.5 5.5 0 0 1 6.4 2.75 5.5 5.5 0 1 0 13.25 9.6z"/>'}
+_TEMA = ('<div class="tema" role="radiogroup" aria-label="Tema">' + "".join(
+    f'<label title="Tema: {antes} · cambiar a {v}"><input type="radio" name="tema" value="{v}" aria-label="Tema {v}"'
+    f'{" checked" if v == "sistema" else ""}><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{_ICONO[icono]}</svg></label>'
+    for v, antes, icono in (("sistema", "oscuro", "luna"), ("claro", "sistema", "pantalla"), ("oscuro", "claro", "sol"))) + "</div>")
+_MARCA = ('<div class="marca">' + _LOGO + '<span class="lema"><b>Veld coteja cada documento.</b> '
+          '<b class="verde">El auditor, por fin, audita.</b></span>' + _TEMA + "</div>")
 
 
 def _cabecera(inf: InformeAuditoria, codigos: list[str], sin_auditar: list[str]) -> str:

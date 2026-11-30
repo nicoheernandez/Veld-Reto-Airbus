@@ -131,7 +131,7 @@ Respuestas: 200 `{"clave", …decisión}`; 400 si el estado no vale, falta el re
 
 La página guarda además una copia en el navegador. Si el servidor falla, avisa y la decisión se puede exportar igual con «Exportar revisión». Esta ruta **no regenera `respuestas.csv`**.
 
-### 4.3 `POST /api/ayuda`: «Explícamelo en sencillo» y «Redacta la corrección»
+### 4.3 `POST /api/ayuda`: «Explícamelo» y «Redacta la corrección»
 
 Solo existe si el chat de Azure está configurado en `.env` (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_VERSION` y `AZURE_OPENAI_DEPLOYMENT_CHAT`) y no se ha arrancado con `--sin-ia`. Si no existe, da 404.
 
@@ -185,7 +185,7 @@ Cada archivo trae `peticion` (método, ruta y cuerpo), `codigo` HTTP y `respuest
 | `estado.json` | `GET /api/estado` con asistente |
 | `revision_aprobar.json`, `revision_deshacer.json` | Aprobar y deshacer |
 | `revision_sin_revisor_400.json`, `revision_aviso_viejo_409.json` | Sin nombre de revisor, aviso de un informe anterior |
-| `ayuda_explicar.json` | «Explícamelo en sencillo» |
+| `ayuda_explicar.json` | «Explícamelo» |
 | `ayuda_corregir_redaccion.json`, `ayuda_corregir_accion.json` | Corrección como cambio de redacción y como acción |
 | `ayuda_azure_caido_503.json`, `ayuda_sin_asistente_404.json` | Azure falla; servidor sin asistente |
 

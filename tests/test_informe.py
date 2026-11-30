@@ -160,8 +160,11 @@ def test_generar_escribe_el_mismo_numero_de_defectos_que_el_csv(tmp_path):
 
 
 def test_tema_claro_u_oscuro_y_secciones_plegables_sin_javascript(pagina):
-    # Selector de tema (sistema, claro, oscuro) y cada sección se pliega desde su título, todo con CSS
+    # Logotipo de Veld y botón de tema como el de la web (sistema → claro → oscuro); cada sección se pliega desde su
+    # título. Todo con CSS
+    assert pagina.xpath("//header//*[@class='logo'][@role='img']/@aria-label") == ["Veld"]
     assert pagina.xpath("//header//input[@name='tema']/@value") == ["sistema", "claro", "oscuro"]
+    assert pagina.xpath("//header//input[@name='tema'][@checked]/@value") == ["sistema"]
     assert all(s.xpath("h2/label/input[@type='checkbox'][@checked]") for s in pagina.xpath("//section"))
     crudo = a_html(INF, DOCS)
     assert "prefers-color-scheme:dark" in crudo and "@media print" in crudo and not pagina.xpath("//script")

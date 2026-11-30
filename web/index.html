@@ -1654,9 +1654,9 @@ function veldHTML(it) {
       <button class="btn quiet icon vclose" id="veldcerrar" aria-label="Cerrar Veld">${ICO.x}</button></div>
     <button class="rail" type="button" data-panel="veld" aria-controls="veld" aria-expanded="${!S.veldPlegado}" aria-label="Desplegar Veld" title="Desplegar Veld">${ICO.chispa}<span class="rv" aria-hidden="true">Veld</span></button>
     <div class="vbody" id="resp" aria-live="polite"><div class="card intro"><b>${it ? "¿Te ayudo con este aviso?" : "Elige un aviso"}</b>
-      <p>${it ? "Puedo explicarlo en sencillo o redactar la corrección. Solo leo la prueba del aviso: el texto del documento, las citas y la recomendación." : "Cuando elijas un aviso, podré explicarlo o redactar la corrección."}</p></div></div>
+      <p>${it ? "Puedo explicarlo o redactar la corrección. Solo leo la prueba del aviso: el texto del documento, las citas y la recomendación." : "Cuando elijas un aviso, podré explicarlo o redactar la corrección."}</p></div></div>
     ${it ? `<div class="vfoot">
-      <button class="btn pill" data-ayuda="explicar" aria-pressed="false" aria-controls="resp">${ICO.habla}Explícamelo en sencillo</button>
+      <button class="btn pill" data-ayuda="explicar" aria-pressed="false" aria-controls="resp">${ICO.habla}Explícamelo</button>
       <button class="btn pill" data-ayuda="corregir" aria-pressed="false" aria-controls="resp">${ICO.lapiz}Redacta la corrección</button>
     </div>` : ""}`;
 }
