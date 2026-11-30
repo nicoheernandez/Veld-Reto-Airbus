@@ -14,11 +14,6 @@ Un grafo de agentes (LLM, reglas en código, OCR y visión) audita la documentac
 
 ![Veld: detalle de un aviso con la evidencia y la cita comprobada en el original](docs/img/veld/veld-detalle.png)
 
-**Vídeo de la demo (1 min 27 s):** _enlace pendiente_
-<!-- PENDIENTE: el MP4 original pesa 11,6 MB y GitHub solo acepta 10 MB al arrastrar un vídeo al README.
-     Opciones: arrastrar aquí la versión comprimida (menos de 10 MB) al editar el README en GitHub,
-     adjuntarla a una Release o enlazar YouTube/Drive. El vídeo no se sube al repositorio. -->
-
 ## Qué hace
 
 Audita la documentación de seguridad de **NIMBUS Aerospace**, una empresa ficticia: 75 PDF (unas 570 páginas en 11 familias: políticas, especificaciones, procedimientos, registros, declaraciones de proveedores, auditorías…) con defectos plantados, algunos en tablas, escaneados o diagramas. Un grafo de agentes en LangGraph lee los PDF, los contrasta con Part-IS (IS.I.OR) y con el estándar corporativo STD-SEC-001, y entrega un CSV con **una fila por defecto**: documento, ubicación exacta, tipo, cláusula y justificación con evidencia. Después, una persona lo revisa en Veld o en un panel de Streamlit.
