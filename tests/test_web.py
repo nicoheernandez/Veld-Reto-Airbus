@@ -537,7 +537,7 @@ def test_la_vista_nueva_solo_habla_con_su_servidor():
 
 def test_abrir_resultados_sustituye_a_abrir_carpeta():
     html = PAGINA.read_text(encoding="utf-8")
-    assert re.search(r'<button [^>]*id="abrir"[^>]*>.*?Abrir resultados…</button>', html)
+    assert re.search(r'<button [^>]*id="abrir"[^>]*>.*?Abrir resultados…(<small>[^<]*</small>)?</button>', html)
     assert "Abrir carpeta…" not in html
 
 

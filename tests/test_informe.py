@@ -157,3 +157,17 @@ def test_generar_escribe_el_mismo_numero_de_defectos_que_el_csv(tmp_path):
     with open(tmp_path / "respuestas.csv", encoding="utf-8", newline="") as f:
         assert texto(p.xpath("//*[@class='lider']/b")[0]) == str(len(list(csv.DictReader(f))))
     assert "⚠ sin auditar" in texto(p)
+
+
+def test_tema_claro_u_oscuro_y_secciones_plegables_sin_javascript(pagina):
+    # Logotipo de Veld y botón de tema como el de la web (sistema → claro → oscuro); cada sección se pliega desde su
+    # título. Todo con CSS
+    assert pagina.xpath("//header//*[@class='logo'][@role='img']/@aria-label") == ["Veld"]
+    assert pagina.xpath("//header//input[@name='tema']/@value") == ["sistema", "claro", "oscuro"]
+    assert pagina.xpath("//header//input[@name='tema'][@checked]/@value") == ["sistema"]
+    assert all(s.xpath("h2/label/input[@type='checkbox'][@checked]") for s in pagina.xpath("//section"))
+    crudo = a_html(INF, DOCS)
+    assert "prefers-color-scheme:dark" in crudo and "@media print" in crudo and not pagina.xpath("//script")
+    # Mismo orden que el Inicio de la web: qué se ha encontrado, dónde y el detalle al final
+    assert [texto(h) for h in pagina.xpath("//section/h2")] == [
+        "Tipos de defecto", "Cláusulas más incumplidas", "Por documento", "Defectos por familia y tipo", "Hallazgos por documento"]

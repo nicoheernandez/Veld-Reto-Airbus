@@ -285,8 +285,9 @@ def creado(pid: int | None) -> int | None:
         finally:
             _k32.CloseHandle(h)
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return int(stat.rsplit(")", 1)[1].split()[19])
+        campos = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        # Un zombi (Z: ha muerto y su padre aún no lo ha recogido) ya no está vivo, aunque /proc lo siga enseñando
+        return None if campos[0] in ("Z", "X") else int(campos[19])
     except (OSError, ValueError, IndexError):
         return None
 
