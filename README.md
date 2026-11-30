@@ -236,6 +236,7 @@ Medidas con `python -m evaluacion.medir` sobre `main`, **en frío** (caché vac�
 - Por origen, 11376f2 acierta 137 con código (104 reglas y 33 cruces), 25 con el auditor y 7 con visión, con 1 falso positivo (regla de valor en prosa); 537 filas en el CSV, 74 documentos en verde y 1 en ámbar (SUP-SEC-VIG) (8f50f76: 90, 18, 13, 26 y 6; 481 filas).
 - La de 0861b20 se midió con `src.grafo` directamente, sin fijar `PYTHONHASHSEED`; las demás, con semilla 0.
 - La lista completa, con los aciertos por canal y por familia, está en `evaluacion/NOTAS.md`.
+- **Sin Azure** (30/11, `6c237b1`, `--sin-auditor --sin-figuras`, sin OCR): solo con las reglas en código, **F1 0,792 · P 1,000 · R 0,655 · 112/171 · cláusula 100 %**, sin ningún falso positivo. Se pierden la prosa que juzga el auditor (26 de 35), las 7 figuras y los dos escaneados con clave (proveedores 0/18 y auditoría 0/7), que necesitan Document Intelligence. Las tablas y los cruces se mantienen (cruzado 46/47, registros operativos 61/61).
 
 ### Robustez ante escaneados degradados
 
