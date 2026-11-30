@@ -153,6 +153,7 @@ Qué hace (tres secciones en la barra superior: Inicio, Avisos y Cobertura):
   - La lista se filtra por estado, texto, tipo y familia, y se ordena por documento, gravedad o cláusula. La gravedad (alta, media, baja) solo es una ayuda visual: sale del tipo.
   - El aviso enseña el requisito en su sitio del documento, entre sus vecinos y con el fragmento resaltado, y las citas de la norma, del estándar o del documento marcadas «Cita comprobada en el original» cuando el código las ha encontrado en el texto real.
 - **Decisiones con el teclado:** A aprueba, R rechaza, C abre «Corregir…» y U deshace; J y K (o las flechas) pasan de aviso, y / o Ctrl+K van a la búsqueda. Tras aprobar o rechazar, el aviso flotante ofrece «Deshacer» durante unos segundos.
+- **Tema claro u oscuro:** por defecto sigue al del sistema; el botón de la barra superior pasa a claro, a oscuro o de vuelta a sistema, y la página lo recuerda.
   - Corregir permite cambiar tipo, veredicto, cláusula, ubicación y justificación, y el aviso queda «Aprobado con cambios».
   - Una corrección sin citas no se guarda.
   - Cada decisión va firmada con el nombre del revisor y la fecha.

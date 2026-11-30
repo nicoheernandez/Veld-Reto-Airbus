@@ -175,3 +175,29 @@ def test_deshacer_quita_la_decision(veld):
     expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
            "Tras deshacer, el detalle no vuelve a ofrecer Aprobar").to_be_visible()
     assert veld.errores == [], f"Errores de JavaScript al deshacer: {veld.errores}"
+
+
+def test_el_boton_de_tema_cambia_entre_sistema_claro_y_oscuro_y_lo_recuerda(veld):
+    page = veld.page
+    page.emulate_media(color_scheme="light")
+    page.goto(veld.url)
+    raiz, fondo = page.locator("html"), page.locator("body")
+    boton = page.get_by_role("button", name=re.compile(r"^Tema: "))
+    expect(boton, "Sin elegir nada, el tema debe ser el del sistema").to_have_accessible_name(re.compile(r"^Tema: sistema"))
+    expect(raiz, "Con el sistema en claro, la página no sale clara").to_have_attribute("data-theme", "light")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: claro"))
+    expect(raiz).to_have_attribute("data-theme", "light")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: oscuro"))
+    expect(raiz, "Con el tema oscuro elegido, la página no se oscurece").to_have_attribute("data-theme", "dark")
+    expect(fondo, "El tema oscuro no cambia el fondo").to_have_css("background-color", "rgb(9, 9, 11)")
+    page.reload()
+    expect(raiz, "El tema elegido no se recuerda al recargar").to_have_attribute("data-theme", "dark")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: sistema"))
+    expect(raiz, "De vuelta en «sistema», la página no vuelve al tema del sistema").to_have_attribute("data-theme", "light")
+    page.emulate_media(color_scheme="dark")
+    expect(raiz, "En «sistema», la página no sigue al sistema cuando cambia a oscuro").to_have_attribute("data-theme", "dark")
+    expect(fondo).to_have_css("background-color", "rgb(9, 9, 11)")
+    assert veld.errores == [], f"Errores de JavaScript al cambiar de tema: {veld.errores}"
