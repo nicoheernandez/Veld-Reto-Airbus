@@ -113,6 +113,20 @@ a.btn { text-decoration: none; color: var(--text); }  /* un <a> no hereda el col
 .logo { height: 20px; flex: none; margin-right: 4px; }
 .logo svg { height: 20px; width: auto; display: block; }
 .logo .dark { display: none; }
+/* Eslogan junto al logotipo: solo con ratón y pantalla ancha, aparece al pasar por la cabecera y empuja las secciones
+   hacia el centro. Primera frase en el color del texto (negro o blanco), segunda en el verde de la marca. --lema-w es su
+   ancho, medido al cargar (ver medirLema); el margen negativo anula el hueco de la cabecera mientras está cerrado. */
+.lema { display: none; }
+@media (hover: hover) and (pointer: fine) and (min-width: 1280px) {
+  .lema { display: block; flex: none; max-width: 0; margin: 0 -14px 0 0; overflow: hidden; opacity: 0; filter: blur(3px);
+    transition: max-width 420ms var(--ease) 120ms, margin-right 420ms var(--ease) 120ms, opacity 200ms ease 120ms, filter 200ms ease 120ms; }
+  .lema > span { display: block; width: max-content; padding-left: 12px; border-left: 1px solid var(--line); white-space: nowrap;
+    font-size: 12px; font-weight: 650; line-height: 1.3; letter-spacing: -.01em; }
+  .lema b { display: block; font-weight: inherit; }
+  .lema .verde { color: var(--marca-verde); }
+  .top:hover .lema { max-width: var(--lema-w, 220px); margin-right: 0; opacity: 1; filter: none;
+    transition: max-width 420ms var(--ease) 60ms, margin-right 420ms var(--ease) 60ms, opacity 260ms ease 120ms, filter 260ms ease 120ms; }
+}
 :root[data-theme="dark"] .logo .light { display: none; }
 :root[data-theme="dark"] .logo .dark { display: block; }
 .nav { position: relative; display: flex; gap: 2px; padding: 3px; background: var(--chip); border-radius: 10px; flex: none; }
@@ -196,18 +210,9 @@ h1 { margin: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.02em; font
 .hero { display: flex; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
 .hero .txt { flex: 1 1 520px; min-width: 0; display: grid; gap: 10px; }
 .home h1 { font-size: 44px; line-height: 1.05; letter-spacing: -.035em; }
-/* eslogan de la marca: la primera frase en el color del texto (negro o blanco) y la segunda en el verde de la marca */
-.home h1.eslogan { font-size: clamp(32px, 4.4vw, 52px); font-weight: 700; line-height: 1.08; letter-spacing: -.035em; }
-.eslogan span { display: block; }
-.eslogan .verde { color: var(--marca-verde); }
-.enter .eslogan .verde { animation: blurIn 520ms var(--ease) 90ms both; }
 .sub { margin: 0; font-size: 16px; color: var(--text2); max-width: 64ch; text-wrap: pretty; }
 .botones { display: flex; flex-wrap: wrap; gap: 8px; }
-.prog { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 26px 0 28px; font-size: 13px; color: var(--muted); }
-.cifras { flex-basis: 100%; margin: 0; font-size: 13.5px; color: var(--text2); text-wrap: pretty; }
-.cifras b { font-weight: 600; color: var(--text); }
-.cifras .sep { margin: 0 6px; color: var(--faint); }
-.cifras .ci { white-space: nowrap; }  /* cada cifra entera en su línea */
+.prog { display: flex; align-items: center; gap: 14px; margin: 26px 0 28px; font-size: 13px; color: var(--muted); }
 .progress { flex: 1; height: 8px; border-radius: 99px; background: var(--chip); overflow: hidden; }
 .progress > i { display: block; height: 100%; border-radius: 99px; background: var(--grad); transform-origin: left; transition: width 500ms var(--ease); }
 .enter .progress > i { animation: grow 1100ms var(--ease) 150ms both; }
@@ -280,6 +285,12 @@ button.hc:active .hv { transform: scale(.96); }
 .sev.cumple { background: var(--ok-soft); color: var(--ok); } .sev.cumple i { background: var(--ok); }
 .sem { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; vertical-align: middle; }
 .sem.verde { background: var(--verde); } .sem.ambar { background: var(--ambar); } .sem.rojo { background: var(--alta); }
+/* leyenda del semáforo de lectura (Avisos y Cobertura) */
+.leysem { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.leysem > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.leysem .lt { color: var(--text2); font-weight: 500; }
+.pie-sem { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+.pie-sem + .atajos { border-top: 0; padding-top: 2px; }  /* leyenda y atajos, un solo pie */
 .st { width: 14px; height: 14px; display: inline-grid; place-items: center; flex: none; }
 .st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; }
 .st.pendiente::before { box-shadow: inset 0 0 0 1.5px var(--faint); }
@@ -426,7 +437,7 @@ mark { padding: 1px 2px; border-radius: 3px; color: inherit; background: linear-
 .actions .btn:hover { background: var(--chip); }
 .actions .btn.primary, .actions .btn.primary:hover { background: var(--text); }
 .actions .btn#deshacer { border-color: var(--line); }
-/* Aprobar, en el verde del eslogan y más holgado; el texto va oscuro para leerse bien en los dos temas */
+/* Aprobar, en el verde de la marca (el del eslogan) y más holgado; el texto va oscuro para leerse bien en los dos temas */
 .actions #aprobar, .actions #aprobar:hover { height: 36px; padding: 0 16px 0 14px; gap: 8px; border-radius: 10px; border-color: var(--marca-verde);
   background: var(--marca-verde); color: #09090B; font-weight: 600; opacity: 1; }
 .actions #aprobar:hover { filter: brightness(1.07); }
@@ -635,6 +646,7 @@ button.cell:active { transform: scale(.92); }
 <div class="app">
   <header class="top">
     <div class="logo"><span class="light"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="l-m-light-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#l-g-light-word)" mask="url(#l-m-light-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="l-g-light-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#6EAA0A"/><stop offset="0.4" stop-color="#1E9E62"/><stop offset="0.75" stop-color="#0F85B5"/><stop offset="1" stop-color="#1F4FE0"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#l-g-light-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#l-g-light-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#l-g-light-word)"/></g></svg></span><span class="dark"><svg role="img" aria-label="Veld" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4562 2034"><defs><mask id="d-m-dark-word" maskUnits="userSpaceOnUse" x="-5000" y="-5000" width="20000" height="20000"><rect x="-5000" y="-5000" width="20000" height="20000" fill="#fff"/><path d="M145.5 682.3 L524.2 875.3 L552.3 820.0 L173.6 627.1 Z" fill="#000"/></mask></defs><g transform="translate(260.0 1750.0) scale(1.0 -1.0)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M0.0 1056.0 L387.2 1056.0 L684.1 473.3 L1344.3 1490.0 L1755.7 1490.0 L788.1 0.0 L538.1 0.0 Z" fill="url(#d-g-dark-word)" mask="url(#d-m-dark-word)"/></g><g transform="translate(260.0 1750.0) scale(1 -1)"><linearGradient id="d-g-dark-word" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4042" y2="1490"><stop offset="0" stop-color="#C6F432"/><stop offset="0.4" stop-color="#3DD68C"/><stop offset="0.75" stop-color="#19A9DB"/><stop offset="1" stop-color="#2457F5"/></linearGradient><path d="M1874.8130996627515 -24C2130.8130996627515 -24 2334.8130996627515 122 2373.8130996627515 332H2104.8130996627515C2077.8130996627515 250 1998.8130996627515 197 1883.8130996627515 197C1728.8130996627515 197 1638.8130996627515 298 1633.8130996627515 454H2384.8130996627515V533C2384.8130996627515 855 2175.8130996627515 1080 1864.8130996627515 1080C1561.8130996627515 1080 1346.8130996627515 849 1346.8130996627515 527C1346.8130996627515 206 1554.8130996627515 -24 1874.8130996627515 -24ZM1635.8130996627515 642C1651.8130996627515 774 1738.8130996627515 856 1870.8130996627515 856C2003.8130996627515 856 2091.8130996627515 774 2106.8130996627515 642Z" fill="url(#d-g-dark-word)"/><path d="M2827.8130996627515 1490H2532.8130996627515V0H2827.8130996627515Z" fill="url(#d-g-dark-word)"/><path d="M3436.8130996627515 -22C3575.8130996627515 -22 3688.8130996627515 39 3749.8130996627515 162H3750.8130996627515V0H4040.8130996627515V1490H3746.8130996627515V910H3745.8130996627515C3677.8130996627515 1024 3571.8130996627515 1078 3434.8130996627515 1078C3164.8130996627515 1078 2979.8130996627515 853 2979.8130996627515 529C2979.8130996627515 198 3160.8130996627515 -22 3436.8130996627515 -22ZM3512.8130996627515 218C3369.8130996627515 218 3276.8130996627515 331 3276.8130996627515 529C3276.8130996627515 727 3369.8130996627515 840 3512.8130996627515 840C3661.8130996627515 840 3760.8130996627515 717 3760.8130996627515 529C3760.8130996627515 340 3661.8130996627515 218 3512.8130996627515 218Z" fill="url(#d-g-dark-word)"/></g></svg></span></div>
+    <p class="lema" id="lema"><span><b>Veld coteja cada documento.</b> <b class="verde">El auditor, por fin, audita.</b></span></p>
     <nav class="nav" aria-label="Secciones">
       <span class="navpill" id="navpill" aria-hidden="true"></span>
       <button class="navi" data-view="resumen">Inicio</button>
@@ -791,6 +803,10 @@ function semaforos(salud, documentos) {
 }
 const ocrTxt = (s) => (s && s.confianza_ocr != null ? `confianza del OCR ${Math.round(s.confianza_ocr * 100)} %` : "");
 function saludTitulo(s) { return [SALUD[s.estado], ocrTxt(s), ...(s.motivos || [])].filter(Boolean).join(". "); }
+// Leyenda del semáforo: qué quiere decir cada color del punto que acompaña a cada documento
+const SALUD_CORTO = { verde: "sin problemas", ambar: "conviene revisarla", rojo: "con problemas" };
+const leyendaSemaforo = () => `<span class="leysem"><span class="lt">Lectura del PDF:</span>${Object.entries(SALUD_CORTO)
+  .map(([e, t]) => `<span><span class="sem ${e}" aria-hidden="true"></span>${t}</span>`).join("")}</span>`;
 function semHTML(doc, extra = "") {
   const s = S.salud[doc];
   return s ? `<span class="sem ${esc(s.estado)} ${extra}" role="img" aria-label="${esc(SALUD[s.estado] || s.estado)}" title="${esc(saludTitulo(s))}"></span>` : "";
@@ -1072,6 +1088,8 @@ function moverPastilla() {
   p.style.opacity = "1"; p.style.width = b.offsetWidth + "px"; p.style.transform = `translateX(${b.offsetLeft}px)`;
   if (!p.classList.contains("listo")) requestAnimationFrame(() => requestAnimationFrame(() => p.classList.add("listo")));
 }
+// Ancho del eslogan de la cabecera, para que se abra justo hasta él (cambia cuando carga la fuente)
+function medirLema() { const l = $("#lema"); l.style.setProperty("--lema-w", l.firstElementChild.offsetWidth + "px"); }
 function pintarRevisor() {
   const n = $("#revisor").value.trim();
   const ini = n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
@@ -1137,18 +1155,11 @@ const TIPO_FRASE = {
 function vResumen() {
   const avisos = S.items.filter(esAviso);
   const est = avisos.map(estadoDe);
-  const pend = est.filter((e) => e === "pendiente").length, apr = est.filter((e) => e === "aprobado" || e === "corregido").length;
-  const rech = est.filter((e) => e === "rechazado").length, rev = avisos.length - pend;
-  const leidos = S.codigos.length - S.sinAuditar.length;
+  const pend = est.filter((e) => e === "pendiente").length, rev = avisos.length - pend;
   const tick = (n) => `<span data-tick="${n}">${fmt(n)}</span>`;
   const porTipo = Object.keys(TIPOS).map((t) => [t, avisos.filter((it) => it.h.tipo === t).length]).filter((x) => x[1]).sort((a, b) => b[1] - a[1]);
   const maxTipo = Math.max(1, ...porTipo.map((x) => x[1]));
-  // Las cifras de la revisión van en una línea discreta sobre la barra de progreso (el título es el eslogan)
-  const cifras = [
-    !avisos.length ? "<b>Ningún aviso</b>" : pend ? `<b>${tick(pend)}</b> de ${plural(avisos.length, "aviso", "avisos")} por revisar` : `<b>Todo revisado</b>`,
-    !avisos.length ? "" : rev ? `${plural(rev, "revisado", "revisados")}: ${plural(apr, "aprobado", "aprobados")} y ${plural(rech, "rechazado", "rechazados")}` : "ninguno revisado aún",
-    `${fmt(leidos)} de ${plural(S.codigos.length, "documento leído", "documentos leídos")}`,
-  ].filter(Boolean).map((x) => `<span class="ci">${x}</span>`).join('<span class="sep" aria-hidden="true">·</span>');
+  const titulo = !avisos.length ? "Ningún aviso" : pend ? (pend === 1 ? "Queda 1 aviso por revisar" : `Quedan ${tick(pend)} avisos por revisar`) : "Todo revisado";
   const sal = Object.entries(S.salud), cuenta = { verde: 0, ambar: 0, rojo: 0 };
   for (const [, x] of sal) if (x.estado in cuenta) cuenta[x.estado]++;
   const mirar = sal.filter(([, x]) => x.estado !== "verde").sort((a, b) => (a[1].estado !== "rojo") - (b[1].estado !== "rojo") || a[0].localeCompare(b[0]));
@@ -1179,11 +1190,11 @@ function vResumen() {
     <a class="btn big" data-go="informe" href="api/informe.html" target="_blank" rel="noopener" title="${esc(TITULO_INFORME)}">Informe con tus decisiones</a>` : "";
   $("#view").innerHTML = `<div class="page home${S.entrar ? " enter" : ""}">
     <div class="hero">
-      <div class="txt"><h1 class="eslogan"><span>Veld coteja cada documento.</span> <span class="verde">El auditor, por fin, audita.</span></h1></div>
+      <div class="txt"><h1 class="num">${titulo}</h1></div>
       ${boton || entrega ? `<div class="botones">${entrega}${boton}</div>` : ""}
     </div>
-    ${avisos.length ? `<div class="prog num"><p class="cifras">${cifras}</p><div class="progress" role="progressbar" aria-valuenow="${pct(rev, avisos.length)}" aria-valuemin="0" aria-valuemax="100"
-      aria-label="Avisos revisados"><i style="width:${pct(rev, avisos.length)}%"></i></div><span>${pct(rev, avisos.length)} % revisado</span></div>` : `<div class="prog"><p class="cifras">${cifras}</p></div>`}
+    ${avisos.length ? `<div class="prog num"><div class="progress" role="progressbar" aria-valuenow="${pct(rev, avisos.length)}" aria-valuemin="0" aria-valuemax="100"
+      aria-label="Avisos revisados"><i style="width:${pct(rev, avisos.length)}%"></i></div><span>${pct(rev, avisos.length)} % revisado</span></div>` : `<div class="prog"></div>`}
     ${S.sinAuditar.length ? `<p class="note"><b>${S.sinAuditar.length === 1 ? "1 documento no se ha podido leer" : S.sinAuditar.length + " documentos no se han podido leer"}:</b>
       ${S.sinAuditar.map((c) => `<span translate="no">${esc(c)}</span>`).join(", ")}. Que no tenga avisos no significa que cumpla; revísalo a mano.</p>` : ""}
     <div class="bento">
@@ -1319,6 +1330,7 @@ function vAvisos() {
         </div>
       </div>
       <div class="items" id="items">${listaHTML(lista)}</div>
+      ${Object.keys(S.salud).length ? `<div class="pie-sem">${leyendaSemaforo()}</div>` : ""}
       <div class="atajos" aria-hidden="true"><span><kbd aria-hidden="true">J</kbd><kbd aria-hidden="true">K</kbd> moverte</span><span><kbd aria-hidden="true">A</kbd> aprobar</span><span><kbd aria-hidden="true">R</kbd> rechazar</span></div>
     </section>
     <section class="detail" id="detail" aria-label="Detalle del aviso">${detalleHTML(lista)}</section>
@@ -1551,7 +1563,7 @@ function vCobertura() {
     <h1>Cobertura de Part-IS</h1>
     <p class="sub">Qué puntos de IS.I.OR trata cada documento y dónde están los avisos. Pulsa un número para ver esos avisos.</p>
     <div class="legend"><span><span class="cell n1">1</span>Avisos en ese punto</span><span><span class="cell cov"></span>El documento lo trata sin avisos</span>
-      ${Object.keys(S.salud).length ? `<span><span class="sem verde"></span><span class="sem ambar"></span><span class="sem rojo"></span>Cómo se ha leído el documento</span>` : ""}
+      ${Object.keys(S.salud).length ? leyendaSemaforo() : ""}
       ${sinCubrir.size ? `<span class="gapk">Columna en naranja: ningún documento cubre ese punto</span>` : ""}</div>
     <div class="matrix-wrap"><table class="matrix num"><thead><tr><th scope="col">Documento</th>
       ${cls.map((c) => `<th scope="col" class="${sinCubrir.has(c) ? "gap" : ""}" title="${esc(c)}, ${esc(CLAUSULAS[c])}${sinCubrir.has(c) ? ". Ningún documento la cubre" : ""}">${c.slice(-3)}</th>`).join("")}
@@ -1748,7 +1760,8 @@ sistemaOscuro.addEventListener("change", () => { if (temaActual() === "sistema")
 // Un menú abierto se cierra al pulsar fuera (o con Escape, más abajo)
 document.addEventListener("click", (e) => { if (e.target.isConnected) cerrarMenus(e.target.closest("details.menu")); });
 window.addEventListener("resize", moverPastilla);
-document.fonts?.ready.then(moverPastilla);
+document.fonts?.ready.then(() => { moverPastilla(); medirLema(); });
+medirLema();
 document.addEventListener("dragover", (e) => e.preventDefault());
 document.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) cargarArchivos(e.dataTransfer.files); });
 document.addEventListener("keydown", (e) => {

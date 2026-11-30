@@ -203,13 +203,25 @@ def test_el_boton_de_tema_cambia_entre_sistema_claro_y_oscuro_y_lo_recuerda(veld
     assert veld.errores == [], f"Errores de JavaScript al cambiar de tema: {veld.errores}"
 
 
-def test_inicio_lleva_el_eslogan_y_sus_tarjetas_se_pliegan_y_lo_recuerdan(veld):
+def test_eslogan_en_la_cabecera_al_pasar_el_raton_y_tarjetas_de_inicio_plegables(veld):
     page = veld.page
+    page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(veld.url)
     main = page.get_by_role("main")
-    expect(main.get_by_role("heading", level=1), "Inicio no enseña el eslogan como título").to_have_text(
-        "Veld coteja cada documento. El auditor, por fin, audita.")
-    expect(main.get_by_text(re.compile(r"por revisar")).first, "Las cifras de la revisión ya no salen en Inicio").to_be_visible()
+    expect(main.get_by_role("heading", level=1), "Inicio no dice cuántos avisos quedan por revisar").to_have_text(
+        re.compile(r"^(Quedan [\d.]+ avisos por revisar|Queda 1 aviso por revisar|Todo revisado|Ningún aviso)$"))
+    lema, secciones = page.locator("#lema"), page.get_by_role("navigation", name="Secciones")
+    expect(lema).to_have_text("Veld coteja cada documento. El auditor, por fin, audita.")
+    page.mouse.move(700, 600)
+    expect(lema, "El eslogan se ve sin pasar el ratón por la cabecera").to_have_css("opacity", "0")
+    x0 = secciones.bounding_box()["x"]
+    page.get_by_role("banner").hover(position={"x": 30, "y": 20})
+    expect(lema, "Al pasar el ratón por la cabecera no aparece el eslogan").to_have_css("opacity", "1")
+    try:  # la transición dura menos de medio segundo; se espera a que las secciones se hayan movido
+        page.wait_for_function("x => document.querySelector('nav.nav').getBoundingClientRect().x > x + 100", arg=x0, timeout=3000)
+    except ErrorPlaywright:
+        pytest.fail(f"Al aparecer el eslogan, las secciones no se desplazan hacia el centro (x={x0} → "
+                    f"{secciones.bounding_box()['x']})", pytrace=False)
     cabecera = main.get_by_role("button", name=re.compile(r"^Qué ha encontrado"))
     filas = main.get_by_role("button", name=re.compile(r"^Ver \d+ avisos? de tipo "))
     expect(cabecera).to_have_attribute("aria-expanded", "true")
