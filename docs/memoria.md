@@ -220,6 +220,8 @@ fase B. Desde el jueves a las 09:30 medimos con `PYTHONHASHSEED=0`: sin fijarla,
 
 **Qué aporta cada pieza** (main `88a9ced`, sin núcleo): solo reglas 0,557 · reglas + auditor 0,641 · reglas +
 visión 0,593 · todo 0,682. El auditor suma 16 aciertos y la visión 7 (las 7 figuras con defecto, 0 falsos positivos).
+Con el código final (`6c237b1`, 30/11) y sin Azure (sin auditor, visión ni OCR), solo las reglas dan F1 0,792
+(P 1,000 · R 0,655 · 112/171 · cláusula 100 %): lo que falta es prosa, figuras y los dos escaneados con clave.
 
 **Dónde estamos y qué falta** (sin núcleo). A las 10:05 (`9cf3548` + issue-23) faltaban sobre todo las tablas
 (41/82): proveedores 0/18 · especificaciones 49/58 · verificación 1/7 · interfaces 1/5. Las reglas de las
