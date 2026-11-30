@@ -1,4 +1,4 @@
-"""Ayuda de Veld con Azure OpenAI: «Explícamelo en sencillo» y «Redacta la corrección» · interfaz web.
+"""Ayuda de Veld con Azure OpenAI: «Explícamelo» y «Redacta la corrección» · interfaz web.
 
 Solo se le pasa al LLM la prueba del aviso (texto del requisito, fragmento señalado, justificación, citas comprobadas,
 recomendación y el texto de los puntos IS.I.OR del aviso, de `datos/normativa.json`), nunca el documento entero ni otros

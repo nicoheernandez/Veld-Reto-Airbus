@@ -11,6 +11,8 @@
 - 25/11 noche · Un PDF dañado no deja el CSV vacío: el grafo se lo salta con un aviso, y sale «sin auditar» con el nombre de su archivo (`ilegibles`).
 - 26/11 · `escribir_csv` escribe en un temporal y lo cambia por el anterior con `os.replace`: un corte nunca deja un CSV a medias. Si está abierto (Excel), reintenta dos veces y va a `respuestas_<hora>.csv`. Con `parcial=True` (CSV progresivo del grafo, tras cada etapa) solo sustituye si pasa `validar_csv` y nunca cambia de nombre.
 
+- 30/11 · Estilo de Veld (portfolio): colores de la web, logotipo de Veld, tema del sistema o elegido con el botón de la cabecera como en la web (radios y `:has`, sin JavaScript), secciones plegables desde su título (casilla dentro del `<h2>`), gravedad junto a cada tipo y leyenda del semáforo. Orden como el Inicio de Veld. Al imprimir: claro y todo desplegado. Capturas en `docs/img/rediseno/despues-informe*.png`.
+
 ## Pendiente
 - CSV progresivo por documento (paso 10): hoy es por etapa; si se corta el auditor se pierde lo de esa etapa.
 

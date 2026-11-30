@@ -175,3 +175,85 @@ def test_deshacer_quita_la_decision(veld):
     expect(page.get_by_role("button", name=re.compile(r"^Aprobar\b")),
            "Tras deshacer, el detalle no vuelve a ofrecer Aprobar").to_be_visible()
     assert veld.errores == [], f"Errores de JavaScript al deshacer: {veld.errores}"
+
+
+def test_el_boton_de_tema_cambia_entre_sistema_claro_y_oscuro_y_lo_recuerda(veld):
+    page = veld.page
+    page.emulate_media(color_scheme="light")
+    page.goto(veld.url)
+    raiz, fondo = page.locator("html"), page.locator("body")
+    boton = page.get_by_role("button", name=re.compile(r"^Tema: "))
+    expect(boton, "Sin elegir nada, el tema debe ser el del sistema").to_have_accessible_name(re.compile(r"^Tema: sistema"))
+    expect(raiz, "Con el sistema en claro, la página no sale clara").to_have_attribute("data-theme", "light")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: claro"))
+    expect(raiz).to_have_attribute("data-theme", "light")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: oscuro"))
+    expect(raiz, "Con el tema oscuro elegido, la página no se oscurece").to_have_attribute("data-theme", "dark")
+    expect(fondo, "El tema oscuro no cambia el fondo").to_have_css("background-color", "rgb(9, 9, 11)")
+    page.reload()
+    expect(raiz, "El tema elegido no se recuerda al recargar").to_have_attribute("data-theme", "dark")
+    boton.click()
+    expect(boton).to_have_accessible_name(re.compile(r"^Tema: sistema"))
+    expect(raiz, "De vuelta en «sistema», la página no vuelve al tema del sistema").to_have_attribute("data-theme", "light")
+    page.emulate_media(color_scheme="dark")
+    expect(raiz, "En «sistema», la página no sigue al sistema cuando cambia a oscuro").to_have_attribute("data-theme", "dark")
+    expect(fondo).to_have_css("background-color", "rgb(9, 9, 11)")
+    assert veld.errores == [], f"Errores de JavaScript al cambiar de tema: {veld.errores}"
+
+
+def test_eslogan_en_la_cabecera_al_pasar_el_raton_y_tarjetas_de_inicio_plegables(veld):
+    page = veld.page
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(veld.url)
+    main = page.get_by_role("main")
+    expect(main.get_by_role("heading", level=1), "Inicio no dice cuántos avisos quedan por revisar").to_have_text(
+        re.compile(r"^(Quedan [\d.]+ avisos por revisar|Queda 1 aviso por revisar|Todo revisado|Ningún aviso)$"))
+    lema, secciones = page.locator("#lema"), page.get_by_role("navigation", name="Secciones")
+    expect(lema).to_have_text("Veld coteja cada documento. El auditor, por fin, audita.")
+    page.mouse.move(700, 600)
+    expect(lema, "El eslogan se ve sin pasar el ratón por la cabecera").to_have_css("opacity", "0")
+    x0 = secciones.bounding_box()["x"]
+    page.get_by_role("banner").hover(position={"x": 30, "y": 20})
+    expect(lema, "Al pasar el ratón por la cabecera no aparece el eslogan").to_have_css("opacity", "1")
+    try:  # la transición dura menos de medio segundo; se espera a que las secciones se hayan movido
+        page.wait_for_function("x => document.querySelector('nav.nav').getBoundingClientRect().x > x + 100", arg=x0, timeout=3000)
+    except ErrorPlaywright:
+        pytest.fail(f"Al aparecer el eslogan, las secciones no se desplazan hacia el centro (x={x0} → "
+                    f"{secciones.bounding_box()['x']})", pytrace=False)
+    cabecera = main.get_by_role("button", name=re.compile(r"^Qué ha encontrado"))
+    filas = main.get_by_role("button", name=re.compile(r"^Ver \d+ avisos? de tipo "))
+    expect(cabecera).to_have_attribute("aria-expanded", "true")
+    expect(filas.first, "La tarjeta «Qué ha encontrado» no enseña los tipos").to_be_visible()
+    cabecera.click()
+    expect(cabecera, "Al pulsar la cabecera, la tarjeta no se pliega").to_have_attribute("aria-expanded", "false")
+    expect(filas.first, "Plegada, la tarjeta sigue enseñando su contenido").to_be_hidden()
+    page.reload()
+    expect(cabecera, "La tarjeta plegada no se recuerda al recargar").to_have_attribute("aria-expanded", "false")
+    expect(filas.first).to_be_hidden()
+    cabecera.click()
+    expect(cabecera).to_have_attribute("aria-expanded", "true")
+    expect(filas.first, "Al desplegarla, la tarjeta no vuelve a enseñar su contenido").to_be_visible()
+    assert veld.errores == [], f"Errores de JavaScript al plegar las tarjetas: {veld.errores}"
+
+
+def test_columnas_de_avisos_plegables_y_logo_a_inicio(veld):
+    page = veld.page
+    page.set_viewport_size({"width": 1440, "height": 900})
+    abrir(veld)
+    plegar = page.get_by_role("button", name="Plegar la lista de avisos")
+    desplegar = page.get_by_role("button", name="Desplegar la lista de avisos")
+    expect(desplegar, "Con la lista abierta no debería verse el botón para desplegarla").to_be_hidden()
+    plegar.click()
+    expect(desplegar, "Al plegar la lista no aparece el raíl para volver a abrirla").to_be_visible()
+    expect(page.get_by_role("searchbox"), "Plegada, la lista sigue enseñando la búsqueda").to_be_hidden()
+    page.reload()
+    page.get_by_role("navigation", name="Secciones").get_by_role("button", name=re.compile(r"^Avisos")).click()
+    expect(desplegar, "La lista plegada no se recuerda al recargar").to_be_visible()
+    desplegar.click()
+    expect(page.get_by_role("searchbox"), "Al desplegar la lista no vuelve la búsqueda").to_be_visible()
+    page.get_by_role("button", name="Veld: ir a Inicio").click()
+    expect(page.get_by_role("navigation", name="Secciones").get_by_role("button", name="Inicio"),
+           "El logotipo no lleva a Inicio").to_have_attribute("aria-current", "page")
+    assert veld.errores == [], f"Errores de JavaScript al plegar columnas o pulsar el logotipo: {veld.errores}"
