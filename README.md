@@ -1,6 +1,22 @@
-# Reto Airbus · IndesIAhack 2026
+# Veld · Auditoría normativa con agentes de IA
 
-Auditoría automática de cumplimiento normativo de la documentación de seguridad de **NIMBUS Aerospace** (ficticia). Un grafo de agentes en LangGraph lee los PDF, los contrasta con Part-IS (IS.I.OR, Reg. 2023/203) y con el estándar corporativo STD-SEC-001, y entrega un CSV con **una fila por defecto**: documento, ubicación exacta, tipo, cláusula y justificación con evidencia. Después, una persona lo revisa en un panel.
+**Reto Airbus / Altia · IndesIAhack 2026**
+
+Un grafo de agentes (LLM, reglas en código, OCR y visión) audita la documentación de seguridad de una empresa aeroespacial frente a Part-IS (Reg. 2023/203). Entrega cada defecto con su ubicación exacta, la cláusula que incumple y la evidencia. **Veld** es la web donde una persona revisa esos avisos antes de entregarlos.
+
+| | |
+| --- | --- |
+| **Evento** | [IndesIAhack 2026](https://indesiahack.org) (3.ª edición), ETSIT-UPM, Madrid, 25–27 de noviembre de 2026 |
+| **Reto** | Airbus / Altia: verificar especificaciones aeroespaciales con NLP, RAG, LLM/VLM y agentes |
+| **Equipo** | Hugo Valea · Nicolás Hernández Martín · Gonzalo Leis Varela · Jose Carlos Tenreiro · Francisco Martínez Ortiz ([quién hizo qué](#equipo)) |
+| **Resultado** | Con el puntuador oficial, sin núcleo (como se calcula la nota): **F1 0,994** (P 0,994 · R 0,994 · 170 de 171 defectos) en el ensayo de entrega en frío, y 0,991 en la referencia de `main`. Los 75 PDF se auditan en 5–7 min. La organización consideraba «muy sólido» un F1 ≥ 0,60. La cifra [sobreestima la nota en un corpus nuevo](#límites-conocidos) |
+| **Stack** | Python · LangGraph · Pydantic · Azure OpenAI (chat y visión) · Azure AI Document Intelligence (OCR) · PyMuPDF · Streamlit |
+
+![Veld: detalle de un aviso con la evidencia y la cita comprobada en el original](docs/img/veld/veld-detalle.png)
+
+## Qué hace
+
+Audita la documentación de seguridad de **NIMBUS Aerospace**, una empresa ficticia: 75 PDF (unas 570 páginas en 11 familias: políticas, especificaciones, procedimientos, registros, declaraciones de proveedores, auditorías…) con defectos plantados, algunos en tablas, escaneados o diagramas. Un grafo de agentes en LangGraph lee los PDF, los contrasta con Part-IS (IS.I.OR) y con el estándar corporativo STD-SEC-001, y entrega un CSV con **una fila por defecto**: documento, ubicación exacta, tipo, cláusula y justificación con evidencia. Después, una persona lo revisa en Veld o en un panel de Streamlit.
 
 Tres ideas mandan en el diseño:
 
@@ -66,6 +82,10 @@ python -m pytest -q                # sin red
 python -m src.grafo --demo         # grafo de principio a fin con fixtures/
 streamlit run app.py               # http://localhost:8501
 ```
+
+Probado desde un clon limpio con Python 3.13: los tests pasan sin red ni claves (1249 en unos 80 s) y `--demo` escribe el CSV y el informe.
+
+Para ver Veld sin instalar nada, abre `web/index.html` en el navegador: sin servidor enseña la demo, hecha solo con `fixtures/`.
 
 Los datos del reto **no se suben**. Se copian a `datos/` (ignorado por git):
 
@@ -225,3 +245,38 @@ El puesto 1 generó escaneados sintéticos de los 14 documentos con clave sin n�
 - Una rama por tarea; a `main` solo se llega por merge request. Skills: `/empezar <issue>`, `/terminar`, `/evaluar`, `/integrar`, y el agente `revisor`.
 - Al acabar cada turno, Claude Code ejecuta los tests (hook en `.claude/settings.json`), y no puede leer `.env`.
 - Dueños de cada carpeta: `docs/equipo.md` · decisiones: `docs/decisiones.md` · estado de cada módulo: su `NOTAS.md` · memoria: `docs/memoria.md`.
+
+## Equipo
+
+| Persona | Qué hizo |
+| --- | --- |
+| Hugo Valea | Lectura de PDF, tablas, OCR, STD-SEC-001 y LISTA-DOC; declaraciones de proveedores y cruces |
+| Nicolás Hernández Martín | Normativa y auditor LLM; asistente de IA de Veld (`/api/ayuda`) |
+| Gonzalo Leis Varela | Reglas en código y registros; primera versión de Veld |
+| Jose Carlos Tenreiro | Evaluación con el kit oficial, visión de figuras y la memoria |
+| Francisco Martínez Ortiz | Grafo, trazabilidad, crítico, revisión humana, panel, informe e interfaz de Veld; integración de los merge requests |
+
+## Trabajo futuro
+
+Ramas que se quedaron fuera de `main`:
+
+| Rama | Qué tiene | Estado |
+| --- | --- | --- |
+| `costes-por-ejecucion` | Coste de cada ejecución del auditor (llamadas, tokens de entrada, cacheados y de salida, y su precio) a partir de `datos/costes/auditor.jsonl`, en `evaluacion/NOTAS.md`. Una pasada del auditor costó unos 0,25 $ el 26/11 | Solo documentación; se puede integrar tal cual |
+| `issue-48-concurrencia` | Auditor con 8 llamadas a la vez, reintentos ante 429 y tiempo máximo por llamada | Lo esencial ya entró en `main` con el MR !24; la rama solo guarda una mezcla posterior de `main` y se ha quedado atrás |
+| `issue-contradicciones-embeddings` | Pares de requisitos cercanos por embeddings para buscar contradicciones en documentos grandes (hasta 15 pares por documento, en una llamada más) | Medido en frío sin núcleo: mismo F1 y misma precisión que su base. No recuperó la contradicción que buscaba: el par llegaba al LLM, pero no la marcaba como contradicción |
+
+Lo que no dio tiempo a hacer (más detalle en `docs/memoria.md`, §11):
+
+- **Reglas generales para los registros que no están en la clave** (REG-PER, REG-CAM, REG-NOT), en vez de reglas que solo disparan en los que conocemos. Es el mayor riesgo para generalizar a un corpus nuevo.
+- **Validar el OCR celda a celda** antes de que una regla use el valor: con escaneados de calidad media (n3) aún salen 61 falsos positivos.
+- Más detección en auditorías escaneadas, riesgos, verificación e interfaces.
+- Visión estable entre pasadas, sin falsos positivos nuevos.
+- Estimar la precisión fuera de la clave revisando 30 filas a mano.
+- Para producción: Veld dentro de la plataforma de datos de la organización con inicio de sesión corporativo, PDF leídos en un proceso aislado sin red ni claves, y las decisiones de `revision.json` como registro de auditoría.
+
+## Licencia y datos
+
+El código está bajo licencia [MIT](LICENSE), a nombre del equipo. Las bases del IndesIAhack piden una licencia permisiva para lo que se desarrolla durante el evento.
+
+El corpus de NIMBUS Aerospace (los 75 PDF), la clave de desarrollo y el puntuador oficial son de la organización y **no están en este repositorio** (`.gitignore`). Para probarlo sin ellos están `python -m src.grafo --demo` y la demo de Veld, que solo usan `fixtures/`. `fixtures/normativa_extracto.xml` es un extracto de Part-IS de las Easy Access Rules de EASA, y los textos de `fixtures/` son de ejemplo, no la norma real.
