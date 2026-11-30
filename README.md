@@ -146,12 +146,13 @@ python -m web.servidor --salidas salidas/prueba --puerto 8002 --sin-ia
 - `--sin-ia`: apaga la ayuda de Azure OpenAI aunque `.env` la tenga. Sin ella Veld funciona igual.
 - `--host`: por defecto `127.0.0.1`, solo este equipo.
 
-Qué hace:
+Qué hace (tres secciones en la barra superior: Inicio, Avisos y Cobertura):
 
-- **Resumen:** cuántos avisos quedan por revisar y qué se ha encontrado, por tipo.
-- **Lista:** se filtra por familia, tipo, estado de revisión y texto, y se ordena por documento, gravedad o cláusula.
-- **Detalle de cada aviso:** lo que dice el documento con el fragmento resaltado, y las citas de la norma, del estándar o del documento marcadas «Cita comprobada en el original» cuando el código las ha encontrado en el texto real.
-- **Decisiones con el teclado:** A aprueba, R rechaza, C abre «Corregir…» y U deshace.
+- **Inicio:** cuántos avisos quedan por revisar y, en tarjetas, qué se ha encontrado por tipo y gravedad, dónde mirar primero, cómo se han leído los PDF y cuántos avisos hay en cada punto de IS.I.OR. Cada fila lleva a esos avisos.
+- **Avisos, en tres columnas:** la lista a la izquierda, el aviso en el centro y Veld, el asistente, a la derecha (en pantallas estrechas se abre desde el aviso).
+  - La lista se filtra por estado, texto, tipo y familia, y se ordena por documento, gravedad o cláusula. La gravedad (alta, media, baja) solo es una ayuda visual: sale del tipo.
+  - El aviso enseña el requisito en su sitio del documento, entre sus vecinos y con el fragmento resaltado, y las citas de la norma, del estándar o del documento marcadas «Cita comprobada en el original» cuando el código las ha encontrado en el texto real.
+- **Decisiones con el teclado:** A aprueba, R rechaza, C abre «Corregir…» y U deshace; J y K (o las flechas) pasan de aviso, y / o Ctrl+K van a la búsqueda. Tras aprobar o rechazar, el aviso flotante ofrece «Deshacer» durante unos segundos.
   - Corregir permite cambiar tipo, veredicto, cláusula, ubicación y justificación, y el aviso queda «Aprobado con cambios».
   - Una corrección sin citas no se guarda.
   - Cada decisión va firmada con el nombre del revisor y la fecha.

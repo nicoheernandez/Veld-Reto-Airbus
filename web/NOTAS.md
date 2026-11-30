@@ -79,3 +79,17 @@ Una segunda interfaz de revisión, junto a la de Streamlit (`app.py`, que se que
   - Ahora, en GET y POST, `Host` tiene que ser `127.0.0.1`, `localhost` o `[::1]` (o el de `--host`) con su puerto; si no, 403. En POST, además, un `Origin` ajeno da 403, y un `Content-Type` que no es `application/json` da 415. Sin `Origin` se acepta.
   - Antes de responder, el servidor lee el cuerpo sin usarlo; si no, Windows corta la conexión.
   - La página no cambia. En `tests/test_web_datos.py`, el POST de `test_sin_informe_404` ahora manda `application/json`; antes no mandaba ninguno, y urllib ponía form-urlencoded.
+
+## Rediseño de la interfaz (30/11, portfolio)
+Elegido por el equipo sobre un lienzo de maquetas: disposición «lista, documento y Veld» y sin compilación (sigue siendo un solo `index.html`, sin Node ni dependencias). Estética de neutros zinc con microinteracciones cortas. La API, el contrato y lo que se guarda no cambian.
+- **Barra superior** en lugar de la barra lateral: logotipo, secciones (Inicio, Avisos, Cobertura) con una pastilla que se desliza a la activa, progreso de la revisión, aviso de demo, el revisor (con sus iniciales) y un menú «Exportar» con exportar, entrega revisada, informe y abrir carpeta. Las familias pasan al filtro «Familia».
+- **Inicio** en tarjetas: qué ha encontrado (por tipo y gravedad), dónde mirar primero (documentos con más avisos por revisar, los de gravedad alta antes), cómo se han leído los PDF y los avisos por cláusula. Cada fila lleva a esos avisos.
+- **Avisos en tres columnas:** lista | aviso | Veld. Por debajo de 1200 px, Veld se abre desde el botón del aviso; por debajo de 860 px, todo va en una columna.
+  - Lista: búsqueda (/ o Ctrl+K), estado y un botón «Filtros» (tipo, familia, incluir lo que cumple). Cada filtro activo sale como una etiqueta que se quita con un clic.
+  - Aviso: gravedad, tipo, cláusula, origen y confianza; la ubicación y la justificación; «En el documento», el requisito entre sus vecinos del mismo documento (ordenados por apartado), con el fragmento resaltado y un punto de color en los requisitos con otros avisos (pulsarlo lleva a ese aviso). Las filas de tabla salen como columna: valor.
+  - Las acciones (comentario, Corregir…, Rechazar, Aprobar o Deshacer) flotan abajo. Tras aprobar o rechazar, un aviso flotante ofrece «Deshacer» unos segundos; se va en cuanto se elige otro aviso.
+- **Gravedad** (Alta = No cumple; Media = Inconsistencia y Trazabilidad incorrecta; Baja = Cobertura faltante y No verificable): solo es una ayuda visual que sale del tipo. No cambia ningún dato ni el orden «Por gravedad».
+- **Veld:** mientras piensa o escribe, un borde de luz recorre la tarjeta; la explicación se escribe palabra a palabra y debajo salen sus fuentes. Lo que ya ha contestado de un aviso vuelve a salir al volver a él (misma memoria por aviso y modo).
+- **Movimiento:** entradas con un leve desenfoque solo al cambiar de vista o de aviso, números que suben al entrar en Inicio y el resaltado que se dibuja. Con «reducir movimiento» del sistema no se anima nada. Modo oscuro según el sistema, como antes.
+- Sin peticiones fuera: la fuente es la del sistema (Geist o Inter si están instaladas).
+- Los anclajes de los tests se mantienen (ids, `aria-keyshortcuts`, `data-clave`, `#decision`, `fetch` y funciones). `tests/test_web.py` y los tres tests de navegador pasan sin cambios.
