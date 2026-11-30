@@ -279,7 +279,7 @@ ejecución). Ninguna llama a los agentes. Veld solo llama a Azure OpenAI para un
   corregir campos con quién y cuándo; filtros por familia, tipo y veredicto; semáforo de salud por documento;
   regenera el CSV con todo el lote o solo con lo aprobado.
 - **Veld** (`python -m web.servidor`, `web/`): interfaz web para revisar rápido. Funciona sin internet.
-  - **Resumen:** «quedan N avisos por revisar» y qué se ha encontrado, por tipo.
+  - **Inicio:** «quedan N avisos por revisar» y, en tarjetas, qué se ha encontrado por tipo y gravedad, dónde mirar primero y cómo se han leído los PDF.
   - **Lista:** se filtra y se ordena por documento, gravedad o cláusula.
   - **Detalle de cada aviso:** lo que dice el documento con el fragmento resaltado, y la cita de la norma comprobada en el original.
   - **Matriz de cobertura de Part-IS:** documentos × IS.I.OR.200–260, con las cláusulas que ningún documento cubre.

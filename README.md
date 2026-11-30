@@ -154,7 +154,6 @@ Qué hace (tres secciones en la barra superior: Inicio, Avisos y Cobertura):
   - La lista se filtra por estado, texto, tipo y familia, y se ordena por documento, gravedad o cláusula. La gravedad (alta, media, baja) solo es una ayuda visual: sale del tipo.
   - El aviso enseña el requisito en su sitio del documento, entre sus vecinos y con el fragmento resaltado, y las citas de la norma, del estándar o del documento marcadas «Cita comprobada en el original» cuando el código las ha encontrado en el texto real.
 - **Decisiones con el teclado:** A aprueba, R rechaza, C abre «Corregir…» y U deshace; J y K (o las flechas) pasan de aviso, y / o Ctrl+K van a la búsqueda. Tras aprobar o rechazar, el aviso flotante ofrece «Deshacer» durante unos segundos.
-- **Tema claro u oscuro:** por defecto sigue al del sistema; el botón de la barra superior pasa a claro, a oscuro o de vuelta a sistema, y la página lo recuerda.
   - Corregir permite cambiar tipo, veredicto, cláusula, ubicación y justificación, y el aviso queda «Aprobado con cambios».
   - Una corrección sin citas no se guarda.
   - Cada decisión va firmada con el nombre del revisor y la fecha.
@@ -162,7 +161,8 @@ Qué hace (tres secciones en la barra superior: Inicio, Avisos y Cobertura):
 - **Entrega revisada:** escribe `respuestas_revisado.csv` y `respuestas_entrega_revisado.csv` con «Todo menos lo rechazado» o con «Solo lo aprobado», y comprueba el formato.
   - Lo dudoso y lo que cumple nunca salen, y dos avisos que señalan lo mismo dan una sola fila.
   - La salida del grafo (`respuestas.csv`, `respuestas_entrega.csv`) no se toca.
-- **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva.
+- **Informe con tus decisiones:** el informe HTML con lo aprobado, lo rechazado y lo corregido, en una pestaña nueva. Tiene el mismo aspecto que Veld (logotipo, tema claro u oscuro, secciones que se pliegan) y sigue siendo un solo archivo sin JavaScript que se abre sin conexión y se imprime.
+- **Tema claro u oscuro:** por defecto sigue al del sistema; el botón de la barra superior pasa a claro, a oscuro o de vuelta a sistema, y la página lo recuerda.
 
 Lee la misma salida que el CSV: `informe.json`, que escribe el grafo, y `revision.json`, donde quedan las decisiones. `revision.json` es el mismo archivo que usa el panel de Streamlit, con la misma clave estable (documento | ubicación | tipo), así que lo que se decide en uno se ve en el otro.
 
