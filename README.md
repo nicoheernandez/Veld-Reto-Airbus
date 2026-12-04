@@ -12,7 +12,9 @@ Un grafo de agentes (LLM, reglas en código, OCR y visión) audita la documentac
 | **Resultado** | Con el puntuador oficial, sin núcleo (como se calcula la nota): **F1 0,994** (P 0,994 · R 0,994 · 170 de 171 defectos) en el ensayo de entrega en frío, y 0,991 en la referencia de `main`. Los 75 PDF se auditan en 5–7 min. La organización consideraba «muy sólido» un F1 ≥ 0,60. La cifra [sobreestima la nota en un corpus nuevo](#límites-conocidos) |
 | **Stack** | Python · LangGraph · Pydantic · Azure OpenAI (chat y visión) · Azure AI Document Intelligence (OCR) · PyMuPDF · Streamlit |
 
-![Veld: detalle de un aviso con la evidencia y la cita comprobada en el original](docs/img/veld/veld-detalle.png)
+
+https://github.com/user-attachments/assets/f802b6c5-3d55-4ec0-96b2-5259f8f94b0f
+
 
 ## Qué hace
 
